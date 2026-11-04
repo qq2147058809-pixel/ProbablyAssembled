@@ -1,15 +1,8 @@
-# 文本在Git历史中统一换行；二进制贴图按原始字节保存。
+# Preserve published source bytes and localization fingerprints.
 * text=auto
 *.cs text eol=lf
-*.ps1 text eol=lf
-*.py text eol=lf
-*.json text eol=lf
-*.md text eol=lf
-*.txt text eol=lf
 *.csproj text eol=lf
-*.png binary
-*.jpg binary
-*.jpeg binary
-
-# Localization contracts hash the exact Chinese catalog bytes.
-/src/Infrastructure/translations.zh.json -text
+*.props text eol=lf
+*.md text eol=lf
+*.xml text eol=lf
+*.json -text

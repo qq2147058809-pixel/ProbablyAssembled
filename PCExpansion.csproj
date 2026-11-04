@@ -1,56 +1,43 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net6.0</TargetFramework>
+    <TargetFramework>netstandard2.1</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>PCExpansion</AssemblyName>
     <RootNamespace>PCExpansion</RootNamespace>
-    <!-- 版本号/公司等特性写在 src/Core.cs 里，关掉 SDK 自动生成的，避免重复定义。 -->
+    <!-- build.ps1 supplies assembly metadata and publishes the supported candidate. -->
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-    <GameDir Condition="'$(GameDir)' == ''">$(PROBABLY_STOLEN_GAME_DIR)</GameDir>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
+    <DefineConstants>$(DefineConstants);FORMAL_MONO;FORMAL_WORKROOM;FORMAL_R04</DefineConstants>
+    <DefineConstants Condition="'$(IncludeDiagnostics)' == 'true'">$(DefineConstants);FORMAL_DIAGNOSTICS</DefineConstants>
+    <!-- Resolve only the current formal game path; legacy Demo configuration is archived. -->
+    <FormalGameDir Condition="'$(FormalGameDir)' == ''">$(PROBABLY_STOLEN_FORMAL_GAME_DIR)</FormalGameDir>
+    <_FormalLocalSettings Condition="'$(FormalGameDir)' == '' and Exists('$(MSBuildProjectDirectory)/local.settings.json')">$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/local.settings.json'))</_FormalLocalSettings>
+    <_FormalGameDirJson Condition="'$(FormalGameDir)' == '' and '$(_FormalLocalSettings)' != ''">$([System.Text.RegularExpressions.Regex]::Match('$(_FormalLocalSettings)', '&quot;FormalGameDir&quot;\s*:\s*&quot;((?:\\.|[^&quot;])*)&quot;').Groups[1].Value)</_FormalGameDirJson>
+    <FormalGameDir Condition="'$(FormalGameDir)' == '' and '$(_FormalGameDirJson)' != ''">$([System.Text.RegularExpressions.Regex]::Unescape('$(_FormalGameDirJson)'))</FormalGameDir>
   </PropertyGroup>
+  <Import Project="PCExpansion.FormalSources.props" />
   <ItemGroup>
-    <Reference Include="UnityEngine.AudioModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.UnityWebRequestModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.UnityWebRequestModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.UnityWebRequestAudioModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.UnityWebRequestAudioModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="MelonLoader"><HintPath>$(GameDir)\MelonLoader\net6\MelonLoader.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="0Harmony"><HintPath>$(GameDir)\MelonLoader\net6\0Harmony.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Il2CppInterop.Runtime"><HintPath>$(GameDir)\MelonLoader\net6\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Assembly-CSharp"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\Assembly-CSharp-firstpass.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Il2Cppmscorlib"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.PhysicsModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.Physics2DModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.Physics2DModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.JSONSerializeModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.JSONSerializeModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.UI"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Unity.TextMeshPro"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\Unity.TextMeshPro.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.UIModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
+    <!-- The supported FormalR04 compiler also uses the installed Mono managed set. -->
+    <Reference Include="$(FormalGameDir)/Probably Stolen_Data/Managed/*.dll" Condition="'$(FormalGameDir)' != ''">
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
   <ItemGroup>
-    <!-- EnglishPatch 是另一个独立 mod，由 build.ps1 单独编译，不能混进本程序集。 -->
-    <Compile Remove="EnglishPatch\**\*.cs" />
-    <!-- 已停用的 UI 原型仅归档留存，不参与 IDE/MSBuild 源码编译。 -->
-    <Compile Remove="archive\**\*.cs" />
-  </ItemGroup>
-  <ItemGroup>
-    <!-- 逻辑名必须与 build.ps1 保持一致（扁平命名 PCExpansion.Assets.<文件名>），
-         否则 SpriteAssets 按名字取资源会全部落空。 -->
-    <EmbeddedResource Include="assets\**\*.png" LogicalName="PCExpansion.Assets.%(Filename)%(Extension)" />
-    <EmbeddedResource Include="assets\audio\*.wav.gz" LogicalName="PCExpansion.Audio.%(Filename)%(Extension)" />
-    <EmbeddedResource Include="assets\audio\*.ogg" LogicalName="PCExpansion.Audio.%(Filename)%(Extension)" />
-    <EmbeddedResource Include="src\Infrastructure\translations.zh.json" LogicalName="PCExpansion.Localization.zh.json" />
-    <EmbeddedResource Include="src\Infrastructure\computer_manual.zh.json" LogicalName="PCExpansion.Manual.zh.json" />
-    <EmbeddedResource Include="Stories\npc-stories.json" LogicalName="PCExpansion.Stories.npc-stories.json" />
+    <EmbeddedResource Include="assets/icons/*.png;assets/npc/*.png;assets/collection/*.png;assets/ui/**/*.png;assets/computer_sign.png"
+                      LogicalName="PCExpansion.Assets.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="src/Infrastructure/translations.zh.json" LogicalName="PCExpansion.Assets.translations.zh.json" />
+    <EmbeddedResource Include="src/Infrastructure/translations.zh.json" LogicalName="PCExpansion.Localization.zh.json" />
+    <EmbeddedResource Include="src/Infrastructure/computer_manual.zh.json" LogicalName="PCExpansion.Manual.zh.json" />
+    <EmbeddedResource Include="Stories/npc-stories.json" LogicalName="PCExpansion.Stories.npc-stories.json" />
+    <!-- build.ps1 expands compressed WAV resources and publishes external OGG files. -->
   </ItemGroup>
   <Target Name="RejectUnsupportedDirectBuild"
           BeforeTargets="CoreCompile"
           Condition="'$(DesignTimeBuild)' != 'true' and '$(AllowDirectFrameworkBuild)' != 'true'">
-    <Error Text="不支持直接 dotnet build / MSBuild。请在项目根目录运行：pwsh -NoProfile -File .\build.ps1" />
+    <Error Text="不支持直接 dotnet build / MSBuild。请在项目根目录运行：pwsh -NoProfile -File .\build.ps1 -Target FormalR04" />
   </Target>
 </Project>

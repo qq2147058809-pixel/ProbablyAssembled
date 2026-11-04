@@ -16,7 +16,7 @@ Copyright © 2026 阿铭。保留所有权利。All rights reserved.
 
 只有实际获得许可后，才能使用“已获作者许可”的表述。如需许可，请先联系作者；可通过 [Nexus Mods 作者页面](https://www.nexusmods.com/probablystolen/mods/385)或[爱发电 aming567](https://afdian.com/a/aming567)联系。
 
-本项目为《Probably Stolen Demo》的非官方 Mod。游戏名称、游戏代码、游戏内素材及相关商标归其各自权利人所有；本声明不主张这些第三方内容的权利。未公开的美术资源不因源码获准使用而获得授权。
+本项目为《Probably Stolen》的非官方 Mod。游戏名称、游戏代码、游戏内素材及相关商标归其各自权利人所有；本声明不主张这些第三方内容的权利。未公开的美术资源不因源码获准使用而获得授权。
 
 本项目开发使用过 AI 辅助编程。本声明仅标识项目作者与源码权利主张，不代表对游戏或第三方内容主张权利。
 
@@ -34,6 +34,6 @@ Suggested credit, only after permission has actually been granted:
 
 Contact the author through the [Nexus Mods page](https://www.nexusmods.com/probablystolen/mods/385) or [爱发电 aming567](https://afdian.com/a/aming567) to request permission.
 
-This is an unofficial mod for Probably Stolen Demo. Game names, code, assets, and trademarks belong to their respective owners. This notice claims no rights to third-party material. Permission to use published source code does not grant rights to unpublished artwork.
+This is an unofficial mod for Probably Stolen. Game names, code, assets, and trademarks belong to their respective owners. This notice claims no rights to third-party material. Permission to use published source code does not grant rights to unpublished artwork.
 
 AI assisted parts of this project's development. The author and maintainer is 阿铭; this notice does not claim ownership of the game or third-party content.

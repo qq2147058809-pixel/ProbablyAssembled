@@ -1,0 +1,266 @@
+using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using UnityEngine;
+
+namespace PCExpansion;
+
+/// <summary>只过滤子窗口自身的按下和滚轮；原版释放、移动和更新继续运行。</summary>
+[HarmonyPatch(typeof(InputActionHandler), "UpdatePress")]
+internal static class WorkroomPanelPressPatch
+{
+    private static void Prefix(ref System.Collections.Generic.ISet<KeyCode> __0)
+    {
+        var ui = WorkroomDriver.Current;
+        if (ui?.Enabled != true) {  return; }
+        var mouse = ui.OwnsPanelMouse;
+        var escape = ui.OwnsPanelEscape;
+        if ((!mouse && !escape) || __0 == null) return;
+        var keys = __0.As<System.Collections.Generic.ICollection<KeyCode>>();
+        if (keys.Count == 0) return;
+        var filtered = new System.Collections.Generic.HashSet<KeyCode>();
+        foreach (var key in __0)
+        {
+            if (mouse && key >= KeyCode.Mouse0 && key <= KeyCode.Mouse6) continue;
+            if (escape && key == KeyCode.Escape) continue;
+            filtered.Add(key);
+        }
+        // Never mutate the manager's set: all handlers share it in this frame.
+        __0 = filtered;
+    }
+}
+
+[HarmonyPatch(typeof(InputActionHandler), "UpdateMouseScroll")]
+internal static class WorkroomPanelScrollPatch
+{
+    private static bool Prefix() {
+        var ui = WorkroomDriver.Current;
+        if (ui?.Enabled != true) {  return true; }
+        return !ui.OwnsPanelScroll;
+    }
+}
+
+/// <summary>EndDrag也会被取消/reset调用；仅在真实鼠标释放作用域中存入。</summary>
+[HarmonyPatch(typeof(ItemMouseDragHandler), "OnEventRelease")]
+internal static class WorkroomStorageReleasePatch
+{
+    [ThreadStatic] internal static UiReference Handler;
+    private static void Prefix(ItemMouseDragHandler __instance,
+        System.Collections.Generic.ISet<KeyCode> __0, out UiReference __state)
+    {
+        __state = Handler;
+        var ui = WorkroomDriver.Current;
+        if (ui?.Enabled != true) return;
+        var key = __instance.Native().lastMouseClickedKey;
+        Handler = key >= KeyCode.Mouse0 && key <= KeyCode.Mouse6 && __0 != null &&
+            __0.As<System.Collections.Generic.ICollection<KeyCode>>().Contains(key)
+            ? __instance.ReferenceKey() : UiReference.Zero;
+    }
+    private static Exception? Finalizer(Exception? __exception, UiReference __state)
+    {
+        Handler = __state; return __exception;
+    }
+}
+
+[HarmonyPatch(typeof(ItemMouseDragHandler), "EndDrag")]
+internal static class WorkroomStorageDragPatch
+{
+    [ThreadStatic] private static UiReference handling;
+
+    private static bool Prefix(ItemMouseDragHandler __instance, out WorkroomDriver? __state)
+    {
+        var ui = WorkroomDriver.Current;
+        if (ui?.Enabled != true) { __state = null; return true; }
+        __state = null;
+        if (handling == __instance.ReferenceKey()) return false;
+        var item = __instance.Native().currentItem;
+        if (!__instance.Native().isDragging || item == null) return true;
+        var target = ui.HitShopStorage(Input.mousePosition);
+        if (!target && !ui.HitShopStorageWindow(Input.mousePosition)) return true;
+        ClearTarget(__instance);
+        if (!target)
+        {
+            // Native EndDrag restores the item before we report the rejected
+            // title/filter-area drop. Never interrupt its restoration tail.
+            __state = WorkroomStorageReleasePatch.Handler == __instance.ReferenceKey() &&
+                Input.GetKeyUp(__instance.Native().lastMouseClickedKey) ? ui : null;
+            return true;
+        }
+        // Cancellation over our window must restore the source, never store it.
+        if (WorkroomStorageReleasePatch.Handler != __instance.ReferenceKey() ||
+            !Input.GetKeyUp(__instance.Native().lastMouseClickedKey)) return true;
+
+        ui.UiState.MarkConsumed();
+        var source = item.parentInventory;
+        var count = item.unitCount;
+        var original = true;
+        var previousHandling = handling;
+        handling = __instance.ReferenceKey();
+        try
+        {
+            if (ui.Placement.StoreNative(item)) original = false;
+            // A callback can mutate before throwing. Only a proven unchanged
+            // source may use native EndDrag's no-target restoration tail.
+            if (original)
+                original = !item.IsDestroyed() && item.unitCount == count && WorkroomStorage.Contains(source, item);
+        }
+        catch (Exception ex)
+        {
+            Core.Log?.Error("储物拖放异常，回读来源并停止落位：" + ex);
+            ui.Storage.Notify("failed");
+            try { original = !item.IsDestroyed() && item.unitCount == count && WorkroomStorage.Contains(source, item); }
+            catch { original = false; }
+        }
+        finally
+        {
+            try
+            {
+                if (!original) Stop(__instance, item);
+                ClearTarget(__instance);
+            }
+            finally { handling = previousHandling; }
+        }
+        ui.NotifyStorage();
+        return original;
+    }
+
+    private static void Postfix(WorkroomDriver? __state)
+    {
+        if (__state != null && ReferenceEquals(WorkroomDriver.Current, __state))
+            __state.Storage.Notify("invalid_position");
+    }
+
+    private static void ClearTarget(ItemMouseDragHandler drag)
+    {
+        // The native target preview belongs to this drag handler. Drop over
+        // our window must remove its previous inventory placement highlight.
+        try { drag.Native().highlightManager?.Clear(); }
+        catch (Exception ex) { Core.Log?.Warning("储物拖放落点预览清理失败：" + ex); }
+        drag.Native().lastItem = null; drag.Native().lastInventory = null; drag.Native().lastSlot = null;
+    }
+
+    private static void Stop(ItemMouseDragHandler drag, GameItemElement item)
+    {
+        // AbortDrag alone omits live fake-background restoration. A detached
+        // candidate belongs to the storage cleanup transaction, not to EndDrag.
+        try
+        {
+            if (!item.IsDestroyed()) item.ToggleFakeBackground(false, 1, 1);
+        }
+        catch (Exception ex) { Core.Log?.Warning("储物拖放背景清理待检查：" + ex.Message); }
+        drag.Native().isDragging = false;
+        try { drag.Native().AbortDrag(); }
+        catch (Exception ex) { Core.Log?.Warning("储物拖放手势清理异常：" + ex.Message); }
+        finally
+        {
+            drag.Native().isDragging = false;
+            ClearTarget(drag);
+            drag.Native().currentItem = null;
+            drag.Native().lastMouseClickedKey = KeyCode.None;
+        }
+    }
+}
+
+/// <summary>多选的结束入口独立于单件拖动；只接受对应鼠标键的真实释放。</summary>
+[HarmonyPatch(typeof(ItemMultiSelectHandler), "OnEventRelease")]
+internal static class WorkroomStorageGroupReleasePatch
+{
+    [ThreadStatic] internal static UiReference Handler;
+    [HarmonyPriority(Priority.First)]
+    private static void Prefix(ItemMultiSelectHandler __instance,
+        System.Collections.Generic.ISet<KeyCode> __0, out UiReference __state)
+    {
+        __state = Handler;
+        var ui = WorkroomDriver.Current;
+        if (ui?.Enabled != true) return;
+        var key = __instance.key;
+        Handler = key >= KeyCode.Mouse0 && key <= KeyCode.Mouse6 && __0 != null &&
+            __0.As<System.Collections.Generic.ICollection<KeyCode>>().Contains(key)
+            ? __instance.ReferenceKey() : UiReference.Zero;
+    }
+
+    private static Exception? Finalizer(Exception? __exception, UiReference __state)
+    {
+        Handler = __state; return __exception;
+    }
+}
+
+[HarmonyPatch(typeof(ItemMultiSelectHandler), "EndGroupDrag")]
+internal static class WorkroomStorageGroupDragPatch
+{
+    [ThreadStatic] private static UiReference handling;
+
+    // A successful reset must release every native reference before Store can
+    // destroy the first wrapper. Null collections are an unknown reset result.
+    internal static bool ResetComplete(ItemMultiSelectHandler handler) => (int)handler.Native().state == 0 &&
+        handler.Native().selectedItems != null && handler.Native().selectedItems.Count == 0 &&
+        handler.Native().selectedHomes != null && handler.Native().selectedHomes.Count == 0 &&
+        handler.Native().dragOffsets != null && handler.Native().dragOffsets.Count == 0 &&
+        handler.Native().selectionHighlights != null && handler.Native().selectionHighlights.Count == 0 &&
+        handler.Native().hoverInventory == null && handler.Native().hoverItem == null &&
+        handler.Native().hoverInventoryNodes != null && handler.Native().hoverInventoryNodes.Count == 0 &&
+        handler.Native().hoverHighlightNodes != null && handler.Native().hoverHighlightNodes.Count == 0 &&
+        !handler.Native().precisePlacementActive && handler.Native().precisePreviewNodes != null && handler.Native().precisePreviewNodes.Count == 0 &&
+        handler.Native().bandWindow == null && handler.Native().bandInventory == null;
+
+    private static bool Prefix(ItemMultiSelectHandler __instance)
+    {
+        var ui = WorkroomDriver.Current;
+        if (ui?.Enabled != true) {  return true; }
+        if (handling == __instance.ReferenceKey()) return false;
+        if ((int)__instance.Native().state != 5) return true;
+        var point = Input.mousePosition;
+        var accepts = ui.HitShopStorage(point);
+        if (!accepts && !ui.HitShopStorageWindow(point)) return true;
+        var release = WorkroomStorageGroupReleasePatch.Handler == __instance.ReferenceKey() && Input.GetKeyUp(__instance.key);
+        var epoch = ui.Storage.State.Epoch;
+        var candidates = new List<WorkroomStorage.NativeDrop>();
+        var complete = true;
+        ui.UiState.MarkConsumed();
+        var previousHandling = handling;
+        handling = __instance.ReferenceKey();
+        try
+        {
+            // Snapshot the entire command before resetting. A partial/unknown
+            // snapshot only restores the gesture and never consumes an item.
+            if (accepts && release)
+            {
+                try
+                {
+                    var seen = new HashSet<UiReference>();
+                    foreach (var item in __instance.Native().selectedItems)
+                    {
+                        if (item == null) throw new InvalidOperationException("群拖选中引用缺失，禁止收纳。");
+                        if (!seen.Add(item.ReferenceKey())) continue;
+                        if (!__instance.Native().selectedHomes.TryGetValue(item, out var home) || home == null ||
+                            !WorkroomStorage.Contains(home, item))
+                            throw new InvalidOperationException("群拖来源无法完整确认，禁止收纳。");
+                        candidates.Add(new WorkroomStorage.NativeDrop(item, home));
+                    }
+                }
+                catch (Exception ex)
+                { complete = false; Core.Log?.Error("群拖快照未完成，仅恢复原版手势：" + ex); }
+            }
+            // OnEventReset restores live ghosts first, then clears highlights,
+            // homes/offsets and drop targets, and finally returns state to Idle.
+            __instance.Native().OnEventReset();
+            if (!ResetComplete(__instance))
+                throw new InvalidOperationException("群拖重置未完整释放原版引用，禁止收纳。");
+            if (accepts && release && complete)
+                ui.Storage.StoreShopGroup(candidates, epoch, __instance.ReferenceKey());
+            else if (!complete) ui.Storage.Notify("source_changed");
+            else if (!accepts && release) ui.Storage.Notify("invalid_position");
+        }
+        catch (Exception ex)
+        {
+            // Do not force ClearSelection/state after a failed native reset.
+            // The remaining references keep their native owner for retry.
+            Core.Log?.Error("群拖入箱中止；未交接物品由原版来源保管：" + ex);
+            ui.Storage.Notify("recovery");
+        }
+        finally { handling = previousHandling; }
+        ui.NotifyStorage();
+        // Header/cancel/refusal must not run the old inventory placement tail.
+        return false;
+    }
+}

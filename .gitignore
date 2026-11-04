@@ -1,9 +1,12 @@
-# Source-only publication. Original artwork and local dependencies are excluded.
+# Public source and statements only.
 bin/
 obj/
+assets/
+.scratch/
+.vs/
+__pycache__/
 local.settings.json
 Directory.Build.props
-.pcexpansion-deploy.lock
 *.dll
 *.exe
 *.pdb
@@ -13,10 +16,8 @@ Directory.Build.props
 *.tmp
 *.bak
 *.bak-*
-*.workspace.bak-*
-__pycache__/
+*.lock
 *.pyc
-assets/**
-!assets/.gitkeep
-nexus-media/
-source-art/
+*.ps1
+*.py
+*.es3

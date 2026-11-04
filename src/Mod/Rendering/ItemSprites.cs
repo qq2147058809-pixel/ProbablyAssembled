@@ -1,0 +1,126 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+
+namespace PCExpansion;
+
+internal static class ItemSprites
+{
+    private static readonly Dictionary<string, Sprite> cache = new(StringComparer.Ordinal);
+    // Native inventory cells occupy 16 UI pixels at reference PPU 100.
+    // Native sprites are borrowed by game items, perks and portraits, so their resources live for the process.
+#if FORMAL_R04
+    private static readonly Dictionary<string, Vector2> portraitSizes = new(StringComparer.Ordinal), portraitPivots = new(StringComparer.Ordinal);
+    internal static void SetPortraitReference(string? rawKey, Sprite reference)
+    {
+        var key = Core.Clean(rawKey); var rect = reference.rect;
+        if (!TryArtwork(key, out _, out _) || reference.pixelsPerUnit <= 0 || rect.width <= 0 || rect.height <= 0) return;
+        var size = new Vector2(rect.width / reference.pixelsPerUnit, rect.height / reference.pixelsPerUnit);
+        var pivot = new Vector2(reference.pivot.x / rect.width, reference.pivot.y / rect.height);
+        if (portraitSizes.TryGetValue(key, out var oldSize) && oldSize == size && portraitPivots[key] == pivot) return;
+        portraitSizes[key] = size; portraitPivots[key] = pivot;
+        // Already borrowed sprites remain valid; only subsequent lookups use the new reference.
+        cache.Remove(key);
+    }
+#endif
+    internal static bool IsSpriteKey(string? name) => name != null &&
+        (ComponentCatalog.Find(name) != null || WorkroomComponentParts.IsSpriteKey(name) || cache.ContainsKey(name)
+#if FORMAL_R04
+         || name is "perk_efficient_recycling" or "perk_computer_apprentice" or "perk_crypto_expert"
+         || ServerRoomMachine.TryDefinition(name, out _) || TryArtwork(name, out _, out _)
+#endif
+        );
+    internal static Sprite? Get(string? name)
+    {
+        if (name == null) return null;
+        if (WorkroomComponentParts.IsSpriteKey(name)) return WorkroomComponentParts.Sprite(name);
+        if (cache.TryGetValue(name, out var existing) && existing != null) return existing;
+#if FORMAL_R04
+        if (name is "perk_efficient_recycling" or "perk_computer_apprentice" or "perk_crypto_expert") return Read(name, name, 1);
+        if (ServerRoomMachine.TryDefinition(name, out var dedicated))
+            return Read(name, ServerRoomHardware.ArtworkName(dedicated), ServerRoomHardware.GridWidth);
+        if (TryArtwork(name, out var artwork, out var width)) return Read(name, artwork, width);
+#endif
+        var item = ComponentCatalog.Find(name);
+        return item == null ? null : Read(name, name.Substring("pcrepair.".Length), item.Owner.Width);
+    }
+    internal static Sprite? PartArtwork(string artwork, int width)
+    {
+        if (typeof(ItemSprites).Assembly.GetManifestResourceInfo("PCExpansion.Assets." + artwork + ".png") == null) return null;
+        return Read(artwork, artwork, width);
+    }
+    private static Sprite Read(string key, string artwork, int gridWidth)
+    {
+        if (cache.TryGetValue(key, out var existing) && existing != null) return existing;
+        using var stream = typeof(ItemSprites).Assembly.GetManifestResourceStream("PCExpansion.Assets." + artwork + ".png")
+            ?? throw new InvalidOperationException("缺少现行物品图片：" + artwork);
+        using var data = new MemoryStream(); stream.CopyTo(data);
+        var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false)
+        { name = key + "_texture", filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, anisoLevel = 0 };
+        Sprite? result = null;
+        try
+        {
+            if (!ImageConversion.LoadImage(texture, data.ToArray(), false)) throw new InvalidOperationException("图片解码失败：" + artwork);
+            var pivot = new Vector2(.5f, .5f);
+            var pixelsPerUnit = RenderingGeometry.PixelsPerUnit(texture.width, gridWidth);
+#if FORMAL_R04
+            if (key is "perk_efficient_recycling" or "perk_computer_apprentice" or "perk_crypto_expert") pixelsPerUnit = 100;
+            if (portraitSizes.TryGetValue(key, out var size)) pixelsPerUnit = Math.Max(texture.width / size.x, texture.height / size.y);
+            if (portraitPivots.TryGetValue(key, out var storedPivot)) pivot = storedPivot;
+            var portraitRole = key switch
+            {
+                AssemblerClients.LowerSpriteKey => PortraitLayout.Role.LowerAssembler,
+                UpperBuyerClients.SpriteKey => PortraitLayout.Role.UpperBuyer,
+                AssemblerClients.PhoneSpriteKey => PortraitLayout.Role.PhoneAssembler,
+                CollectionShops.MerchantSpriteKey => PortraitLayout.Role.CollectionMerchant,
+                _ => PortraitLayout.Role.None
+            };
+            var portrait = PortraitLayout.Adjust(portraitRole, pixelsPerUnit, pivot.x, pivot.y);
+            pixelsPerUnit = portrait.PixelsPerUnit;
+            pivot = new Vector2(portrait.PivotX, portrait.PivotY);
+#endif
+            result = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), pivot, pixelsPerUnit);
+            result.name = key;
+            UnityEngine.Object.DontDestroyOnLoad(texture); UnityEngine.Object.DontDestroyOnLoad(result);
+            cache[key] = result;
+            return result;
+        }
+        catch
+        {
+            if (result != null) UnityEngine.Object.Destroy(result);
+            UnityEngine.Object.Destroy(texture);
+            throw;
+        }
+    }
+
+    internal static string CollectionArtworkName(string identifier)
+    {
+        var definition = CollectionCatalog.Find(identifier)
+            ?? throw new ArgumentOutOfRangeException(nameof(identifier), identifier, "未知的收藏品贴图。");
+        return CollectionPresentation.ArtworkName(definition.TypeId, CollectionCatalog.IsBroken(identifier));
+    }
+
+    // Shared sprite owner consumes the resource key and physical grid width.
+    private static bool TryArtwork(string identifier, out string resource, out int width)
+    {
+        var definition = CollectionCatalog.Find(identifier);
+        if (definition != null) { resource = CollectionArtworkName(identifier); width = definition.Width; return true; }
+        (resource, width) = identifier switch
+        {
+            NpcItemDefinitions.ContactCardId or NpcItemDefinitions.ContactCardSpriteKey => ("contact_card_0504", 2),
+            MysteriousContactCard.Id or MysteriousContactCard.SpriteKey => ("contact_card_27571", 1),
+            NpcItemDefinitions.ComputerSignId or NpcItemDefinitions.ComputerSignSpriteKey => ("computer_sign", 2),
+            ComputerManual.Id or ComputerManual.SpriteKey => ("computer_manual_icon", 2),
+            SeizureBoxes.LargeId or SeizureBoxes.LargeSpriteKey => ("security_seizure_large", 10),
+            SeizureBoxes.SmallId or SeizureBoxes.SmallSpriteKey => ("security_seizure_small", 5),
+            AssemblerClients.LowerSpriteKey => ("lower_assembler", 18),
+            AssemblerClients.PhoneSpriteKey => ("phone_assembler", 18),
+            UpperBuyerClients.SpriteKey => ("upper_computer_buyer", 18),
+            SecurityMerchantClients.SpriteKey => ("jiang_bai", 18),
+            CollectionShops.MerchantSpriteKey => ("collection_merchant", 18),
+            _ => ("", 0)
+        };
+        return width != 0;
+    }
+}

@@ -1,0 +1,8 @@
+<Project>
+  <!-- Shared by the supported FormalR04 build and the editor project. -->
+  <ItemGroup>
+    <Compile Include="src/Logic/**/*.cs" />
+    <Compile Include="src/Presentation/**/*.cs" />
+    <Compile Include="src/Mod/**/*.cs" />
+  </ItemGroup>
+</Project>
