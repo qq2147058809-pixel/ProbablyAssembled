@@ -45,8 +45,8 @@ internal sealed class StoreEntryKey
         sprite.name = "PCExpansion.WorkroomStoreKey";
         var visibleHeight = 48f * height / width;
         button = new ShopEntryButton(context, surface.Reference.transform, "key", sprite,
-            new Rect(1008.67f - 24, 413.33f - visibleHeight * .5f, 48, visibleHeight),
-            LanguageText.Get("workroom.entry.tooltip"), owner.RequestEntry, () => owner.CanRequestEntry);
+            new Rect(860f - 24, 380f - visibleHeight * .5f, 48, visibleHeight),
+            LanguageText.Get("workroom.entry.tooltip"), owner.RequestEntry, () => owner.CanRequestEntry, surface.Hover);
         EnsureOverlay();
         surface.Root.SetActive(false);
     }

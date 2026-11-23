@@ -23,6 +23,14 @@ internal static class OperationNotices
     }
     private static Fallback? fallback;
 
+    // Formatting, quantity reads and display share one post-commit boundary.
+    // A feedback failure never changes the already recorded item/cash outcome.
+    internal static void Feedback(Action action)
+    {
+        try { action(); }
+        catch (Exception error) { Core.Log?.Warning("操作提示未显示，已完成的业务结果保留：" + error); }
+    }
+
     internal static void Style(GameObject root, TextMeshProUGUI text)
     {
         var face = root.GetComponent<Image>();
@@ -53,11 +61,8 @@ internal static class OperationNotices
         }
         catch (Exception creationFailure)
         {
-            Exception failure = creationFailure;
-            try { Release(); }
-            catch (Exception cleanupFailure)
-            { failure = new AggregateException("操作提示显示失败，原资源仍待清理。", creationFailure, cleanupFailure); }
-            ReportFailure(message, allowNativeFallback, failure);
+            Release();
+            ReportFailure(message, allowNativeFallback, creationFailure);
         }
     }
 

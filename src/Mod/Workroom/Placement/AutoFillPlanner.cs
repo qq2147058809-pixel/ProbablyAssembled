@@ -25,7 +25,7 @@ internal static class AutoFillPlanner
         internal List<string> Messages = new();
         internal AutoFillSolver.Choice? Score;
         internal List<WorkroomStorageState.Record>? Prepared;
-        internal bool CanFill => !Limit && Added.Count > 0 && Score != null;
+        internal bool CanFill => (!Limit || Complete) && Added.Count > 0 && Score != null;
     }
     internal static string Name(string family, bool machine, string kind) => machine ?
         WorkroomMachineAssembly.Text(kind == "body" ? family + "_body" : kind) :
@@ -178,8 +178,12 @@ internal static class AutoFillPlanner
             }
             if (blocked) continue;
             var solved = AutoFillSolver.Solve(groups, o, machine, !machine && family == "ram", !machine && family == "psu");
-            if (solved.Limit) { initial.Limit = true; initial.Messages.Clear(); initial.Messages.Add(Text("limit")); return initial; }
-            if (solved.Choice == null) continue;
+            initial.Limit |= solved.Limit;
+            if (solved.Choice == null)
+            {
+                if (solved.Limit) break;
+                continue;
+            }
             var p = new Plan { Family = family, Machine = machine, Epoch = initial.Epoch, Revision = initial.Revision,
                 Options = o.Copy(), Score = solved.Choice, Complete = solved.Complete };
             var lookup = all.ToDictionary(r => r.Id, StringComparer.Ordinal);
@@ -202,6 +206,13 @@ internal static class AutoFillPlanner
             if (!ValidatePlan(p, out var prepared)) continue;
             p.Prepared = prepared;
             if (best == null || AutoFillSolver.Better(p.Score, best.Score!, o, !machine && family == "ram", !machine && family == "psu")) best = p;
+            if (solved.Limit) break;
+        }
+        if (initial.Limit)
+        {
+            // A capped search may offer an already validated complete plan, never a partial one.
+            if (best?.Complete == true) { best.Limit = true; best.Messages.Add(Text("limit_complete")); return best; }
+            initial.Messages.Clear(); initial.Messages.Add(Text("limit")); return initial;
         }
         if (best != null) return best;
         if (initial.Messages.Count == 0) initial.Messages.Add(Text("incompatible"));

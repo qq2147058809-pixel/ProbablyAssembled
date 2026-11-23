@@ -95,18 +95,7 @@ internal static class AssemblerClients
         AssemblerTrading.ConfigureTradeDialogue(client);
     }
 
-    private static System.Func<StoreClient> Factory() =>
-        (Func<StoreClient>)CreateLowerLevelAssemblerSafely;
-
-    private static StoreClient CreateLowerLevelAssemblerSafely()
-    {
-        try { return CreateLowerLevelAssembler(); }
-        catch (Exception ex)
-        {
-            Core.Log?.Error("[下层装机佬] 创建下层装机佬失败，回退普通下城区访客：" + ex);
-            return StoreClientList.CreateUpperLowerVisitor();
-        }
-    }
+    private static System.Func<StoreClient> Factory() => (Func<StoreClient>)CreateLowerLevelAssembler;
 
     internal static bool IsLowerAssembler(StoreClient? client) =>
         client != null && (client.IsTag(LowerClientTag) || Core.Clean(client.identifier) == LowerId);
@@ -117,15 +106,9 @@ internal static class AssemblerClients
     internal static void RegisterSpawnWeight()
     {
         if (spawnWeightRegistered) return;
-        try
         {
             var factory = Factory();
             var registry = StoreClientListDict.storeClientDict;
-            if (registry == null)
-            {
-                registry = new System.Collections.Generic.Dictionary<string, System.Func<StoreClient>>();
-                StoreClientListDict.storeClientDict = registry;
-            }
             registry[LowerId] = factory;
 
             var injected = 0;
@@ -146,10 +129,6 @@ internal static class AssemblerClients
             {
                 Core.Log?.Warning("下层装机佬暂未找到下城区化学家权重项，将在下一次生成客户时重试。");
             }
-        }
-        catch (Exception ex)
-        {
-            Core.Log?.Error("[下层装机佬] 注册下层装机佬出现概率失败：" + ex);
         }
     }
 

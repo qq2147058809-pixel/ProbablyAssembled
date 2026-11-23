@@ -12,8 +12,7 @@ internal static class SecurityMerchantHooks
         private static bool Prefix(string identifier, ref StoreClient __result)
         {
             if (Core.Clean(identifier) != SecurityMerchantClients.Id) return true;
-            try { __result = SecurityMerchantClients.Create(); }
-            catch (Exception ex) { Core.Log?.Error("恢复江白失败：" + ex); __result = null!; }
+            __result = SecurityMerchantClients.Create();
             return false;
         }
     }
@@ -51,14 +50,12 @@ internal static class SecurityMerchantHooks
         private static void Postfix(bool __runOriginal, NpcCommerceRuntime? __state)
         {
             if (!__runOriginal || __state == null) return;
-            try
             {
                 var store = PlayerStore.Instance;
                 var client = store?.currentClientInstance?.GetClientBlueprint();
                 if (store != null && SecurityMerchantClients.IsMerchant(client)) __state.StockSecurity(store, client!);
                 BusinessRuntime.Wake();
             }
-            catch (Exception ex) { Core.Log?.Error("江白上柜失败：" + ex); }
         }
     }
 

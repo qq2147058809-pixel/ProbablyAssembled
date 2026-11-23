@@ -34,7 +34,7 @@ internal sealed class CollectionRewardAdapter
             ? new CollectionRewardContext(owner, driver.Storage.Writer, State.Epoch) : null;
     }
     internal bool IsCurrent(CollectionRewardContext context) =>
-        ReferenceEquals(WorkroomDriver.Current, driver) && driver.Enabled &&
+        ReferenceEquals(WorkroomDriver.Current, driver) &&
         ReferenceEquals(NativeGameAccess.ExistingStore, context.Owner) && context.Owner.runID == context.Run &&
         context.Owner.saveSlotId == context.Slot && State.Epoch == context.Epoch &&
         ReferenceEquals(driver.Storage.Writer, context.Writer) && driver.Storage.SessionMatches(context.Owner);
@@ -43,8 +43,12 @@ internal sealed class CollectionRewardAdapter
         driver.Storage.TryRunCollectionReward(driver.CollectionRewards, lease, action);
     internal CollectionLedger.Entry? Entry(string typeId) => State.Collection.Entries.Find(entry => entry.TypeId == typeId);
     internal WorkroomStorageState.Record? Record(string id) => State.Find(id);
-    internal FormalStoragePublication Reserve(CollectionRewardContext context, string type, string source, bool broken) =>
-        Prepare(context, State.Items, CollectionLedger.Reserve(State.Collection, type, source, broken ? "broken" : "intact"));
+    internal FormalStoragePublication Reserve(CollectionRewardContext context, string type, string source, bool broken)
+    {
+        var ledger = CollectionLedger.Reserve(State.Collection, type, source, broken ? "broken" : "intact");
+        ledger.Progress.Data[AttemptKey(type)] = "\"build\"";
+        return Prepare(context, State.Items, ledger);
+    }
     internal FormalStoragePublication Attach(CollectionRewardContext context, string type, string source, WorkroomStorageState.Record record) =>
         Prepare(context, State.Items.Concat(new[] { record }).ToList(),
             CollectionLedger.AttachPending(State.Collection, type, source, record.Item.Nodes[0].UniqueId, record.Id));
@@ -86,10 +90,16 @@ internal sealed class CollectionRewardAdapter
     }
     internal WorkroomItemCodec.Candidate Restore(WorkroomItemCodec.Snapshot snapshot) => WorkroomItemCodec.Restore(snapshot);
     internal void Destroy(WorkroomItemCodec.Candidate candidate) => WorkroomItemCodec.Destroy(candidate);
-    internal void RetryCleanup() => driver.Storage.RecoverCandidateCleanup();
     internal bool CleanupPending => driver.Storage.CandidateCleanupPending;
-    internal bool IdentityExists(WorkroomItemCodec.Snapshot snapshot) =>
-        WorkroomItemCodec.Identities(snapshot).Any(StoryItemIdentity.Owned().Contains);
+    internal static string AttemptKey(string type) => "shops.reward-attempted." + type;
+    internal bool FactoryAttempted(string type) => State.Collection.Progress.Data.ContainsKey(AttemptKey(type));
+    internal bool Attempted(string type) => State.Collection.Progress.Data.TryGetValue(AttemptKey(type), out var phase) && phase == "true";
+    internal FormalStoragePublication Attempt(CollectionRewardContext context, string type, bool delivery = true)
+    {
+        var ledger = State.Collection;
+        ledger.Progress.Data[AttemptKey(type)] = delivery ? "true" : "\"build\"";
+        return Prepare(context, State.Items, ledger);
+    }
     internal GameGridInventory? Counter() => EmporiumEntry.Instance?.backInvinvElement;
     internal GameGridInventory? QuestDesk() => EmporiumEntry.Instance?.backInvinvElement;
     internal void QuestDeskUnavailable() => driver.Storage.NotifyText(LanguageText.Get("quest.desk.unavailable"));
@@ -123,20 +133,34 @@ internal sealed class CollectionRewardAdapter
     }
     internal void Accept(SlotMarker marker) => marker.AcceptUnchecked();
     internal void Expel(GameInventory source, GameItem root) => source.Expel(root);
+    // Observe only the original object and destination during this operation.
+    internal string ObservationReason { get; private set; } = "not-observed";
+    private RewardNativePresence Observed(RewardNativePresence presence, string reason)
+    { ObservationReason = reason; return presence; }
     internal RewardNativePresence Observe(WorkroomItemCodec.Candidate candidate, GameGridInventory? target)
     {
-        if (!candidate.SameOwner || candidate.Cleaned) return RewardNativePresence.Unknown;
+        ObservationReason = "candidate-read-failed";
+        if (!candidate.SameOwner) return Observed(RewardNativePresence.Unknown, "candidate-owner-mismatch");
+        if (candidate.Cleaned) return Observed(RewardNativePresence.Unknown, "candidate-already-cleaned");
         var root = candidate.Root;
+        ObservationReason = "parent-read-failed";
         var parent = root.parentInventory;
         if (parent != null)
-            return WorkroomStorage.Contains(parent, root) && GeneralHelper.IsItemOwned(root)
-                ? RewardNativePresence.Placed : RewardNativePresence.Unknown;
+        {
+            ObservationReason = "parent-membership-read-failed";
+            if (!WorkroomStorage.Contains(parent, root))
+                return Observed(RewardNativePresence.Unknown, "parent-membership-mismatch");
+            ObservationReason = "ownership-read-failed";
+            return GeneralHelper.IsItemOwned(root)
+                ? Observed(RewardNativePresence.Placed, "placed")
+                : Observed(RewardNativePresence.Unknown, "ownership-unconfirmed");
+        }
         // A null parent alone is not proof of a no-op: an accept/expel callback
         // may have changed only one side of the native graph.
+        ObservationReason = "target-membership-read-failed";
         if (target != null && target.childItems.Any(item => item != null && item.ReferenceKey() == root.ReferenceKey()))
-            return RewardNativePresence.Unknown;
-        return WorkroomStorage.OwnedRoots().Any(item => item.ReferenceKey() == root.ReferenceKey())
-            ? RewardNativePresence.Unknown : RewardNativePresence.Detached;
+            return Observed(RewardNativePresence.Unknown, "target-retains-parentless-object");
+        return Observed(RewardNativePresence.Detached, "detached");
     }
     internal bool OnGround(GameItem root, GameGridInventory ground)
     {
@@ -146,7 +170,7 @@ internal sealed class CollectionRewardAdapter
     }
     internal void RequireCurrent(CollectionRewardContext context)
     {
-        if (!IsCurrent(context)) throw new InvalidOperationException("收藏奖励会话变化，保留原实物及履约凭据。");
+        if (!IsCurrent(context)) throw new InvalidOperationException("收藏奖励会话变化，本次操作结束。");
     }
     internal void Notify(string typeId, RewardChannel channel, bool boxed)
     {
@@ -160,5 +184,5 @@ internal sealed class CollectionRewardAdapter
         OperationNotices.Show(LanguageText.Get("collection.acquisition.scavenge_full", name), allowNativeFallback: false);
     }
     internal void Report(string phase, Exception error)
-    { try { Core.Log?.Error("收藏奖励 " + phase + "：" + error); } catch { } }
+    { Core.Log?.Error("收藏奖励 " + phase + "：" + error); }
 }

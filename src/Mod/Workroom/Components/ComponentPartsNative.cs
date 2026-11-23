@@ -179,7 +179,7 @@ internal static partial class WorkroomComponentParts
             "\n" + WorkroomComponentTemplates.Text("composition_info", parts.Count);
         var capacity = CapacityText(parts); if (capacity != "") desc += "\n" + capacity;
         item.shortDescription = desc; item.longDescription = desc;
-        ComponentNative.SetTradeProperties(item, !broken && ComponentCatalog.IsHighEndEligible(new ComponentCatalog.Item(spec.Owner, tier, false)), !broken && tier == 5);
+        ComponentNative.SetTradeProperties(item, !broken && ComponentCatalog.IsHighEndEligible(new ComponentCatalog.Item(spec.Owner, tier, false)), !broken && ComponentCatalog.IsHighContrabandEligible(spec));
         AssemblerTrading.RefreshLowerForWorkroom(item);
         // Trade features must not change the stored base value of a composition.
         item.SetValue(ComponentAssembly.Value(ComponentFacts.Parts(parts)));

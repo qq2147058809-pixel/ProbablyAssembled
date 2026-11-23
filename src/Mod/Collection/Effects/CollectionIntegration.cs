@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace PCExpansion;
@@ -42,6 +43,7 @@ public static class CollectionIntegration
         requested = new Snapshot(projection.Epoch, 0, projection.Ready, slot?.EverObtained == true, slot?.IsDisplayed == true);
         if (publishing) return;
         publishing = true;
+        var failures = new List<Exception>();
         try
         {
             var notifications = 0;
@@ -61,12 +63,13 @@ public static class CollectionIntegration
                 var listeners = Changed;
                 if (listeners == null) continue;
                 foreach (Action<Snapshot> listener in listeners.GetInvocationList())
-                    try { listener(next); } catch (Exception error) { Warn("收藏联动订阅失败：" + error.Message); }
+                    try { listener(next); } catch (Exception error) { failures.Add(error); }
             }
         }
         finally { publishing = false; }
+        if (failures.Count != 0) throw new AggregateException("收藏联动通知未完成，已发布快照保留。", failures);
     }
 
     private static void Warn(string text)
-    { try { Core.Log?.Warning(text); } catch { } }
+    { Core.Log?.Warning(text); }
 }

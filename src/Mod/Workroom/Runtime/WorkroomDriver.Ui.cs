@@ -80,6 +80,10 @@ internal sealed partial class WorkroomDriver
         if (visitOpen) return; // Duplicate native notifications do not replace an owned view or its deadline.
         visitOpen = true;
         UiVisit++;
+        // A new store visit is an explicit recovery event. Only a completely
+        // cleaned fault can retry here; retained objects/leases still require
+        // the owned cleanup path in RecoverUi.
+        if (UiStatus == UiPhase.Faulted && !cleanupPending) RecoverUi();
         if (UiFaulted) return;
         var store = NativeGameAccess.ExistingStore;
         if (store != null) QueueUi(store);
@@ -105,28 +109,27 @@ internal sealed partial class WorkroomDriver
     private static bool ReadUiReadiness() =>
         WorkroomNativeContext.InventoryTransferAllowed() && WorkroomNativeContext.EventsReady(EventSystem.current) &&
         NativeUiHooks.Ready;
+    private string uiFrameStage = "frame";
+
     private void WaitForUi()
     {
         if (UiStatus != UiPhase.Waiting) return;
+        if (NativeGameAccess.Clock >= readinessDeadline)
+            throw new InvalidOperationException("工作间店铺界面未在就绪期限内完成。");
+        if (!ProbeUiReady()) return;
+        var expected = uiContext;
+        UiStatus = UiPhase.Active;
+        view = new WorkroomView(this);
+        BeginUiBuild();
         try
         {
-            if (NativeGameAccess.Clock >= readinessDeadline)
-                throw new InvalidOperationException("工作间店铺界面未在就绪期限内完成。");
-            if (!ProbeUiReady()) return;
-            var expected = uiContext;
-            UiStatus = UiPhase.Active;
-            view = new WorkroomView(this);
-            BeginUiBuild();
-            try
-            {
-                view.Build(BindUi(Exit), BindUi(RequestServerEntry), BindUi(RequestCollectionEntry));
-                if (!OwnsUi(expected)) return;
-                storeKey.Build();
-                if (!OwnsUi(expected)) return;
-            }
-            finally { EndUiBuild(); }
+            view.Build(BindUi(Exit), BindUi(RequestServerEntry), BindUi(RequestCollectionEntry));
+            if (!OwnsUi(expected)) return;
+            storeKey.Build();
+            if (!OwnsUi(expected)) return;
         }
-        catch (Exception error) { FaultUi(error, "build"); }
+        finally { EndUiBuild(); }
+
     }
     internal void PollUiRecovery(bool focused, bool ctrl, bool shift, bool f10Held, bool f10Down)
     {
@@ -150,39 +153,38 @@ internal sealed partial class WorkroomDriver
     }
     private void TickUi()
     {
-        if (UiStatus == UiPhase.Waiting) { WaitForUi(); return; }
+        if (UiStatus == UiPhase.Waiting) { uiFrameStage = "build"; WaitForUi(); return; }
         if (UiStatus != UiPhase.Active) return;
         PerformanceTrace.Flush();
         using var performance = PerformanceTrace.Begin(PerformanceTrace.Part.UiFrame,
             flow.RoomVisible || (view?.IsDragging ?? false));
-        try
+        WorkroomNativeContext.RecoverIdleQuickTransfer();
+        if (!WorkroomNativeContext.EventsReady(EventSystem.current) || !InputLease.SameEvents(EventSystem.current) ||
+            view == null || !view.Alive || (serverView != null && !serverView.Alive) ||
+            (collectionView != null && !collectionView.Alive))
+            throw new InvalidOperationException("工作间活动界面已失效。");
+        ProcessEntryRequest(); ProcessStorageRequest(); ProcessRegionRequest();
+        if (RegionInputHeld)
         {
-            WorkroomNativeContext.RecoverIdleQuickTransfer();
-            if (!WorkroomNativeContext.EventsReady(EventSystem.current) || !InputLease.SameEvents(EventSystem.current) ||
-                view == null || !view.Alive || (serverView != null && !serverView.Alive) ||
-                (collectionView != null && !collectionView.Alive))
-                throw new InvalidOperationException("工作间活动界面已失效。");
-            ProcessEntryRequest(); ProcessStorageRequest(); ProcessRegionRequest();
-            if (RegionInputHeld)
-            {
-                flow.Tick(Time.unscaledDeltaTime, WorkroomNativeContext.InputNeutral());
-                if (flow.ReadyToSwitch) CompleteRegionSwitch();
-                if (UiStatus != UiPhase.Active) return;
-                if (!flow.BlocksInput) InputLease.Release();
-                else InputLease.SetRegionVisible(flow.RegionVisible);
-                InputLease.SetSharedInputBlocked(BlocksSharedInput);
-            }
-            RoomAudio.Tick();
-            AudioSettings.Tick(flow.IsStable && flow.RegionVisible && Time.timeScale > 0 && !Interactable.isPaused,
-                !view.IsDragging && !WorkroomNativeContext.PendingGesture() && !Storage.Busy);
+            flow.Tick(Time.unscaledDeltaTime, WorkroomNativeContext.InputNeutral());
+            if (flow.ReadyToSwitch) CompleteRegionSwitch();
             if (UiStatus != UiPhase.Active) return;
-            view.Render(flow, WorkroomNativeContext.StoreViewport());
-            serverView?.Render(flow.ServerRoomVisible,
-                flow.IsStable && flow.CurrentRegion == WorkroomTransition.Region.ServerRoom);
-            collectionView?.Render(flow.CollectionVisible, flow.IsStable && flow.CollectionVisible);
+            if (!flow.BlocksInput) InputLease.Release();
+            else InputLease.SetRegionVisible(flow.RegionVisible);
             InputLease.SetSharedInputBlocked(BlocksSharedInput);
         }
-        catch (Exception error) { FaultUi(error, "frame"); }
+        RoomAudio.Tick();
+        uiFrameStage = "audio-settings-frame";
+        AudioSettings.Tick(flow.IsStable && flow.RegionVisible && Time.timeScale > 0 && !Interactable.isPaused,
+            !view.IsDragging && !WorkroomNativeContext.PendingGesture() && !Storage.Busy);
+        if (UiStatus != UiPhase.Active) return;
+        uiFrameStage = "render";
+        view.Render(flow, WorkroomNativeContext.StoreViewport());
+        serverView?.Render(flow.ServerRoomVisible,
+            flow.IsStable && flow.CurrentRegion == WorkroomTransition.Region.ServerRoom);
+        collectionView?.Render(flow.CollectionVisible, flow.IsStable && flow.CollectionVisible);
+        InputLease.SetSharedInputBlocked(BlocksSharedInput);
+
     }
     internal void FaultUi(Exception error, string stage)
     {
@@ -264,7 +266,8 @@ internal sealed partial class WorkroomDriver
     internal bool OwnsPanelScroll => AudioSettings.BlocksInput || UiStatus == UiPhase.Active && (view?.OwnsScroll ?? false);
     internal bool OwnsPanelEscape => AudioSettings.BlocksInput || UiStatus == UiPhase.Active && (view?.OwnsEscape ?? false);
     internal bool ShopEntryVisible => view != null && UiStatus == UiPhase.Active &&
-        flow.IsStable && flow.CurrentRegion == WorkroomTransition.Region.Shop && WorkroomNativeContext.InventoryTransferAllowed();
+        flow.IsStable && flow.CurrentRegion == WorkroomTransition.Region.Shop &&
+        StoreUIManager.Instance?.isMagnifyingMode != true && WorkroomNativeContext.InventoryTransferAllowed();
     internal bool CanRequestEntry => uiBuildDepth == 0 && ContextCurrent() && ShopEntryVisible && !entryRequested && !BlocksNativeInput &&
         !storeKey.CleanupPending &&
         !view.IsDragging && NativeUiHooks.Ready && Time.timeScale > 0 &&
@@ -281,6 +284,23 @@ internal sealed partial class WorkroomDriver
     internal bool HitShopStorageWindow(Vector2 point) => view != null && UiStatus == UiPhase.Active &&
         flow.IsStable && flow.CurrentRegion == WorkroomTransition.Region.Shop &&
         WorkroomNativeContext.InventoryTransferAllowed() && view.HitStorageWindow(point);
+    internal bool CanUseBatchService(GameItem machine) => ContextCurrent() && !entryRequested && !regionRequested &&
+        (BatchServiceWorkroomHost.IsHosted(machine)
+            ? view != null && UiStatus == UiPhase.Active && flow.IsStable && flow.CurrentRegion == WorkroomTransition.Region.Workroom
+            : ShopEntryVisible);
+    internal void ShowRoomServiceWindow(PixelWindow window) => view.ShowRoomServiceWindow(window);
+    internal void OpenBatchService(BatchServiceDashboard dashboard)
+    {
+        if (dashboard.Current && !BlocksSharedInput && !view.IsDragging)
+            view.OpenBatchService(dashboard);
+    }
+
+    internal void ShowProductionPicker(ProductionCycleDashboard dashboard)
+    {
+        if (dashboard.Current && !BlocksSharedInput && !view.IsDragging)
+            view.ShowProductionPicker(dashboard);
+    }
+
     internal void DismissOperationNotice() => view?.HideNotice();
 
     internal bool TryNotifyOperation(string message)
@@ -302,36 +322,30 @@ internal sealed partial class WorkroomDriver
     internal void RequestPanel(WorkroomPanels.Kind kind, bool inRoom)
     {
         if (uiBuildDepth != 0 || !ContextCurrent()) return;
-        try
+        if (AudioSettings.BlocksInput || view == null || cleanupPending || entryRequested || regionRequested || !flow.IsStable ||
+            view.BlocksPanelInput || view.IsDragging || UiState.ConsumedFrame == Time.frameCount ||
+            !NativeUiHooks.Ready || Time.timeScale <= 0 || !WorkroomNativeContext.InventoryTransferAllowed()) return;
+        var expected = inRoom ? WorkroomTransition.Region.Workroom : WorkroomTransition.Region.Shop;
+        if (flow.CurrentRegion != expected) { view.Notify("busy"); return; }
+        if (kind == WorkroomPanels.Kind.Storage)
         {
-            if (AudioSettings.BlocksInput || view == null || cleanupPending || entryRequested || regionRequested || !flow.IsStable ||
-                view.BlocksPanelInput || view.IsDragging || UiState.ConsumedFrame == Time.frameCount ||
-                !NativeUiHooks.Ready || Time.timeScale <= 0 || !WorkroomNativeContext.InventoryTransferAllowed()) return;
-            var expected = inRoom ? WorkroomTransition.Region.Workroom : WorkroomTransition.Region.Shop;
-            if (flow.CurrentRegion != expected) { view.Notify("busy"); return; }
-            if (kind == WorkroomPanels.Kind.Storage)
-            {
-                // Unity's click can precede the native release dispatch. Keep
-                // that dispatch running and open only after both have settled.
-                storageRequested = true;
-                storageRequestInRoom = inRoom;
-                storageRequestEpoch = Storage.State.Epoch;
-                storageRequestFrame = Time.frameCount;
-                storageRequestUntil = NativeGameAccess.Clock + 3000;
-                storageNeutralFrames = 0;
-                Core.Debug("[工作间开箱] queued; room=" + inRoom + "; " + WorkroomNativeContext.GestureState());
-                return;
-            }
-            if (WorkroomNativeContext.PendingGesture(allowStableSelection: inRoom))
-            { view.Notify("busy"); return; }
-            storageRequested = false;
-            if (!OpenUiPanel(kind, inRoom)) return;
-            InputLease.SetSharedInputBlocked(BlocksSharedInput);
+            // Unity's click can precede the native release dispatch. Keep
+            // that dispatch running and open only after both have settled.
+            storageRequested = true;
+            storageRequestInRoom = inRoom;
+            storageRequestEpoch = Storage.State.Epoch;
+            storageRequestFrame = Time.frameCount;
+            storageRequestUntil = NativeGameAccess.Clock + 3000;
+            storageNeutralFrames = 0;
+            Core.Debug("[工作间开箱] queued; room=" + inRoom + "; " + WorkroomNativeContext.GestureState());
+            return;
         }
-        catch (Exception ex)
-        {
-            FaultUi(ex, "request");
-        }
+        if (WorkroomNativeContext.PendingGesture(allowStableSelection: inRoom))
+        { view.Notify("busy"); return; }
+        storageRequested = false;
+        if (!OpenUiPanel(kind, inRoom)) return;
+        InputLease.SetSharedInputBlocked(BlocksSharedInput);
+
     }
 
     internal void RequestEntry()
@@ -418,6 +432,8 @@ internal sealed partial class WorkroomDriver
         regionNeutralFrames = neutral ? regionNeutralFrames + 1 : 0;
         if (regionNeutralFrames < 2) return;
         regionRequested = false;
+        if (regionSource == WorkroomTransition.Region.Workroom && !BatchServiceWorkroomHost.CloseAll(this))
+        { view?.Notify("busy"); return; }
         view?.ReleaseItemInfo();
         serverView?.ClosePanels();
         if (!flow.Request(regionTarget)) view?.Notify("busy");
@@ -468,8 +484,8 @@ internal sealed partial class WorkroomDriver
 
     private void CompleteRegionSwitch()
     {
+        uiFrameStage = "region-target";
         var target = flow.TargetRegion;
-        Exception regionBuildError = null;
         BeginUiBuild();
         try
         {
@@ -504,53 +520,45 @@ internal sealed partial class WorkroomDriver
                 flow.CommitSwitch();
             }
         }
-        catch (Exception ex) { regionBuildError = ex; }
         finally { EndUiBuild(); }
-        if (regionBuildError != null) FaultUi(regionBuildError, "region-target");
     }
 
     private void Enter()
     {
         if (BlocksNativeInput || view == null) return;
-        try
+        var store = WorkroomNativeContext.ExistingStore();
+        if (store == null || store.ReferenceKey() != storePointer || store.runID != run || store.saveSlotId != slot ||
+            global::EmporiumEntry.Instance.ReferenceKey() != scenePointer ||
+            !WorkroomNativeContext.InventoryTransferAllowed() || !NativeUiHooks.Ready || Time.timeScale <= 0)
+        { view.Notify("unavailable"); return; }
+        if (WorkroomNativeContext.PendingGesture())
+        { view.Notify("busy"); return; }
+        var prepared = view;
+        var events = EventSystem.current;
+        if (!prepared.RoomBuilt)
         {
-            var store = WorkroomNativeContext.ExistingStore();
-            if (store == null || store.ReferenceKey() != storePointer || store.runID != run || store.saveSlotId != slot ||
-                global::EmporiumEntry.Instance.ReferenceKey() != scenePointer ||
-                !WorkroomNativeContext.InventoryTransferAllowed() || !NativeUiHooks.Ready || Time.timeScale <= 0)
-            { view.Notify("unavailable"); return; }
-            if (WorkroomNativeContext.PendingGesture())
-            { view.Notify("busy"); return; }
-            var prepared = view;
-            var events = EventSystem.current;
-            if (!prepared.RoomBuilt)
-            {
-                BeginUiBuild();
-                try { prepared.EnsureRoom(); }
-                finally { EndUiBuild(); }
-            }
-            // Native UI creation and selection callbacks can reset the session.
-            if (!EntryContextMatches(prepared, events) || !CanRequestEntry) return;
-            EntryTooltips.Reopen();
-            InputLease.Acquire(events);
-            if (!EntryContextMatches(prepared, events) || !InputLease.LeaseHeld ||
-                !InputLease.SameEvents(events) || AudioSettings.BlocksInput ||
-                StoryTransferPending || view.BlocksPanelInput || view.IsDragging ||
-                WorkroomNativeContext.PendingGesture())
-            {
-                // A reset owns failed cleanup; a replacement view owns its own lease.
-                if (ReferenceEquals(view, prepared) && !cleanupPending) InputLease.Release();
-                return;
-            }
-            if (CollectionShopOpen) CloseCollectionShop();
-            if (!flow.Enter()) { InputLease.Release(); return; }
-            view.Render(flow, WorkroomNativeContext.StoreViewport());
-            Core.Debug("[工作间试作] 店内钥匙进入；原版出门业务未调用。");
+            BeginUiBuild();
+            try { prepared.EnsureRoom(); }
+            finally { EndUiBuild(); }
         }
-        catch (Exception ex)
+        // Native UI creation and selection callbacks can reset the session.
+        if (!EntryContextMatches(prepared, events) || !CanRequestEntry) return;
+        EntryTooltips.Reopen();
+        InputLease.Acquire(events);
+        if (!EntryContextMatches(prepared, events) || !InputLease.LeaseHeld ||
+            !InputLease.SameEvents(events) || AudioSettings.BlocksInput ||
+            StoryTransferPending || view.BlocksPanelInput || view.IsDragging ||
+            WorkroomNativeContext.PendingGesture())
         {
-            FaultUi(ex, "entry");
+            // A reset owns failed cleanup; a replacement view owns its own lease.
+            if (ReferenceEquals(view, prepared) && !cleanupPending) InputLease.Release();
+            return;
         }
+        if (CollectionShopOpen) CloseCollectionShop();
+        if (!flow.Enter()) { InputLease.Release(); return; }
+        view.Render(flow, WorkroomNativeContext.StoreViewport());
+        Core.Debug("[工作间试作] 店内钥匙进入；原版出门业务未调用。");
+
     }
 
     private bool EntryContextMatches(WorkroomView prepared, EventSystem events)

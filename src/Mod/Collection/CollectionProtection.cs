@@ -97,7 +97,7 @@ internal static class CollectionProtection
 
     internal static bool Contains(GameItem? item) => Contains(item, false);
 
-    private static bool Contains(GameItem? item, bool protectRewards)
+    private static bool Contains(GameItem? item, bool protectRewards, bool protectProduction = false)
     {
         if (item == null) return false;
         try
@@ -111,6 +111,8 @@ internal static class CollectionProtection
                 if (!seen.Add(node.ReferenceKey())) continue;
                 if (node.As<GameItem>() is { } current)
                 {
+                    if (protectProduction && ProductionCycleMachine.IsMachine(current.identifier) &&
+                        WorkroomDriver.Current?.Production.HasCustody(current) == true) return true;
                     if (CollectionCatalog.Find(Core.Clean(current.identifier)) != null ||
                         protectRewards && CollectionAcquisition.BoxReward(current.uniqueId)) return true;
                     var facts = ReadEmbedded(current);
@@ -181,5 +183,6 @@ internal static class CollectionProtection
     // Destructive operations protect reserved box rewards throughout the graph.
     // Contains alone still means a physical collectible, as required by save custody checks.
     internal static bool ProtectedNative(GameItem item) => Contains(item, true);
+    internal static bool ProtectedDisposition(GameItem item) => Contains(item, true, protectProduction: true);
 
 }

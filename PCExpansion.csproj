@@ -30,9 +30,12 @@
     <EmbeddedResource Include="assets/icons/*.png;assets/npc/*.png;assets/collection/*.png;assets/ui/**/*.png;assets/computer_sign.png"
                       LogicalName="PCExpansion.Assets.%(Filename)%(Extension)" />
     <EmbeddedResource Include="src/Infrastructure/translations.zh.json" LogicalName="PCExpansion.Assets.translations.zh.json" />
-    <EmbeddedResource Include="src/Infrastructure/translations.zh.json" LogicalName="PCExpansion.Localization.zh.json" />
-    <EmbeddedResource Include="src/Infrastructure/computer_manual.zh.json" LogicalName="PCExpansion.Manual.zh.json" />
-    <EmbeddedResource Include="Stories/npc-stories.json" LogicalName="PCExpansion.Stories.npc-stories.json" />
+    <EmbeddedResource Include="obj/Localization/zh.json" LogicalName="PCExpansion.Localization.zh.json" />
+    <EmbeddedResource Include="obj/Localization/keys.json" LogicalName="PCExpansion.Localization.keys.json" />
+    <EmbeddedResource Include="obj/Localization/zh.csv" LogicalName="PCExpansion.Localization.zh.csv" />
+    <EmbeddedResource Include="obj/Localization/en.csv" LogicalName="PCExpansion.Localization.en.csv" />
+    <EmbeddedResource Include="obj/Localization/ru.csv" LogicalName="PCExpansion.Localization.ru.csv" />
+    <EmbeddedResource Include="obj/Localization/npc-stories.json" LogicalName="PCExpansion.Stories.npc-stories.json" />
     <!-- build.ps1 expands compressed WAV resources and publishes external OGG files. -->
   </ItemGroup>
   <Target Name="RejectUnsupportedDirectBuild"

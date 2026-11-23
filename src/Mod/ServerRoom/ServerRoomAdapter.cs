@@ -21,6 +21,7 @@ internal sealed class ServerRoomAdapter
 {
     private readonly WorkroomDriver driver;
     internal ServerRoomAdapter(WorkroomDriver driver) { this.driver = driver; }
+    internal bool Enabled => driver.Enabled;
     internal WorkroomStorageState Storage => driver.Storage.State;
     internal ServerRoomContext ReadContext(PlayerStore owner)
     {
@@ -30,7 +31,7 @@ internal sealed class ServerRoomAdapter
         return new ServerRoomContext(owner, driver.Storage.Writer, Storage.Epoch);
     }
     internal bool IsCurrent(ServerRoomContext context) =>
-        ReferenceEquals(WorkroomDriver.Current, driver) && driver.Enabled &&
+        ReferenceEquals(WorkroomDriver.Current, driver) &&
         ReferenceEquals(NativeGameAccess.ExistingStore, context.Owner) && context.Owner.runID == context.Run &&
         context.Owner.saveSlotId == context.Slot && Storage.Epoch == context.Epoch &&
         ReferenceEquals(driver.Storage.Writer, context.Writer) && driver.Storage.SessionMatches(context.Owner);
@@ -109,30 +110,23 @@ internal sealed class ServerRoomAdapter
         }
     }
     internal void Apply(FormalStoragePublication proof) => driver.Storage.ApplyExternalPublication(proof);
-    internal CashRepairOutcome Inspect(FormalStoragePublication proof) => driver.Storage.InspectForwardPublication(proof);
     internal void Refresh() => Storage.RefreshExternalPublication();
-    internal bool RecordNight(int day, ServerRoomEconomy.DayResult result, IReadOnlyList<ServerRoomEconomy.MachineFact> machines) =>
-        driver.CollectionBusiness.RecordNight(day, result, machines);
+    internal bool RecordNight(int day, ServerRoomEconomy.DayResult result, IReadOnlyList<ServerRoomEconomy.MachineFact> machines,
+        ServerRoomRuntime.NightTicket original) => driver.CollectionBusiness.RecordNight(day, result, machines, original);
     internal void Wake() => BusinessRuntime.Wake();
     internal void Schedule(Func<bool> step) => BusinessWork.Schedule("server-room", step, delayMs: 50, intervalMs: 50);
     internal void CancelScheduled() => BusinessWork.Cancel("server-room");
-    internal bool AssetsReadyForSleep() => driver.CollectionBusiness.BeforeSave() && !driver.Storage.Busy &&
-        !driver.Storage.CandidateCleanupPending && Storage.PendingRecords.Count == 0 &&
-        !driver.NpcCommerce.Pending && driver.ServerOrders.BeforeSave() &&
-        driver.StoryTransfers.BeforeSave() && driver.LuoxiStory.BeforeSave() && driver.JiangbaiStory.BeforeSave() && driver.MysteriousContact.BeforeSave();
+    internal bool AssetsReadyForSleep() => !driver.CollectionBusiness.Pending && !driver.Storage.Busy &&
+        !driver.NpcCommerce.InProgress && !driver.ServerOrders.Pending && !driver.StoryTransfers.InProgress;
     internal void SleepRejected(string reason)
     {
-#if FORMAL_DIAGNOSTICS
-        PlayerHealthDiagnostics.SleepRejected(reason);
-#endif
-        try { OperationNotices.Show(LanguageText.Get("serverroom.daily.sleep_not_ready")); }
-        catch (Exception failure) { Report("sleep-notice", failure); }
+        Core.Log?.Error("机房 sleep-rejected：" + reason);
+        OperationNotices.Show(LanguageText.Get("serverroom.daily.sleep_not_ready"));
     }
-    internal void SleepAccepted()
+    internal void Present(Action action, string stage)
     {
-#if FORMAL_DIAGNOSTICS
-        PlayerHealthDiagnostics.SleepAccepted();
-#endif
+        try { action(); }
+        catch (Exception failure) { driver.FaultUi(failure, "serverroom-" + stage); }
     }
     internal void Notice(ServerRoomEconomy.DayResult result)
     {
@@ -141,5 +135,5 @@ internal sealed class ServerRoomAdapter
         driver.RoomAudio.DailyNotice(result.SkippedRecords.Count > 0, result.ExpiredContracts.Count > 0);
     }
     internal void Report(string stage, Exception error)
-    { try { Core.Log?.Error("机房 " + stage + " 保留原状态：" + error); } catch { } }
+    { Core.Log?.Error("机房 " + stage + " 保留原状态：" + error); }
 }

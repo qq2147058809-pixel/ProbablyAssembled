@@ -10,11 +10,12 @@ using UnityEngine.UI;
 namespace PCExpansion;
 
 /// <summary>A selection preview: input records stay at their original locations until the batch commits.</summary>
-internal sealed class WorkroomRecyclingUi
+internal sealed partial class WorkroomRecyclingUi
 {
     private sealed class Group
     {
         internal readonly List<WorkroomStorageState.Record> Records = new();
+        internal readonly List<PlacementCandidate> Candidates = new();
         internal WorkroomStorageState.Record First => Records[0];
     }
     private sealed class Row
@@ -34,13 +35,13 @@ internal sealed class WorkroomRecyclingUi
     private readonly Row[] rows = new Row[3];
     private readonly GameObject[] materialButtons = new GameObject[5], tabs = new GameObject[2];
     private readonly TextMeshProUGUI pageLabel, summary;
-    private readonly GameObject sourceButton, clear, ghostRoot;
+    private readonly GameObject clear, bulk, previous, next, ghostRoot;
     private readonly Image ghost;
     private readonly RoomAudioRuntime audio;
     private readonly BatchRecyclingRuntime runtime;
     private BatchRecyclingRuntime.View? plan;
     private long epoch = -1, revision = -1;
-    private int page, chosenPage, sourceFilter, materialIndex, lastCommitFrame = -1;
+    private int page, chosenPage, materialIndex, lastCommitFrame = -1;
     private string locale = "";
     private bool busy, keyboardOwned, replaceNumber, selectedTab;
     private string? stagedId;
@@ -51,14 +52,14 @@ internal sealed class WorkroomRecyclingUi
         "source_line", "selected_line", "material", "summary", "empty", "page", "clear", "execute", "full", "changed", "unavailable",
         "hint", "pick_failed", "invalid_material", "invalid_source", "zero", "ready", "done" };
     internal static string FontText => string.Join("", Keys.Select(k => Text(k, 0, 0, 0, 0, 0, 0, 0, 0))) +
-        string.Join("", Recycling.MaterialIds.Select(MaterialName)) + "0123456789+-×↑↓";
+        string.Join("", Recycling.MaterialIds.Select(MaterialName)) + LanguageText.Get("workroom.recycle.filters") + "0123456789+-×↑↓";
     private static string Text(string key, params object[] values) => BatchRecyclingAdapter.Label(key, values);
     private static string MaterialName(string id) => LanguageText.Get("material." + id);
     internal bool Open => owner.Open && OwnedUiCleanup.IsAlive(root) && root.activeSelf;
     internal bool Dragging => Open && owner.Dragging;
     internal bool Alive => OwnedUiCleanup.IsAlive(owner.Root) && OwnedUiCleanup.IsAlive(root);
     internal bool CanCommit => Current && editing == null && plan?.Allowed == true && !busy;
-    internal bool OwnsTextInput { get { SampleInput(); return keyboardOwned; } }
+    internal bool OwnsTextInput { get { SampleInput(); return keyboardOwned || Open && filtersOpen && search.isFocused; } }
     internal int SiblingIndex(Vector2 point) => Hit(point) ? owner.Root.transform.GetSiblingIndex() : -1;
     internal bool Hit(Vector2 point) => Open && owner.Hit(point) &&
         RectTransformUtility.ScreenPointToLocalPointInRectangle(UiElements.Rect(owner.Root), point, null, out var p) &&
@@ -78,16 +79,22 @@ internal sealed class WorkroomRecyclingUi
         for (var i = 0; i < tabs.Length; i++)
         {
             var index = i;
-            tabs[i] = Button(body.transform, "ListTab" + i, 12 + i * 136, 4, 130,
-                Text(i == 0 ? "available" : "selected"), () => { FinishNumber(); selectedTab = index == 1; RenderRows(); });
+            tabs[i] = Button(body.transform, "ListTab" + i, 12 + i * 130, 4, 124,
+                Text(i == 0 ? "available" : "selected"), () =>
+                {
+                    FinishNumber(); BlurSearch();
+                    if (index == 0) { selectedTab = false; filtersOpen = !filtersOpen; }
+                    else { selectedTab = true; filtersOpen = false; }
+                    RenderRows();
+                });
             WorkroomPanelSkin.Style(tabs[i], WorkroomPanelSkin.SkinStyle.Ghost, true);
         }
-        sourceButton = Button(body.transform, "Source", 284, 4, 100, Text("source_all"),
-            () => { FinishNumber(); sourceFilter = (sourceFilter + 1) % 3; page = 0; RenderRows(); });
-        clear = Button(body.transform, "ClearBatch", 390, 4, 126, Text("clear"), () => { Clear(); Requote(true); });
+        clear = Button(body.transform, "ClearBatch", 272, 4, 116, Text("clear"), () => { Clear(); Requote(true); });
+        bulk = Button(body.transform, "BulkRecycling", 394, 4, 122, WorkroomPickerUi.Text("bulk_recycle"), AddFiltered);
+        MakeFilters();
         for (var i = 0; i < rows.Length; i++) rows[i] = MakeRow(i);
-        Button(body.transform, "Previous", 12, 160, 48, "↑", () => { FinishNumber(); if (selectedTab) chosenPage--; else page--; RenderRows(); });
-        Button(body.transform, "Next", 468, 160, 48, "↓", () => { FinishNumber(); if (selectedTab) chosenPage++; else page++; RenderRows(); });
+        previous = Button(body.transform, "Previous", 12, 160, 48, "↑", () => { FinishNumber(); if (selectedTab) chosenPage--; else page--; RenderRows(); });
+        next = Button(body.transform, "Next", 468, 160, 48, "↓", () => { FinishNumber(); if (selectedTab) chosenPage++; else page++; RenderRows(); });
         pageLabel = Label("ListPage", "", 68, 160, 392, 26, 11); pageLabel.alignment = TextAlignmentOptions.Center;
         for (var i = 0; i < materialButtons.Length; i++)
         {
@@ -158,7 +165,8 @@ internal sealed class WorkroomRecyclingUi
     internal void Show()
     {
         Clear(); runtime.OpenPreview(); epoch = owner.Placement.Storage.State.Epoch; revision = -1;
-        page = chosenPage = 0; selectedTab = false; stagedId = null;
+        page = chosenPage = 0; selectedTab = filtersOpen = false; stagedId = null;
+        filter.Reset(); query = pendingQuery = ""; search.SetTextWithoutNotify("");
         root.SetActive(true); root.transform.SetAsLastSibling(); Refresh();
     }
     private void Refresh()
@@ -184,6 +192,7 @@ internal sealed class WorkroomRecyclingUi
             if (staged != null && BatchRecyclingAdapter.Available(staged)) selected.Add(staged.Id);
         }
         revision = owner.Placement.Storage.State.Revision; locale = LanguageText.LocaleCode;
+        CaptureCandidates();
         Requote();
         if (removed > 0) owner.Placement.Storage.NotifyText(Text("changed"));
     }
@@ -191,6 +200,7 @@ internal sealed class WorkroomRecyclingUi
     {
         FinishNumber();
         if (group == null || !Current) return;
+        if (group.Candidates.Count != 0) { AddCandidate(group); return; }
         SetCount(group, Count(group) + delta);
     }
     private void SetCount(Group? group, int count)
@@ -217,6 +227,11 @@ internal sealed class WorkroomRecyclingUi
         foreach (var r in records) selected.Add(r!.Id);
         Requote(true); return true;
     }
+    internal int AddBatch(IReadOnlyList<string> ids, long generation)
+    {
+        var before = selected.Count;
+        return Add(ids, generation) ? selected.Count - before : -1;
+    }
     private void Requote(bool explicitOpen = false)
     {
         if (explicitOpen) runtime.OpenPreview();
@@ -227,28 +242,36 @@ internal sealed class WorkroomRecyclingUi
     }
     private void RenderRows()
     {
-        var visible = groups.Where(g => selectedTab ? Count(g) > 0 :
-            sourceFilter == 0 || g.First.Place == (sourceFilter == 1 ? "room" : "box")).ToArray();
+        var visible = selectedTab ? groups.Where(g => Count(g) > 0).ToArray() : AvailableGroups();
         var current = Math.Clamp(selectedTab ? chosenPage : page, 0, Math.Max(0, (visible.Length - 1) / rows.Length));
         if (selectedTab) chosenPage = current; else page = current;
         for (var i = 0; i < rows.Length; i++) RenderRow(rows[i], visible.ElementAtOrDefault(current * rows.Length + i), selectedTab);
+        foreach (var row in rows) row.Root.SetActive(!filtersOpen && row.Group != null);
+        filters.SetActive(filtersOpen); PaintFilters();
         pageLabel.text = Text("page", current + 1, Math.Max(1, (visible.Length + rows.Length - 1) / rows.Length));
-        for (var i = 0; i < tabs.Length; i++) WorkroomPanelSkin.Selected(tabs[i], (i == 1) == selectedTab);
+        if (!selectedTab && !candidatesComplete) pageLabel.text += " · " + WorkroomPickerUi.Text("incomplete_sources");
+        previous.GetComponent<Button>().interactable = !filtersOpen && current > 0;
+        next.GetComponent<Button>().interactable = !filtersOpen && (current + 1) * rows.Length < visible.Length;
+        WorkroomPanelSkin.Selected(tabs[0], !selectedTab); WorkroomPanelSkin.Selected(tabs[1], selectedTab);
+        tabs[0].GetComponentInChildren<TextMeshProUGUI>().text = LanguageText.Get("workroom.recycle.filters") + (filtersOpen ? " -" : " +");
         tabs[1].GetComponentInChildren<TextMeshProUGUI>().text = Text("selected") + " " + selected.Count;
-        sourceButton.GetComponent<Button>().interactable = !selectedTab;
-        sourceButton.GetComponentInChildren<TextMeshProUGUI>().text = Text(new[] { "source_all", "source_room", "source_box" }[selectedTab ? 0 : sourceFilter]);
+        bulk.GetComponent<Button>().interactable = candidatesComplete && FilteredCandidates().Any(c => !selected.Contains(c.Id) &&
+            BatchRecyclingAdapter.Eligible(c.Item) &&
+            owner.Placement.Reason(WorkroomComponentAssembly.Disassembly, c).Length == 0);
     }
     private void RenderRow(Row row, Group? group, bool picked)
     {
         row.Group = group; row.Root.SetActive(group != null);
         if (group == null) return;
-        var record = group.First;
-        row.Icon.sprite = WorkroomInventoryUi.Icon(record.Item);
+        var item = picked ? group.First.Item : group.Candidates[0].Item;
+        row.Icon.sprite = WorkroomInventoryUi.Icon(item);
         var count = Count(group);
-        row.Label.text = Text(picked ? "selected_line" : "source_line", record.Item.DisplayName,
-            WorkroomComponentTemplates.Text(record.Item.Broken ? "broken_short" : "intact_short"), Source(record), record.Item.Value,
-            picked ? count : group.Records.Count - count);
-        row.Plus.GetComponent<Button>().interactable = count < group.Records.Count;
+        row.Label.text = Text(picked ? "selected_line" : "source_line", item.DisplayName,
+            WorkroomComponentTemplates.Text(item.Broken ? "broken_short" : "intact_short"),
+            picked ? Source(group.First) : group.Candidates[0].SourceName, item.Value,
+            picked ? count : group.Candidates.Count(c => !selected.Contains(c.Id)));
+        row.Plus.GetComponent<Button>().interactable = picked ? count < group.Records.Count : group.Candidates.Any(c =>
+            !selected.Contains(c.Id) && owner.Placement.Reason(WorkroomComponentAssembly.Disassembly, c).Length == 0);
         row.Minus.SetActive(picked); row.Number.SetActive(picked); row.Remove.SetActive(picked);
         UiElements.Place(row.Label.gameObject, 42, 1, picked ? 250 : 408, 36);
         UiElements.Place(row.Plus, picked ? 418 : 462, 6, picked ? 28 : 36, 24);
@@ -302,6 +325,7 @@ internal sealed class WorkroomRecyclingUi
     }
     internal void UpdateInput(bool allowed, bool front)
     {
+        UpdateSearch(allowed && front);
         SampleInput();
         if (editing == null) return;
         var row = rows.FirstOrDefault(r => ReferenceEquals(r.Group, editing));
@@ -329,12 +353,14 @@ internal sealed class WorkroomRecyclingUi
         SampleInput();
         if (!Open) return;
         if (epoch != owner.Placement.Storage.State.Epoch) { Close(); return; }
-        if (revision != owner.Placement.Storage.State.Revision || locale != LanguageText.LocaleCode) Refresh();
+        if (revision != owner.Placement.Storage.State.Revision || locale != LanguageText.LocaleCode ||
+            candidateGeneration != owner.Placement.Generation || seenSources != uiState.SourceRevision) Refresh();
     }
     private void Clear() { editing = null; selected.Clear(); plan = null; runtime.ResetPreviews(); CancelPreview(); }
     internal void Close()
     {
         if (!Open && selected.Count == 0 && plan == null && editing == null) return;
+        BlurSearch(); filtersOpen = false;
         Clear(); stagedId = null; OwnedUiCleanup.Deactivate(root);
     }
     internal void Release() { Close(); keyboardOwned = false; groups.Clear(); OwnedUiCleanup.Deactivate(ghostRoot); }

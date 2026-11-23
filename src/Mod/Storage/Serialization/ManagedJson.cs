@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
@@ -121,9 +122,35 @@ internal static class FormalJsonFields
     internal static bool TryField(this JToken value, string name, out JToken token)
     { token = null!; return value is JObject obj && obj.TryGetValue(name, StringComparison.Ordinal, out token); }
     internal static bool TryInt(this JToken value, out int number)
-    { number = 0; if (value.Type != JTokenType.Integer) return false; try { number = value.Value<int>(); return true; } catch (OverflowException) { return false; } }
+    {
+        var ok = TryInteger(value, int.MinValue, int.MaxValue, out var integer);
+        number = ok ? (int)integer : 0; return ok;
+    }
     internal static bool TryLong(this JToken value, out long number)
-    { number = 0; if (value.Type != JTokenType.Integer) return false; try { number = value.Value<long>(); return true; } catch (OverflowException) { return false; } }
+    {
+        var ok = TryInteger(value, long.MinValue, long.MaxValue, out var integer);
+        number = ok ? (long)integer : 0; return ok;
+    }
+    private static bool TryInteger(JToken value, BigInteger minimum, BigInteger maximum, out BigInteger number)
+    {
+        number = 0;
+        if (value.Type != JTokenType.Integer || value is not JValue scalar) return false;
+        switch (scalar.Value)
+        {
+            case BigInteger n: number = n; break;
+            case long n: number = n; break;
+            case ulong n: number = n; break;
+            case int n: number = n; break;
+            case uint n: number = n; break;
+            case short n: number = n; break;
+            case ushort n: number = n; break;
+            case byte n: number = n; break;
+            case sbyte n: number = n; break;
+            default: return false;
+        }
+        return number >= minimum && number <= maximum;
+    }
+
 }
 
 internal static class FormalOperationsHash

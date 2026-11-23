@@ -72,7 +72,8 @@ internal sealed partial class ServerRoomView
         return machine == null ? M3("stopped") : ReasonName(machine.Reason);
     }
     private bool AnyBrowserInputFocused() => UiElements.Alive(quantity) && quantity.isFocused ||
-        minimumInputs.Any(input => UiElements.Alive(input) && input.isFocused);
+        minimumInputs.Any(input => UiElements.Alive(input) && input.isFocused) ||
+        productionCards.Any(card => card.Quantity.isFocused);
     private void ClearHardcoreFocus()
     {
         foreach (var input in minimumInputs)
@@ -103,8 +104,7 @@ internal sealed partial class ServerRoomView
         var exact = exactTradeInputs[selectedCoin];
         if (exact.HasValue) { units = exact.Value; error = ""; return true; }
         var input = quantity.text; // Control access is outside the pure parse refusal boundary.
-        try { units = ServerRoomTradeMath.ParseUnits(input); error = ""; return true; }
-        catch (InvalidOperationException refusal) { units = 0; error = refusal.Message; return false; }
+        return ServerRoomTradeMath.TryParseUnits(input, out units, out error);
     }
     private void FillTradeMaximum(long units)
     {
@@ -250,6 +250,8 @@ internal sealed partial class ServerRoomView
         }
         overviewPage.SetActive(false); miningPage.SetActive(false); tradingPage.SetActive(false); operationPage.SetActive(false);
         hardcoreBody.gameObject.SetActive(false); hardcoreBody.text = ""; hardcoreFoot.text = "";
+        UiElements.Place(hardcoreFoot.gameObject, 16, 420, 930, 40);
+        hardcoreFoot.alignment = TextAlignmentOptions.MidlineLeft;
         hardcoreTitle.text = H(hardcorePage.ToString().ToLowerInvariant());
         Act(17, H("return"), 756, 10, 200, () => ApplyBrowserRoute(browserNavigation.CanGoBack ? browserNavigation.Back() :
             new ServerRoomBrowserNavigation.Route(ServerRoomBrowserNavigation.Page.Overview)));
@@ -362,9 +364,16 @@ internal sealed partial class ServerRoomView
             }
             y += height + 6;
         }
-        hardcoreFoot.text = H("report_page", reportPage + 1, layout.Count) + "  " + H("ui_full_report");
+        var guide = hardcorePage == HardcorePage.Guide;
+        hardcoreFoot.text = H("report_page", reportPage + 1, layout.Count);
+        if (guide)
+        {
+            UiElements.Place(hardcoreFoot.gameObject, 130, pagerY, 110, 28);
+            hardcoreFoot.alignment = TextAlignmentOptions.Center;
+        }
+        else hardcoreFoot.text += "  " + H("ui_full_report");
         Act(14, M2("previous"), 16, pagerY, 112, () => { reportPage--; RepaintHardcore(); }, reportPage > 0);
-        Act(15, M2("next"), 140, pagerY, 112, () => { reportPage++; RepaintHardcore(); }, reportPage + 1 < layout.Count);
+        Act(15, M2("next"), guide ? 242 : 140, pagerY, 112, () => { reportPage++; RepaintHardcore(); }, reportPage + 1 < layout.Count);
     }
     private static void ResizeBrowserCard(GameObject card, float width, float height)
     {
@@ -375,6 +384,7 @@ internal sealed partial class ServerRoomView
     private void RefreshHardcoreForecast(ServerRoomState.Document current)
     {
         var facts = ViewFacts(current).Machines; var forecast = ViewFacts(current).Forecast;
+        if (forecast == null) { SuspendRead(); return; }
         var budget = ServerRoomEconomy.ForecastBudget(current, facts, owner.ServerRoom.Benefits);
         var net = ServerRoomDisplay.ReferenceNet(current.Market.Prices, forecast.Produced, forecast.Payable);
         var rows = new List<ReportEntry> {
@@ -409,6 +419,7 @@ internal sealed partial class ServerRoomView
         if (rack == null) { ShowCards(new[] { Info("", H("machine_missing"), WebMuted) }); return; }
         var facts = ViewFacts(current).Machines; var fact = facts.Single(f => f.RecordId == rack.RecordId);
         var health = ServerRoomEconomy.Health(current, rack.UniqueId); var forecast = ViewFacts(current).Forecast;
+        if (forecast == null) { SuspendRead(); return; }
         var plan = forecast.Plan.Machines.FirstOrDefault(m => m.RecordId == rack.RecordId);
         hardcoreTitle.text = H("machine_title", rack.RackIndex + 1, fact.Tier);
         Act(0, H("run_settings"), 16, 54, 180, () => { machineTab = 0; reportPage = 0; RepaintHardcore(); }, selected: machineTab == 0);
@@ -498,6 +509,7 @@ internal sealed partial class ServerRoomView
             CompactWidget(hardcoreActions[i], 12, true);
         }
         var c = networkCoin; var network = current.Network; var coinState = current.Coins[c]; var today = network.Day ?? Today();
+        var adjustment = ServerRoomNetworkModel.Adjustment(network, c);
         var old = current.Ledger.Days.FirstOrDefault(day => day.Date == today - 7);
         var trend = old == null ? H("history_insufficient") : H("network_trend", Number((network.N[c] / old.NetworkN[c] - 1m) * 100m), Number((network.D[c] / old.Difficulty[c] - 1m) * 100m));
         var configured = current.Racks.Where(r => r.Kind == "mining" && r.CoinId == coinState.Id).ToArray();
@@ -505,8 +517,8 @@ internal sealed partial class ServerRoomView
             Metrics(new[] { H("ui_reference_price"), H("ui_difficulty"), H("ui_network_hash") }, PriceNumber(current.Market.Prices[c]), PriceNumber(network.D[c]), PriceNumber(network.N[c])),
             Data(CoinName(coinState.Id), new[] { H("ui_algorithm"), H("ui_vram") }, AlgorithmName(c), VramMinimum(c) + " GB"),
             Data(H("ui_adjustment"), new[] { H("ui_days_until"), H("ui_period"), H("ui_lower"), H("ui_upper") },
-                ServerRoomNetworkModel.DaysUntilAdjustment(network, c).ToString(), ServerRoomNetworkModel.AdjustmentPeriod(c).ToString(),
-                PriceNumber(ServerRoomNetworkModel.AdjustmentLower(network, c)), PriceNumber(ServerRoomNetworkModel.AdjustmentUpper(network, c))),
+                adjustment.Days.ToString(), adjustment.Period.ToString(),
+                PriceNumber(adjustment.Lower), PriceNumber(adjustment.Upper)),
             Info(H("ui_trend"), trend),
             Data(H("network_pool"), new[] { H("ui_current_pool"), H("ui_next_pool") }, PoolName(coinState.Pool), PoolName(coinState.NextPool)),
             Info(H("network_pool"), H("network_pool_explain")),
@@ -690,7 +702,9 @@ internal sealed partial class ServerRoomView
     }
     private void RefreshHardcoreTrade(ServerRoomState.Document current)
     {
-        var wallet = current.Coins[selectedCoin]; var buyMax = owner.ServerRoom.MaximumTrade(wallet.Id, true); var sellMax = owner.ServerRoom.MaximumTrade(wallet.Id, false);
+        var wallet = current.Coins[selectedCoin];
+        if (!owner.ServerRoom.TryMaximumTrade(wallet.Id, true, out var buyMax) ||
+            !owner.ServerRoom.TryMaximumTrade(wallet.Id, false, out var sellMax)) { SuspendRead(); return; }
         hardcoreTitle.text = H("trade") + " · " + CoinName(wallet.Id);
         var rows = new List<ReportEntry> {
             Metrics(new[] { H("ui_reference_price"), H("ui_daily_depth"), H("ui_daily_net") }, PriceNumber(current.Market.Prices[selectedCoin]), ServerRoomTradeMath.Depth(selectedCoin).ToString(), Quantity(wallet.DailyNetMicro)),
@@ -699,7 +713,7 @@ internal sealed partial class ServerRoomView
         };
         if (sellMax > 0)
         {
-            var sell = owner.ServerRoom.TradeQuote(wallet.Id, sellMax, false);
+            if (!owner.ServerRoom.TryTradeQuote(wallet.Id, sellMax, false, out var sell)) { SuspendRead(); return; }
             rows.Add(Data(H("ui_sell_maximum"), new[] { H("ui_quantity"), H("ui_value"), H("ui_trading_fees"), H("ui_cash_receipt"), H("ui_net_average") },
                 Quantity(sellMax), PriceNumber(sell.Value), PriceNumber(sell.Fee), PriceNumber(sell.CashDelta), PriceNumber(sell.CashDelta / sell.Quantity)));
         }
@@ -710,7 +724,7 @@ internal sealed partial class ServerRoomView
             foreach (var buy in new[] { true, false })
             {
                 if (units > (buy ? buyMax : sellMax)) { rows.Add(Info(buy ? M3("buy") : M3("sell"), H(buy ? "buy_limit" : "sell_limit", Quantity(buy ? buyMax : sellMax)), BrowserTone.Error)); continue; }
-                var quote = owner.ServerRoom.TradeQuote(wallet.Id, units, buy);
+                if (!owner.ServerRoom.TryTradeQuote(wallet.Id, units, buy, out var quote)) { SuspendRead(); return; }
                 rows.Add(Data(buy ? M3("buy") : M3("sell"), new[] { H("ui_quantity"), H("ui_average"), H("ui_slippage"), H("ui_fee_rate"), H("ui_trading_fees"), H(buy ? "ui_cash_payment" : "ui_cash_receipt") },
                     Quantity(units), PriceNumber(quote.Value / quote.Quantity), Number(ServerRoomDisplay.Slippage(quote.Value, quote.Quantity, quote.Price)) + "%",
                     Number(quote.FeeRate * 100m) + "%", PriceNumber(quote.Fee), PriceNumber(Math.Abs(quote.CashDelta))));
@@ -733,8 +747,7 @@ internal sealed partial class ServerRoomView
             CompactWidget(hardcoreActions[i], 12, true);
         }
         ShowCards(new[] { Info(H(titles[guidePage]), H("guide_body_" + guidePage)) }, H("guide_manual"));
-        Act(12, H("ui_previous_article"), 492, 380, 214, () => { guidePage--; reportPage = 0; RepaintHardcore(); }, guidePage > 0);
-        Act(13, H("ui_next_article"), 718, 380, 228, () => { guidePage++; reportPage = 0; RepaintHardcore(); }, guidePage + 1 < titles.Length);
+
     }
     private void RefreshHardcoreHardware()
     {

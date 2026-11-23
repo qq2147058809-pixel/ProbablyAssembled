@@ -20,56 +20,12 @@ internal sealed partial class ServerRoomRuntime
             CollectionBenefits.Snapshot benefits, IReadOnlyList<ServerRoomEconomy.MachineFact> machines)
         { Context = context; Source = source; FromDay = day; BenefitsRevision = benefitsRevision; Benefits = benefits; Machines = machines; }
     }
-    private sealed class SleepRequest
-    {
-        internal readonly ServerRoomContext Context;
-        internal bool ScheduleAttempted, DuringEntered, DuringActive, DuringReturned, AfterEntered, Cancelled;
-        internal Action? During, After;
-        internal SleepRequest(ServerRoomContext context) { Context = context; }
-    }
-    private SleepRequest? sleepRequest;
-    internal bool HasSleepRequest => sleepRequest != null;
-    // Core settlement may finish before the original sleep Action returns.
-    // Its remaining postfixes cannot start another EndNight/BeginDay cycle.
-    private bool UnfinishedSleepAction => sleepRequest?.DuringActive == true;
-    internal (Action During, Action After) CaptureSleepActions(Action during, Action after)
-    {
-        var request = sleepRequest ?? throw new InvalidOperationException("休息请求已退役。");
-        adapter.RequireCurrent(request.Context);
-        request.During = during; request.After = after; request.ScheduleAttempted = true;
-        return (() =>
-        {
-            if (!ReferenceEquals(sleepRequest, request) || request.Cancelled || request.DuringEntered ||
-                !adapter.IsCurrent(request.Context)) return;
-            request.DuringEntered = true; request.DuringActive = true;
-            try { request.During(); request.DuringReturned = true; }
-            catch (Exception failure) { NativeNightFailed(night, failure); throw; }
-            finally { request.DuringActive = false; }
-        }, () =>
-        {
-            if (!ReferenceEquals(sleepRequest, request) || request.Cancelled || request.AfterEntered ||
-                !request.DuringReturned || !adapter.IsCurrent(request.Context)) return;
-            request.AfterEntered = true;
-            try { request.After(); }
-            finally { if (ReferenceEquals(sleepRequest, request)) sleepRequest = null; }
-        });
-    }
-    internal void CancelUnstartedSleep()
-    {
-        var request = sleepRequest;
-        if (night != null || request == null || request.ScheduleAttempted || !adapter.IsCurrent(request.Context)) return;
-        request.Cancelled = true; sleepRequest = null; sleepRequested = false;
-        RefreshDisplay(); Notify();
-    }
-    private void RetireSleepRequest()
-    { if (sleepRequest != null) sleepRequest.Cancelled = true; sleepRequest = null; }
-
     private NightTicket? night;
     private bool sleepRequested, settlingNight, initializationFailed;
     private string? nightError;
     private void InitializeMarket()
     {
-        if (initializationFailed || executing || operation != null || !OwnerCurrent() || error != null ||
+        if (!adapter.Enabled || initializationFailed || executing || operation != null || !OwnerCurrent() || error != null ||
             NightPending || document == null || document.Market.Initialized || !adapter.DayAvailable) return;
         var completed = Run(source =>
         {
@@ -89,22 +45,21 @@ internal sealed partial class ServerRoomRuntime
     }
     internal bool BeforeSleep()
     {
-        if (sleepRequested || UnfinishedSleepAction || night != null || AssetPending ||
+        if (!adapter.Enabled || sleepRequested || night != null || AssetPending ||
             !OwnerCurrent() || error != null || nightError != null)
         { adapter.SleepRejected("night-pending"); return false; }
-        RetireSleepRequest(); sleepRequest = new SleepRequest(bound!); sleepRequested = true;
+        sleepRequested = true;
         try
         {
             if (!ValidateCurrent() || document == null || !document.Market.Initialized || !adapter.DayAvailable ||
                 document.Market.QuoteDay != adapter.Day || !adapter.AssetsReadyForSleep())
             {
-                CancelUnstartedSleep(); adapter.SleepRejected("assets-or-market-not-ready"); return false;
+                sleepRequested = false; adapter.SleepRejected("assets-or-market-not-ready"); return false;
             }
-            adapter.SleepAccepted();
             return true;
         }
         catch (Exception failure)
-        { CancelUnstartedSleep(); adapter.Report("sleep-admission", failure); adapter.SleepRejected("admission-failed"); return false; }
+        { sleepRequested = false; adapter.Report("sleep-admission", failure); adapter.SleepRejected("admission-failed"); return false; }
     }
     internal NightTicket? BeforeEndNight(PlayerStore owner)
     {
@@ -112,7 +67,7 @@ internal sealed partial class ServerRoomRuntime
         if (!sleepRequested && !BeforeSleep()) return null;
         if (night != null || AssetPending || !adapter.AssetsReadyForSleep())
             throw new InvalidOperationException("睡前经营或资产交付尚未就绪。");
-        var value = Read(source =>
+        if (!TryRead(source =>
         {
             if (!source.Market.Initialized || source.Market.QuoteDay != adapter.Day)
                 throw new InvalidOperationException("睡前行情日期不一致。");
@@ -121,7 +76,7 @@ internal sealed partial class ServerRoomRuntime
             adapter.RequireCurrent(context);
             if (day != adapter.Day) throw new InvalidOperationException("睡前采样期间日期已变化。");
             return new NightTicket(context, source, day, revision, benefits, machines);
-        });
+        }, out var value)) return null;
         night = value;
         return value;
     }
@@ -130,7 +85,7 @@ internal sealed partial class ServerRoomRuntime
         var value = night;
         if (value == null)
         {
-            if (sleepRequested || UnfinishedSleepAction)
+            if (!adapter.Enabled || sleepRequested)
                 throw new InvalidOperationException("休息已开始，但缺少完成的夜晚凭据。");
             return null; // Initial/native non-night BeginDay.
         }
@@ -156,20 +111,25 @@ internal sealed partial class ServerRoomRuntime
         if (!ReferenceEquals(night, value) || !value.BeginDayReturned || !adapter.IsCurrent(value.Context)) return;
         TrySettleNight();
     }
+    // The collection owner may finish only this exact already committed
+    // night while explicit retirement has stopped new work.
+    internal bool OwnsNightCompletion(NightTicket ticket) => RecoveringOriginal && settlingNight &&
+        ReferenceEquals(night, ticket) && ticket.CoreCommitted && ticket.Plan != null &&
+        ReferenceEquals(document, ticket.Plan.Change.Next) && adapter.IsCurrent(ticket.Context) && MatchesRaw();
+
     internal void NativeNightFailed(NightTicket? value, Exception failure)
     {
+        LastFailure = failure; nightError = failure.Message;
+        night = null; sleepRequested = false;
         adapter.Report("native-night", failure);
-        if (value == null && night == null && sleepRequest?.ScheduleAttempted != true)
-        { CancelUnstartedSleep(); return; }
-        if (value == null && sleepRequested && night == null ||
-            value != null && ReferenceEquals(night, value) && !(value.BeginDayReturned && value.CoreCommitted))
-            nightError = failure.Message;
     }
     private void TrySettleNight()
     {
         var value = night;
         if (value == null || settlingNight || executing || !adapter.IsCurrent(value.Context)) return;
         settlingNight = true;
+        var recovering = RecoveringOriginal; RecoveringOriginal = true;
+        var completed = false;
         try
         {
             if (value.Plan != null && ReferenceEquals(document, value.Plan.Change.Next)) value.CoreCommitted = true;
@@ -180,7 +140,7 @@ internal sealed partial class ServerRoomRuntime
                     throw new InvalidOperationException("新日、原机房版本或睡前配置发生变化。");
                 if (value.Plan == null)
                 {
-                    Read(source =>
+                    if (!TryRead(source =>
                     {
                         if (!ReferenceEquals(source, value.Source))
                             throw new InvalidOperationException("睡前冻结状态已被改变。");
@@ -198,7 +158,7 @@ internal sealed partial class ServerRoomRuntime
                             adapter.Day, cash, market, value.Benefits);
                         value.CashBeforeCommit = cash;
                         return true;
-                    });
+                    }, out _)) return;
                 }
                 if (operation != null && !RecoverOperation()) return;
                 var plan = value.Plan!;
@@ -221,14 +181,19 @@ internal sealed partial class ServerRoomRuntime
             // result while the existing collection owner publishes its progress.
             // Do not recalculate an empty already-settled plan, or recheck old
             // benefits after RecordNight itself unlocks a display entitlement.
-            if (!adapter.RecordNight(value.FromDay, value.Plan!, value.Machines)) return;
+            if (!adapter.RecordNight(value.FromDay, value.Plan!, value.Machines, value)) return;
             night = null; sleepRequested = false; nightError = null;
-            RefreshDisplay(); Notify();
-            try { adapter.Notice(value.Plan!); }
-            catch (Exception failure) { adapter.Report("daily-notice", failure); }
+            completed = true;
         }
         catch (Exception failure)
         { nightError = failure.Message; adapter.Report("settlement", failure); }
-        finally { settlingNight = false; }
+        finally { night = null; sleepRequested = false; RecoveringOriginal = recovering; settlingNight = false; }
+        if (completed)
+        {
+            // Settlement is already complete. Display/audio failure cannot
+            // become a failed day or replay the original money operation.
+            RefreshDisplay(); Notify();
+            adapter.Present(() => adapter.Notice(value.Plan!), "daily-notice");
+        }
     }
 }

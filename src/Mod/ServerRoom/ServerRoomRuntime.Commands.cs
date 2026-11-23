@@ -4,19 +4,14 @@ using System.Linq;
 
 namespace PCExpansion;
 
-// A read never entered its lease. This is a normal temporary refusal, not a
-// calculation, source-integrity, or rendering failure.
-internal sealed class ServerRoomReadUnavailableException : Exception
-{
-    internal ServerRoomReadUnavailableException(string message) : base(message) { }
-}
-
 internal sealed partial class ServerRoomRuntime
 {
-    private T Read<T>(Func<ServerRoomState.Document, T> evaluate)
+    internal bool CanRead => adapter.Enabled && ReadReady;
+    private bool ReadReady => !executing && operation == null && OwnerCurrent() && document != null && error == null;
+    private bool TryRead<T>(Func<ServerRoomState.Document, T> evaluate, out T value)
     {
-        if (executing || operation != null || !OwnerCurrent() || document == null || error != null)
-            throw new ServerRoomReadUnavailableException("机房会话尚未就绪。");
+        value = default!;
+        if (!ReadReady || !adapter.Enabled && !RecoveringOriginal) return false;
         executing = true; operationLease = new object(); T result = default!;
         try
         {
@@ -24,24 +19,25 @@ internal sealed partial class ServerRoomRuntime
             {
                 var source = document!; RequireSource(source);
                 result = evaluate(source);
-                adapter.RequireCurrent(bound!); RequireSource(source);
-            })) throw new ServerRoomReadUnavailableException("此前资产操作仍未完成。");
+                RequireSource(source);
+            })) return false;
         }
         finally { operationLease = null; executing = false; }
-        return result;
+        value = result; return true;
     }
-    internal void RequireToday(ServerRoomState.Document current)
+    internal bool CanTradeToday(ServerRoomState.Document current) => adapter.Enabled && ReferenceEquals(current, document) &&
+        error == null && !NightPending && nightError == null && current.Enabled && current.Market.Initialized &&
+        adapter.DayAvailable && current.Market.QuoteDay == adapter.Day;
+    internal bool TryForecast(ServerRoomState.Document current, IReadOnlyList<ServerRoomEconomy.MachineFact> machines,
+        out ServerRoomEconomy.Forecast result)
     {
-        if (error != null || NightPending || nightError != null || !current.Enabled || !current.Market.Initialized ||
-            !adapter.DayAvailable || current.Market.QuoteDay != adapter.Day)
-            throw new InvalidOperationException("今日币市尚未就绪，暂停交易。");
+        result = null!;
+        return adapter.Enabled && TryRead(source =>
+        {
+            if (!ReferenceEquals(source, current)) throw new InvalidOperationException("机房预测来源已变化。");
+            return ServerRoomEconomy.ForecastNight(source, machines, adapter.Cash(bound!), Benefits);
+        }, out result);
     }
-    internal ServerRoomEconomy.Forecast Forecast(ServerRoomState.Document current,
-        IReadOnlyList<ServerRoomEconomy.MachineFact> machines) => Read(source =>
-    {
-        if (!ReferenceEquals(source, current)) throw new InvalidOperationException("机房预测来源已变化。");
-        return ServerRoomEconomy.ForecastNight(source, machines, adapter.Cash(bound!), Benefits);
-    });
     internal bool Enable() => Run(source => source.Enabled ? null :
         new PreparedChange(ServerRoomState.PrepareEnable(source)), true);
     internal bool Upgrade(bool power) => Run(source =>
@@ -71,25 +67,44 @@ internal sealed partial class ServerRoomRuntime
         { LastFailure = new InvalidOperationException("工作间和储物箱内的电子零件不足。"); return null; }
         return new PreparedChange(ServerRoomEconomy.PrepareMaintenance(source, id), next);
     }, true);
-    internal ServerRoomEconomy.LeaseQuote LeaseQuote(string id, int days) => Read(source =>
-        ServerRoomEconomy.QuoteLease(source, adapter.Machine(source, id), days, adapter.Day, Benefits, CollectionLeaseSource));
-    internal bool Lease(string id, int days) => Run(source => new PreparedChange(ServerRoomEconomy.PrepareLease(source,
-        adapter.Machine(source, id), days, adapter.Day, Guid.NewGuid().ToString("N"), Benefits, CollectionLeaseSource)), true);
-    internal long MaximumTrade(string coin, bool buy) => Read(source =>
+    internal bool TryLeaseQuote(string id, int days, out ServerRoomEconomy.LeaseQuote? quote, out string refusal)
     {
-        RequireToday(source);
-        return ServerRoomTradeMath.Maximum(source, ServerRoomMarket.CoinIndex(coin), buy, adapter.Cash(bound!), Benefits);
-    });
-    internal ServerRoomTradeMath.TradeQuote TradeQuote(string coin, long units, bool buy) => Read(source =>
+        quote = null; refusal = "";
+        if (!adapter.Enabled) return false;
+        var reason = "";
+        var available = TryRead<ServerRoomEconomy.LeaseQuote?>(source =>
+        {
+            var machine = adapter.Machine(source, id); var benefits = Benefits;
+            reason = ServerRoomEconomy.LeaseRefusal(source, machine, days, adapter.Day, benefits);
+            return reason.Length != 0 ? null : ServerRoomEconomy.QuoteLease(source, machine, days, adapter.Day, benefits, CollectionLeaseSource);
+        }, out quote);
+        refusal = reason; return available;
+    }
+    internal bool Lease(string id, int days) => Run(source =>
     {
-        RequireToday(source);
-        return ServerRoomTradeMath.Preview(source, ServerRoomMarket.CoinIndex(coin), units, buy, Benefits, adapter.PresentationRevision);
-    });
+        var machine = adapter.Machine(source, id); var benefits = Benefits;
+        var refusal = ServerRoomEconomy.LeaseRefusal(source, machine, days, adapter.Day, benefits);
+        if (refusal.Length != 0) { LastFailure = new InvalidOperationException(refusal); return null; }
+        return new PreparedChange(ServerRoomEconomy.PrepareLease(source, machine, days, adapter.Day,
+            Guid.NewGuid().ToString("N"), benefits, CollectionLeaseSource));
+    }, true);
+    internal bool TryMaximumTrade(string coin, bool buy, out long quantity)
+    {
+        quantity = 0;
+        return document != null && CanTradeToday(document) && TryRead(source =>
+            ServerRoomTradeMath.Maximum(source, ServerRoomMarket.CoinIndex(coin), buy, adapter.Cash(bound!), Benefits), out quantity);
+    }
+    internal bool TryTradeQuote(string coin, long units, bool buy, out ServerRoomTradeMath.TradeQuote quote)
+    {
+        quote = null!;
+        return document != null && CanTradeToday(document) && TryRead(source =>
+            ServerRoomTradeMath.Preview(source, ServerRoomMarket.CoinIndex(coin), units, buy, Benefits, adapter.PresentationRevision), out quote);
+    }
     internal bool TradeConfirmed(string coin, long units, bool buy, int expectedDay, decimal expectedPrice,
         long expectedRevision, long expectedNet, long expectedCollectionRevision,
         CollectionBenefits.Snapshot expectedBenefits, decimal expectedFeeRate) => Run(source =>
     {
-        RequireToday(source);
+        if (!CanTradeToday(source)) { LastOutcome = ServerRoomOutcome.Refused; return null; }
         var index = ServerRoomMarket.CoinIndex(coin); var benefits = Benefits;
         if (source.Market.QuoteDay != expectedDay || source.Market.Prices[index] != expectedPrice ||
             source.Revision != expectedRevision || source.Coins[index].DailyNetMicro != expectedNet ||

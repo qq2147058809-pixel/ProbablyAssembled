@@ -35,11 +35,9 @@ internal sealed partial class CollectionBusinessRuntime
         internal readonly PaymentKind Kind;
         internal readonly string Name, Receipt;
         internal readonly int Before, Amount;
-        internal readonly CollectionShopsState.Document? ShopBefore;
-        internal bool Ready, Attempted, Paid, Cancelled, CancelPrepared;
-        internal Payment(CollectionBusinessContext context, PaymentKind kind, string name, string receipt, int before, int amount,
-            CollectionShopsState.Document? shopBefore = null)
-        { Context = context; Kind = kind; Name = name; Receipt = receipt; Before = before; Amount = amount; ShopBefore = shopBefore; CancelPrepared = kind == PaymentKind.ShopDebit; }
+        internal bool Ready, Paid;
+        internal Payment(CollectionBusinessContext context, PaymentKind kind, string name, string receipt, int before, int amount)
+        { Context = context; Kind = kind; Name = name; Receipt = receipt; Before = before; Amount = amount; }
     }
     private sealed class Opening
     {
@@ -66,7 +64,8 @@ internal sealed partial class CollectionBusinessRuntime
             var client = adapter.Client(context);
             if (client == null || !adapter.ClientCurrent(context, client)) return;
             var state = Current;
-            if (!CollectionShopRules.CanOffer(slug, CollectionProgress.Has(state.Ledger, slug), state.Shops.DoctorUnlocked, adapter.HatMissed)) return;
+            if (state.Shops.Purchases.Any(purchase => purchase.Slug == slug) ||
+                !CollectionShopRules.CanOffer(slug, CollectionProgress.Has(state.Ledger, slug), state.Shops.DoctorUnlocked, adapter.HatMissed)) return;
             view = new ShopView(slug, "", new ShopToken(this, context, client, slug, shopGeneration));
         });
         if (view.Token != null) Present(() => shop.Show(view));
@@ -74,7 +73,8 @@ internal sealed partial class CollectionBusinessRuntime
     }
     internal CollectionBusinessOutcome Purchase(ShopToken token)
     {
-        if (!token.BelongsTo(this) || token.Used || token.Generation != shopGeneration || Pending) return CollectionBusinessOutcome.Refused;
+        if (!adapter.Enabled || !token.BelongsTo(this) || token.Used || token.Generation != shopGeneration || Pending) return CollectionBusinessOutcome.Refused;
+        string? purchasedReceipt = null;
         var result = Run(() =>
         {
             if (!adapter.IsCurrent(token.Context) || !adapter.ClientCurrent(token.Context, token.Client) || !adapter.ShopAvailable)
@@ -87,59 +87,45 @@ internal sealed partial class CollectionBusinessRuntime
             var cash = adapter.Cash(token.Context); var price = CollectionShopRules.Price(token.Slug);
             if (!CollectionShopRules.CanAfford(token.Slug, cash))
             { Present(() => adapter.Notify(ShopText("insufficient"))); return; }
-            var before = Current.Shops;
-            var receipt = Guid.NewGuid().ToString("N");
-            var original = new Payment(token.Context, PaymentKind.ShopDebit, token.Slug, receipt, cash, -price, before);
+            var receipt = Guid.NewGuid().ToString("N"); purchasedReceipt = receipt;
+            var original = new Payment(token.Context, PaymentKind.ShopDebit, token.Slug, receipt, cash, -price);
             token.Used = true;
             value.Purchases.Add(new CollectionShopsState.Purchase { Slug = token.Slug, Receipt = receipt, Before = cash, Target = cash - price });
             ledger.Progress.Data[CollectionShopsState.Key] = CollectionShopsState.Write(value);
-            PublishLedger(token.Context, ledger, () => original.Ready = true, unpaidShopPrepare: true, startingPayment: original);
+            PublishLedger(token.Context, ledger, () => original.Ready = true, startingPayment: original);
         });
-        if (payment is { Kind: PaymentKind.ShopDebit, Ready: true } initial && publication == null && !lastRunFaulted &&
-            result == CollectionBusinessOutcome.Committed) initial.CancelPrepared = false;
-        if (publication == null && payment != null) result = Run(RecoverPayment);
-        if (result == CollectionBusinessOutcome.Committed) { Present(CloseShop); AdvanceSources(); }
+        if (publication == null && payment != null) result = Run(ExecutePayment);
+        if (result == CollectionBusinessOutcome.Committed) { Present(CloseShop); AdvanceSources(purchasedReceipt); }
         return result;
     }
-    private void RecoverPayment()
+    private void ExecutePayment()
     {
         var original = payment; if (original == null) return;
         adapter.RequireCurrent(original.Context);
-        if (original.Kind == PaymentKind.ShopDebit && original.CancelPrepared && !original.Attempted)
-        {
-            var cancellation = CandidateLedger();
-            cancellation.Progress.Data[CollectionShopsState.Key] = CollectionShopsState.Write(original.ShopBefore!);
-            PublishLedger(original.Context, cancellation, () => { if (ReferenceEquals(payment, original)) payment = null; });
-            return;
-        }
-        if (!original.Ready && original.Kind == PaymentKind.QuestCredit && !original.Attempted)
+        if (!original.Ready && original.Kind == PaymentKind.QuestCredit && !original.Paid)
         {
             PrepareQuestPayment();
             if (publication != null) return;
         }
         if (!original.Ready) { outcome = CollectionBusinessOutcome.Unknown; return; }
-        if (!original.Attempted)
+        if (!original.Paid)
         {
             if (adapter.Cash(original.Context) != original.Before) { outcome = CollectionBusinessOutcome.Unknown; return; }
-            original.Attempted = true;
-            try { adapter.ChangeCash(original.Context, original.Amount); }
-            catch (Exception error) { adapter.Report("cash-readback", error); }
-            adapter.RequireCurrent(original.Context);
-            var actual = adapter.Cash(original.Context);
-            original.Paid = actual == (long)original.Before + original.Amount;
-            original.Cancelled = original.Kind == PaymentKind.ShopDebit && actual == original.Before;
-            // Only this immediate native-call boundary establishes paid/no-op.
-            // Later matching balances never authorize another debit/credit.
+            // Mark the in-memory command before crossing the native boundary.
+            // A throwing cash operation is never retried or refunded.
+            original.Paid = true;
+            adapter.ChangeCash(original.Context, original.Amount);
         }
-        if (!original.Paid && !original.Cancelled) { outcome = CollectionBusinessOutcome.Unknown; return; }
         var ledger = CandidateLedger();
         if (original.Kind == PaymentKind.ShopDebit)
         {
             var value = CollectionShopsState.Read(ledger.Progress.Data[CollectionShopsState.Key]);
             var purchase = value.Purchases.Single(item => item.Receipt == original.Receipt && item.Slug == original.Name);
             if (purchase.Phase != "prepared") throw new InvalidOperationException("收藏付款阶段变化。");
-            if (original.Cancelled) value.Purchases.Remove(purchase);
-            else purchase.Phase = "paid";
+            // Terminal by default: if this publication becomes Unknown, no
+            // later world event can reinterpret it as an unattempted delivery.
+            // The successful live Purchase alone may start its first reward.
+            purchase.Phase = "complete";
             ledger.Progress.Data[CollectionShopsState.Key] = CollectionShopsState.Write(value);
         }
         else
@@ -152,24 +138,30 @@ internal sealed partial class CollectionBusinessRuntime
         }
         PublishLedger(original.Context, ledger, () => { if (ReferenceEquals(payment, original)) payment = null; });
     }
-    private void AdvanceSources()
+    private void AdvanceSources(string? purchasedReceipt = null)
     {
-        if (advancingSources || executing || publication != null || payment != null || ReceiptPending || !OwnerCurrent() || !adapter.State.Ready) return;
+        if (!adapter.Enabled || advancingSources || executing || publication != null || payment != null || ReceiptPending || !OwnerCurrent() || !adapter.State.Ready) return;
         advancingSources = true;
         try
         {
             // Each Request runs after our source lease is released. A pending
             // physical reward owns its own barrier and can wait durably.
-            foreach (var purchase in Current.Shops.Purchases.Where(item => item.Phase == "paid").ToArray())
+            foreach (var purchase in Current.Shops.Purchases.Where(item => item.Phase == "paid" ||
+                item.Phase == "complete" && item.Receipt == purchasedReceipt).ToArray())
             {
-                if (!CollectionReward.CanFinishSource(adapter.Rewards.Request(purchase.Slug, "shop:" + purchase.Receipt, purchase.Slug == "doctor_machine"))) continue;
+                var reward = adapter.Rewards.Request(purchase.Slug, "shop:" + purchase.Receipt, purchase.Slug == "doctor_machine");
+                // Only ordinary capacity/channel waiting keeps an earned source
+                // eligible. A failed/unknown attempt finishes without compensation.
+                var nextPhase = reward == RewardOutcome.Waiting ||
+                    reward == RewardOutcome.Refused && !adapter.Rewards.SourceFinished(purchase.Slug) ? "paid" : "complete";
+                if (nextPhase == purchase.Phase) continue;
                 Run(() =>
                 {
                     var context = adapter.ReadContext(); if (context == null) return;
                     var ledger = CandidateLedger(); var value = CollectionShopsState.Read(ledger.Progress.Data[CollectionShopsState.Key]);
                     var current = value.Purchases.Single(item => item.Receipt == purchase.Receipt && item.Slug == purchase.Slug);
-                    if (current.Phase != "paid") return;
-                    current.Phase = "complete"; ledger.Progress.Data[CollectionShopsState.Key] = CollectionShopsState.Write(value);
+                    if (current.Phase != purchase.Phase) return;
+                    current.Phase = nextPhase; ledger.Progress.Data[CollectionShopsState.Key] = CollectionShopsState.Write(value);
                     PublishLedger(context, ledger);
                 });
                 if (Pending) return;
@@ -216,8 +208,11 @@ internal sealed partial class CollectionBusinessRuntime
     private void AdvanceMerchant()
     {
         var intent = opening;
-        if (intent == null || intent.Failed || intent.InProgress || Pending || !adapter.IsCurrent(intent.Context)) return;
-        if (!CollectionShopRules.VisitDue(intent.Day) || !adapter.HatMissed || CollectionProgress.Has(Current.Ledger, "jiang_bai_hat"))
+        if (!adapter.Enabled || intent == null || intent.Failed || intent.InProgress || Pending || !adapter.IsCurrent(intent.Context)) return;
+        var firstGift = CollectionShopRules.FishIntroductionDue(intent.Day, CollectionProgress.Has(Current.Ledger, "fish_ornament"));
+        var regularVisit = CollectionShopRules.VisitDue(intent.Day) &&
+            adapter.HatMissed && !CollectionProgress.Has(Current.Ledger, "jiang_bai_hat");
+        if (!firstGift && !regularVisit)
         { opening = null; return; }
         if (!adapter.StoryReady || intent.Context.Owner.storeClientManager?.clientStack == null) return;
         var value = Current.Shops;
@@ -227,6 +222,7 @@ internal sealed partial class CollectionBusinessRuntime
             {
                 var ledger = CandidateLedger(); var next = ledger.Progress.Data.TryGetValue(CollectionShopsState.Key, out var raw) ? CollectionShopsState.Read(raw) : new();
                 next.VisitDay = intent.Day; next.Visit = Guid.NewGuid().ToString("N"); next.Queued = false;
+                if (firstGift) ledger.Progress.Data[FishGiftKey] = "45";
                 ledger.Progress.Data[CollectionShopsState.Key] = CollectionShopsState.Write(next);
                 PublishLedger(intent.Context, ledger);
             });
@@ -239,19 +235,17 @@ internal sealed partial class CollectionBusinessRuntime
         intent.InProgress = true;
         try
         {
-            Run(() =>
+            var result = Run(() =>
             {
-                try
+                var exists = Exists();
+                if (!exists && !value.Queued)
                 {
-                    if (!Exists() && !value.Queued)
-                    {
-                        var visitor = CollectionShops.CreateMerchant(); visitor.AddTag(VisitTag + value.Visit);
-                        manager.AddClient(visitor);
-                    }
+                    var visitor = CollectionShops.CreateMerchant(); visitor.AddTag(VisitTag + value.Visit);
+                    manager.AddClient(visitor);
+                    exists = true;
                 }
-                catch (Exception error) { intent.Failed = true; adapter.Report("merchant-queue", error); }
                 adapter.RequireCurrent(intent.Context);
-                if (Exists() && !value.Queued)
+                if (exists && !value.Queued)
                 {
                     var ledger = CandidateLedger(); var next = CollectionShopsState.Read(ledger.Progress.Data[CollectionShopsState.Key]);
                     if (next.Visit != value.Visit) throw new InvalidOperationException("收藏商人访问凭据变化。");
@@ -260,6 +254,7 @@ internal sealed partial class CollectionBusinessRuntime
                 }
                 else if (value.Queued) opening = null;
             });
+            if (result is CollectionBusinessOutcome.Failed or CollectionBusinessOutcome.Unknown) intent.Failed = true;
         }
         finally { intent.InProgress = false; }
     }
@@ -270,6 +265,7 @@ internal sealed partial class CollectionBusinessRuntime
         var client = adapter.Client(context);
         if (client == null || !CollectionShops.IsMerchant(client) || !adapter.ClientCurrent(context, client)) return;
         if (departingContext != null && adapter.IsCurrent(departingContext) && departingClient == client.ReferenceKey()) return;
+        if (FishGiftPending) return;
         if (client.IsTag(VisitTag + Current.Shops.Visit) && adapter.HatMissed) OpenShop("jiang_bai_hat");
     }
     internal void ClientEnded()

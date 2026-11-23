@@ -23,15 +23,14 @@ internal sealed class PartMaterialQuote
 internal sealed class PartProcessingPlan
 {
     internal readonly string Refusal;
-    internal readonly bool CashRepair;
-    internal readonly long IntactValue, Fee, Budget;
+    internal readonly long IntactValue, Budget;
     internal readonly IReadOnlyList<MaterialRequirement> Materials;
     internal readonly IReadOnlyList<string> ConsumedRecordIds;
     internal bool Allowed => Refusal.Length == 0;
-    internal PartProcessingPlan(string refusal, bool cashRepair, long intactValue, long fee, long budget,
+    internal PartProcessingPlan(string refusal, long intactValue, long budget,
         IEnumerable<MaterialRequirement> materials, IEnumerable<string> consumed)
     {
-        Refusal = refusal; CashRepair = cashRepair; IntactValue = intactValue; Fee = fee; Budget = budget;
+        Refusal = refusal; IntactValue = intactValue; Budget = budget;
         Materials = Array.AsReadOnly(materials.ToArray()); ConsumedRecordIds = Array.AsReadOnly(consumed.ToArray());
     }
 }
@@ -52,7 +51,7 @@ internal static class PartProcessing
             return target.ExtraWhole ? "processing_unrepairable" : !target.Broken ? "processing_already_intact" : "";
         if (mode != PartProcessingMode.Discard) return "processing_unavailable";
         return !target.Broken || target.RepairableCase || !target.ExtraWhole &&
-            (CashRepair.IsCashPart(target.Family, target.Kind) || Requirements(target.Family, target.Kind, target.Tier).Count != 0)
+            Requirements(target.Family, target.Kind, target.Tier).Count != 0
             ? "processing_discard_unrepairable_only" : "";
     }
 
@@ -62,10 +61,32 @@ internal static class PartProcessing
 
     internal static IReadOnlyDictionary<string, int> Requirements(string family, string kind, int tier)
     {
-        var count = tier switch { 1 or 2 => 1, 3 or 4 => 2, 5 => 3,
-            _ => throw new InvalidOperationException("Invalid processing tier.") };
+        if (tier < 1 || tier > 5) throw new InvalidOperationException("Invalid processing tier.");
         var result = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (family == "psu" && kind == "power") { result.Add("common_electronic", count); result.Add("wire", count); }
+        if (kind == "body")
+        {
+            switch (family)
+            {
+                case "gpu": result.Add("scrap_metal", 1); result.Add("printer_plastic", 1); break;
+                case "ram": case "ssd": case "fan": result.Add("printer_plastic", 1); break;
+                case "psu": result.Add("scrap_metal", 1); break;
+                case "cooler": result.Add("nuts_metal", 1); break;
+            }
+        }
+        else if (family == "fan" && kind == "rotor")
+            result.Add("wire", new[] { 1, 3, 6, 9, 12 }[tier - 1]);
+        else if (family == "cooler" && kind == "thermal")
+            result.Add("nuts_metal", new[] { 2, 5, 12, 19, 26 }[tier - 1]);
+        else if (family == "cooler" && kind == "fan")
+        {
+            result.Add("printer_plastic", 1);
+            if (tier == 3) result.Add("wire", 1);
+        }
+        else if (family == "psu" && kind == "power")
+        {
+            var count = new[] { 1, 3, 5, 8, 13 }[tier - 1];
+            result.Add("common_electronic", count); result.Add("wire", count);
+        }
         return result;
     }
 
@@ -74,15 +95,12 @@ internal static class PartProcessing
     {
         var materials = new List<MaterialRequirement>();
         var consumed = new List<string>();
-        PartProcessingPlan Result(string refusal, bool cashRepair = false, long fee = 0, long budget = 0) =>
-            new(refusal, cashRepair, target.IntactValue, fee, budget, materials, consumed);
+        PartProcessingPlan Result(string refusal, long budget = 0) =>
+            new(refusal, target.IntactValue, budget, materials, consumed);
         var refusal = Eligibility(mode, target);
         if (refusal.Length != 0) return Result(refusal);
         if (mode == PartProcessingMode.Repair)
         {
-            var money = CashRepair.Quote(target.Family, target.Kind, target.Broken, target.IntactValue, cash);
-            if (money.IsCashRepair) return Result(money.Allowed ? "" :
-                money.Refusal == CashRepairRefusal.CashLimit ? "processing_cash_limit" : "processing_missing_cash", true, money.Fee);
             var recipe = Requirements(target);
             if (recipe.Count == 0) return Result("processing_unrepairable");
             foreach (var requirement in recipe)

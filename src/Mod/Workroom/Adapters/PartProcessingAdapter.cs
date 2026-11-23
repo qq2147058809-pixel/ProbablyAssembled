@@ -12,8 +12,7 @@ internal sealed class PartProcessingAdapter : IPartProcessingAdapter
     private readonly WorkroomDriver driver;
     internal PartProcessingAdapter(WorkroomDriver driver) { this.driver = driver; }
     public string Locale => LanguageText.IsChinese ? "zh" : "en";
-    public bool CashPending => driver.CashRepair.Pending;
-    public bool RecoverCash() => driver.CashRepair.RecoverPending() && driver.ComponentAssembly.RecoverPending() && driver.MachineAssembly.RecoverPending();
+    public bool RecoverOthers() => driver.ComponentAssembly.RecoverPending() && driver.MachineAssembly.RecoverPending();
     public PartProcessingContext? ReadContext()
     {
         var state = driver.Storage.State;
@@ -25,8 +24,9 @@ internal sealed class PartProcessingAdapter : IPartProcessingAdapter
             driver.CollectionEffects.Current.BenefitsRevision, WorkroomComponentAssembly.At(WorkroomComponentAssembly.Disassembly)?.Id ?? "",
             owner.GetCash(), Locale);
     }
-    public bool IsCurrentAfterCommit(PartProcessingContext context) =>
-        ReferenceEquals(WorkroomDriver.Current, driver) && driver.Enabled &&
+    public bool IsCurrentAfterCommit(PartProcessingContext context) => driver.Enabled && SessionCurrent(context);
+    private bool SessionCurrent(PartProcessingContext context) =>
+        ReferenceEquals(WorkroomDriver.Current, driver) &&
         ReferenceEquals(NativeGameAccess.ExistingStore, context.Owner) &&
         context.Owner is PlayerStore owner && driver.Storage.SessionMatches(owner) &&
         owner.runID == context.Run && owner.saveSlotId == context.Slot && driver.Storage.State.Epoch == context.Epoch;
@@ -83,14 +83,13 @@ internal sealed class PartProcessingAdapter : IPartProcessingAdapter
         }
         var before = state.Items;
         var eligibility = PartProcessing.Eligibility(mode, target);
-        var needsMaterials = eligibility.Length == 0 && mode == PartProcessingMode.Repair &&
-            !CashRepair.IsCashPart(target.Family, target.Kind);
+        var needsMaterials = eligibility.Length == 0 && mode == PartProcessingMode.Repair;
         var units = needsMaterials ? before.Where(record => WorkroomComponentParts.UsableMaterial(record, record.Item.Identifier))
             .Select(record => new MaterialUnit(record.Id, record.Item.Identifier, record.Place == "room")).ToArray() : Array.Empty<MaterialUnit>();
         var quotes = new List<PartMaterialQuote>();
         if (eligibility.Length == 0)
         {
-            if (mode == PartProcessingMode.Repair && !CashRepair.IsCashPart(target.Family, target.Kind))
+            if (mode == PartProcessingMode.Repair)
                 foreach (var id in PartProcessing.Requirements(target).Keys) quotes.Add(QuoteMaterial(id));
             else if (mode == PartProcessingMode.Discard && target.Value != 0)
                 foreach (var id in Recycling.MaterialIds) quotes.Add(QuoteMaterial(id));
@@ -133,7 +132,6 @@ internal sealed class PartProcessingAdapter : IPartProcessingAdapter
         private readonly Func<bool> active;
         private readonly IPartProcessingSeal? seal;
         private FormalStoragePublication? proof;
-        private ICashRepairCommand? cashCommand;
         private bool attempted;
         internal Command(PartProcessingAdapter adapter, Facts facts, PartProcessingPlan plan,
             Func<bool> active, IPartProcessingSeal? seal)
@@ -161,16 +159,6 @@ internal sealed class PartProcessingAdapter : IPartProcessingAdapter
                 if (!collectionRepair) ValidateRepair(source.Item, repaired);
                 if (!Current()) return false;
                 next[next.FindIndex(record => record.Id == source.Id)] = WorkroomStorageState.Copy(source, item: repaired);
-                if (plan.CashRepair)
-                {
-                    cashCommand = CashRepairAdapter.Prepare((PlayerStore)facts.Context.Owner, facts.Context.Cash,
-                        facts.Context.Epoch, facts.Context.Revision, next,
-                        () => { if (!Current()) throw new InvalidOperationException("现金处理目标已变化。"); });
-                    var outcome = adapter.driver.CashRepair.Execute(cashCommand, checked((int)plan.Fee), facts.Context.Cash);
-                    if (outcome != CashRepairOutcome.Committed)
-                        throw new InvalidOperationException("现金处理尚未提交或仍待恢复。", adapter.driver.CashRepair.LastError);
-                    return true;
-                }
                 CollectionMaterialReturnAdapter.ReturnMaterial(next, facts.Before, source.Item,
                     plan.Materials.ToDictionary(value => value.Id, value => value.Required, StringComparer.Ordinal));
             }
@@ -195,22 +183,16 @@ internal sealed class PartProcessingAdapter : IPartProcessingAdapter
         }
         public RepairPublicationState Inspect()
         {
-            if (cashCommand == null && proof == null) return RepairPublicationState.NotCommitted;
-            if (!adapter.IsCurrentAfterCommit(facts.Context)) return RepairPublicationState.Unknown;
-            CashRepairOutcome state;
-            if (cashCommand != null)
-            {
-                if (adapter.driver.CashRepair.Pending) return RepairPublicationState.Unknown;
-                state = cashCommand.Inspect();
-            }
-            else state = adapter.driver.Storage.InspectForwardPublication(proof!);
-            if (!adapter.IsCurrentAfterCommit(facts.Context)) return RepairPublicationState.Unknown;
+            if (proof == null) return RepairPublicationState.NotCommitted;
+            if (!adapter.SessionCurrent(facts.Context)) return RepairPublicationState.Unknown;
+            var state = adapter.driver.Storage.InspectForwardPublication(proof);
+            if (!adapter.SessionCurrent(facts.Context)) return RepairPublicationState.Unknown;
             return state == CashRepairOutcome.Committed ? RepairPublicationState.Committed :
                 state == CashRepairOutcome.NotCommitted ? RepairPublicationState.NotCommitted : RepairPublicationState.Unknown;
         }
     }
     private static WorkroomItemCodec.Snapshot RepairSnapshot(WorkroomItemCodec.Snapshot source) => WorkroomComponentParts.Repair(source);
-    private static void ValidateRepair(WorkroomItemCodec.Snapshot source, WorkroomItemCodec.Snapshot repaired)
+    internal static void ValidateRepair(WorkroomItemCodec.Snapshot source, WorkroomItemCodec.Snapshot repaired)
     {
         if (repaired.Broken || repaired.Count != source.Count ||
             repaired.Identifier != WorkroomComponentTemplates.Definition(source.Identifier).Identifier ||

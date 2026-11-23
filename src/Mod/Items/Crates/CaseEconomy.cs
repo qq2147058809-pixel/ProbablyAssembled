@@ -74,7 +74,13 @@ internal static class CaseEconomy
             {
                 caseItem.RemoveItemFeatureByID(MachinePriceFeatureId);
                 ComponentNative.SetTradeProperties(caseItem, false, false);
-                caseItem.SetValue(caseItem.IsTag(CaseUnboxing.LockedTagName) ? CratePrice(tier) : 0);
+                var brokenValue = caseItem.IsTag(CaseUnboxing.LockedTagName) ? CratePrice(tier) : 0;
+                if (caseItem.IsTag(ProductionOutput.CaseValueTag))
+                {
+                    if (caseItem.IsTag(CaseUnboxing.LockedTagName) || !long.TryParse(caseItem.GetTagReadonly(ProductionOutput.CaseValueTag).GetString(), out brokenValue) || brokenValue < 1)
+                        throw new InvalidOperationException("制造空箱残值无效。");
+                }
+                caseItem.SetValue(brokenValue);
                 AssemblerTrading.RefreshCaseLowerForWorkroom(caseItem, null, new List<PartRecord>());
                 return;
             }
@@ -84,7 +90,10 @@ internal static class CaseEconomy
             var parts = machine != null ? new List<PartRecord>(machine.Parts) : ReadCrateParts(caseItem);
             var label = machine == null ? SelectMachineLabel(parts) :
                 machine.Complete ? SelectMachineLabel(parts) : null;
-            var normalValue = machine == null ? checked(baseValue + ContentsValue(parts)) : machine.Value;
+            // A loose empty case already has its saved body value. Reopening a sale preview
+            // must not upgrade an old case to the current factory price.
+            var normalValue = machine?.Value ?? (parts.Count == 0 ? caseItem.unitValue :
+                checked(baseValue + ContentsValue(parts)));
             // The serialized machine value must always equal its saved body and parts.
             // Market premiums belong to quote getters, never to the item snapshot.
             caseItem.SetValue(normalValue);

@@ -16,17 +16,17 @@ internal sealed partial class CollectionBusinessRuntime
         internal readonly StoreClient? Client;
         internal readonly int Cash, Day;
         internal readonly bool Buy;
-        internal readonly string Visit;
         internal readonly TradeScope? Parent;
         internal long ChildrenDelta;
         internal int Amount, Id, Tier;
         internal UiReference Item;
         internal GameItem? Bought;
-        internal bool Callback, Conflict, Computer, NpcConflict;
+        internal bool Callback, Conflict, Computer, NpcConflict, ObservationFailed;
         internal readonly NpcStoriesRuntime? Stories;
+        internal readonly string StoryReceipt = "native-trade:" + Guid.NewGuid().ToString("N");
         internal TradeScope(CollectionBusinessRuntime runtime, CollectionBusinessContext context, StoreClient? client,
-            int cash, int day, bool buy, string visit, TradeScope? parent)
-        { Runtime = runtime; Context = context; Client = client; Cash = cash; Day = day; Buy = buy; Visit = visit; Parent = parent; Stories=WorkroomDriver.Current?.NpcStories; }
+            int cash, int day, bool buy, TradeScope? parent)
+        { Runtime = runtime; Context = context; Client = client; Cash = cash; Day = day; Buy = buy; Parent = parent; Stories=WorkroomDriver.Current?.NpcStories; }
     }
     internal sealed class ScavengeScope
     {
@@ -72,11 +72,14 @@ internal sealed partial class CollectionBusinessRuntime
     private readonly Queue<Receipt> receipts = new();
     private TradeScope? trade;
     private ScavengeScope? scavenging;
+    // Diagnostic only: a failed native observation is dropped, never replayed.
+    // It owns no payment, publication or native candidate. Those owners retain
+    // their independent save barriers; this fact must not lock the entire save.
     private ReceiptFault? unresolvedReceipt;
     private bool draining;
     private bool NativeAdmission(Action enter)
     {
-        if (!OwnerCurrent() || executing) return false;
+        if (!adapter.Enabled || !OwnerCurrent() || executing) return false;
         if (!BeforeSave() || Pending || adapter.Rewards.Pending) return false;
         // Install the scope while the actual storage lease still excludes other
         // commands. Its retained scope protects the later native method body.
@@ -85,12 +88,13 @@ internal sealed partial class CollectionBusinessRuntime
     internal bool BeginTrade(PlayerStore store, MethodBase method, out TradeScope? scope)
     {
         scope = null;
+        if (!adapter.Enabled) return false;
         if (trade != null)
         {
             // A real nested native trade belongs to the existing parent scope,
             // whose pending barrier would reject an ordinary new admission.
             if (executing || publication != null || payment != null || scavenging != null ||
-                unresolvedReceipt != null || !adapter.IsCurrent(trade.Context)) return false;
+                !adapter.IsCurrent(trade.Context)) return false;
             scope = CaptureTrade(store, method);
             if (scope == null) return false;
             trade = scope; return true;
@@ -115,12 +119,11 @@ internal sealed partial class CollectionBusinessRuntime
         var context = adapter.ReadContext();
         if (context == null || !ReferenceEquals(context.Owner, store)) return null;
         var client = adapter.Client(context);
-        var visit = Core.Clean(client?.identifier) == "foodBuyer" ? FoodVisit(client!) : "";
         var cash = adapter.Cash(context);
         var day = adapter.Day;
         if (!adapter.IsCurrent(context)) return null;
         return new TradeScope(this, context, client, cash, day,
-            method.Name != nameof(PlayerStore.SellItem), visit, trade);
+            method.Name != nameof(PlayerStore.SellItem), trade);
     }
     internal void EndTrade(TradeScope scope, Exception? error)
     {
@@ -132,14 +135,23 @@ internal sealed partial class CollectionBusinessRuntime
             if (scope.Parent != null) scope.Parent.ChildrenDelta += delta;
             ownDelta=delta-scope.ChildrenDelta;
             var paid = scope.Buy ? -ownDelta.Value : ownDelta.Value;
-            var tracked = scope.Computer || scope.Visit.Length != 0 || scope.Tier >= 4;
+            // A native exception may arrive between the cash and ownership steps.
+            // Earlier completed child trades still contribute to the parent's cash accounting.
+            if (scope.ObservationFailed || error != null && (!scope.Callback || scope.Conflict || scope.Amount <= 0 ||
+                paid != scope.Amount || scope.Bought == null || scope.Bought.uniqueId != scope.Id ||
+                GeneralHelper.IsItemOwned(scope.Bought) != scope.Buy))
+            {
+                ownDelta = null;
+                return;
+            }
+            var tracked = scope.Computer || scope.Tier >= 4;
             if (tracked && scope.Callback && !scope.Conflict && scope.Amount > 0 && paid == scope.Amount)
             {
                 if (!scope.Buy)
                 {
                     if (scope.Bought == null || GeneralHelper.IsItemOwned(scope.Bought))
                         throw new InvalidOperationException("收款后出售实物仍归玩家。");
-                    Enqueue(new Receipt(scope.Context, ReceiptKind.Sale, scope.Id, 0, scope.Day, scope.Visit, scope.Computer));
+                    Enqueue(new Receipt(scope.Context, ReceiptKind.Sale, scope.Id, 0, scope.Day, "", scope.Computer));
                 }
                 else if (scope.Bought is { } item && IsBox(item) && item.parentInventory != null &&
                     WorkroomStorage.Contains(item.parentInventory, item) && GeneralHelper.IsItemOwned(item))
@@ -148,43 +160,65 @@ internal sealed partial class CollectionBusinessRuntime
             else if (tracked && paid != 0) throw new InvalidOperationException("收藏成交回调与即时现金变化不一致。");
         }
         catch (Exception failure)
-        { unresolvedReceipt = new ReceiptFault(scope.Context, scope, failure); adapter.Report("trade-readback", failure); }
-        finally { trade = scope.Parent; Drain(); }
+        {
+            if (error != null) ownDelta = null;
+            unresolvedReceipt = new ReceiptFault(scope.Context, scope, failure);
+            adapter.Report("dropped-progress/trade-readback", failure);
+        }
+        finally
+        {
+            if (ReferenceEquals(trade, scope))
+            {
+                trade = scope.Parent;
+                try { Drain(); }
+                catch (Exception failure) { NativeFailure("trade-drain", scope, failure); }
+            }
+        }
         // NPC publication failures belong to the original story owner. They must
         // never enter the collection receipt catch or widen its tracked predicate.
-        if (ownDelta.HasValue)
-            scope.Stories?.ObserveTrade(scope.Context.Owner,scope.Client,scope.Buy,scope.Amount,
-                scope.Callback,scope.Conflict || scope.NpcConflict,ownDelta.Value);
+        if (!ownDelta.HasValue || scope.Stories == null) return;
+        try
+        {
+            scope.Stories.ObserveTrade(scope.Context.Owner,scope.Client,scope.Buy,scope.Amount,
+                scope.Callback,scope.Conflict || scope.NpcConflict,ownDelta.Value,scope.StoryReceipt);
+        }
+        catch (Exception failure) { adapter.Report("dropped-progress/story-trade-readback", failure); }
     }
     internal void BoughtCallback(PlayerStore store, GameItem item, int amount)
     {
         var scope = trade;
         if (scope == null || !scope.Buy || !ReferenceEquals(scope.Context.Owner, store) || item == null) return;
-        scope.NpcConflict |= scope.Context.Owner.currentClientInstance?.GetClientBlueprint()?.ReferenceKey() != scope.Client?.ReferenceKey();
-        TradeCallback(scope, item, amount); scope.Bought = item; scope.Tier = IsBox(item) ? CaseUnboxing.TierOf(item) : 0;
+        try
+        {
+            scope.NpcConflict |= scope.Context.Owner.currentClientInstance?.GetClientBlueprint()?.ReferenceKey() != scope.Client?.ReferenceKey();
+            TradeCallback(scope, item, amount); scope.Bought = item; scope.Tier = IsBox(item) ? CaseUnboxing.TierOf(item) : 0;
+        }
+        catch (Exception failure) { TradeObservationFailed(scope, "buy-callback", failure); }
     }
     internal void SoldCallback(StoreClient client, GameItem item, int amount)
     {
         var scope = trade;
-        if (scope == null || scope.Buy || scope.Client?.ReferenceKey() != client.ReferenceKey() || item == null) return;
-        TradeCallback(scope, item, amount); scope.Bought = item;
-        var machine = WorkroomMachineAssembly.Read(item);
-        scope.Computer = machine?.Kind == WorkroomMachineAssembly.Case && WorkroomMachineAssembly.Assess(machine).AllowsTierRange(4, 5);
+        if (scope == null || scope.Buy || item == null) return;
+        try
+        {
+            if (scope.Client?.ReferenceKey() != client.ReferenceKey()) return;
+            TradeCallback(scope, item, amount); scope.Bought = item;
+            var machine = WorkroomMachineAssembly.Read(item);
+            scope.Computer = machine?.Kind == WorkroomMachineAssembly.Case && WorkroomMachineAssembly.Assess(machine).AllowsTierRange(4, 5);
+        }
+        catch (Exception failure) { TradeObservationFailed(scope, "sell-callback", failure); }
+    }
+    private void TradeObservationFailed(TradeScope scope, string phase, Exception failure)
+    {
+        if (scope.ObservationFailed) return;
+        scope.ObservationFailed = true;
+        unresolvedReceipt = new ReceiptFault(scope.Context, scope, failure);
+        adapter.Report("dropped-progress/" + phase, failure);
     }
     private static void TradeCallback(TradeScope scope, GameItem item, int amount)
     {
         if (scope.Callback && (scope.Item != item.ReferenceKey() || scope.Amount != amount)) scope.Conflict = true;
         scope.Callback = true; scope.Item = item.ReferenceKey(); scope.Id = item.uniqueId; scope.Amount = amount;
-    }
-    private static string FoodVisit(StoreClient client)
-    {
-        const string prefix = "PCREPAIR_COLLECTION_FOOD_VISIT:";
-        var visits = client.tag?.Where(tag => tag.StartsWith(prefix, StringComparison.Ordinal)).Select(tag => tag.Substring(prefix.Length)).ToArray() ?? Array.Empty<string>();
-        if (visits.Length > 1) throw new InvalidOperationException("食物买家访问凭据冲突。");
-        if (visits.Length == 1) return visits[0];
-        var visit = Guid.NewGuid().ToString("N"); client.AddTag(prefix + visit);
-        if (!client.IsTag(prefix + visit)) throw new InvalidOperationException("食物访问凭据写入未确认。");
-        return visit;
     }
     internal ScavengeScope? BeginScavenge()
     {
@@ -213,7 +247,7 @@ internal sealed partial class CollectionBusinessRuntime
             if (scope.Received) Enqueue(new Receipt(scope.Context, ReceiptKind.Scavenge, 0, 0, scope.Day, scope.Token));
         }
         catch (Exception failure)
-        { unresolvedReceipt = new ReceiptFault(scope.Context, scope, failure); adapter.Report("scavenge-readback", failure); }
+        { unresolvedReceipt = new ReceiptFault(scope.Context, scope, failure); adapter.Report("dropped-progress/scavenge-readback", failure); }
         finally { scavenging = scope.Parent; Drain(); }
     }
     internal Acceptance? BeforeAccept(GraphNodeStorage destination, GameItem item, int count)
@@ -249,7 +283,7 @@ internal sealed partial class CollectionBusinessRuntime
         catch (Exception failure)
         {
             unresolvedReceipt = new ReceiptFault(acceptance.Context, acceptance, failure);
-            adapter.Report("native-accept", failure);
+            adapter.Report("dropped-progress/native-accept", failure);
         }
     }
     internal static bool IsBox(GameItem item) => ComponentCatalog.Find(Core.Clean(item.identifier)) is { Owner.IsCase: true, Tier: 4 or 5 } &&
@@ -271,14 +305,14 @@ internal sealed partial class CollectionBusinessRuntime
     internal void Drain()
     {
         if (draining || executing || publication != null || payment != null || trade != null || scavenging != null ||
-            unresolvedReceipt != null || !OwnerCurrent()) return;
+            !OwnerCurrent()) return;
         draining = true;
         try
         {
             while (receipts.Count != 0)
             {
                 var batch = receipts.ToArray(); var context = batch[0].Context;
-                Run(() =>
+                RunOriginal(() =>
                 {
                     foreach (var receipt in batch) adapter.RequireCurrent(receipt.Context);
                     var ledger = CandidateLedger();
@@ -309,28 +343,32 @@ internal sealed partial class CollectionBusinessRuntime
         else
         {
             if (receipt.Computer) ledger.Progress.SoldComputers.Add(receipt.Id);
-            if (receipt.Source.Length == 0 || ledger.Progress.FoodVisits.ContainsKey(receipt.Source)) return;
-            var eligible = CollectionEarningRules.FoodEligible(receipt.Day, ledger.Progress.FoodVisits.Count, ledger.Progress.FoodVisits.Values.Distinct().Count());
-            ledger.Progress.FoodVisits.Add(receipt.Source, receipt.Day);
-            if (eligible && !CollectionProgress.Has(ledger, "fish_ornament"))
-                ledger.Entries = CollectionLedger.Reserve(ledger, CollectionProgress.Type("fish_ornament"), "food:" + receipt.Source, "intact").Entries;
         }
     }
-    internal bool RecordNight(int day, ServerRoomEconomy.DayResult result, IReadOnlyList<ServerRoomEconomy.MachineFact> facts)
+    internal bool RecordNight(int day, ServerRoomEconomy.DayResult result, IReadOnlyList<ServerRoomEconomy.MachineFact> facts,
+        ServerRoomRuntime.NightTicket? original = null)
     {
-        if (!BeforeSave()) return false;
-        return Run(() =>
+        var context = original == null ? adapter.ReadContext() : adapter.OriginalNightContext(original, day, result, facts);
+        if (context == null || !BeforeSave()) return false;
+        var previous = RecoveringOriginal;
+        if (original != null) RecoveringOriginal = true;
+        try
         {
-            var context = adapter.ReadContext(); if (context == null) return;
-            var produced = result.Plan.Machines.Where(machine => machine.Runs && machine.Production.ProducedCoin > 0).ToArray();
-            if (produced.Length == 0) { outcome = CollectionBusinessOutcome.Committed; return; }
-            var ledger = CandidateLedger(); var progress = ledger.Progress; var changed = progress.MiningDays.Add(day);
-            foreach (var machine in produced) changed |= progress.Coins.Add(machine.Coin);
-            if (produced.Select(machine => machine.UniqueId).Distinct().Count() >= 3 &&
-                produced.Any(machine => facts.Any(fact => fact.UniqueId == machine.UniqueId && fact.Kind == "mining" && fact.Tier == 5)))
-                changed |= progress.DoctorDays.Add(day);
-            if (changed) PublishLedger(context, ledger);
-            else outcome = CollectionBusinessOutcome.Committed;
-        }) == CollectionBusinessOutcome.Committed;
+            return Run(() =>
+            {
+                if (original != null && adapter.OriginalNightContext(original, day, result, facts) == null) return;
+                adapter.RequireCurrent(context);
+                var produced = result.Plan.Machines.Where(machine => machine.Runs && machine.Production.ProducedCoin > 0).ToArray();
+                if (produced.Length == 0) { outcome = CollectionBusinessOutcome.Committed; return; }
+                var ledger = CandidateLedger(); var progress = ledger.Progress; var changed = progress.MiningDays.Add(day);
+                foreach (var machine in produced) changed |= progress.Coins.Add(machine.Coin);
+                if (produced.Select(machine => machine.UniqueId).Distinct().Count() >= 3 &&
+                    produced.Any(machine => facts.Any(fact => fact.UniqueId == machine.UniqueId && fact.Kind == "mining" && fact.Tier == 5)))
+                    changed |= progress.DoctorDays.Add(day);
+                if (changed) PublishLedger(context, ledger);
+                else outcome = CollectionBusinessOutcome.Committed;
+            }) == CollectionBusinessOutcome.Committed;
+        }
+        finally { RecoveringOriginal = previous; }
     }
 }

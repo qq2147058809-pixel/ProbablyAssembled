@@ -94,13 +94,37 @@ internal static class FormalServerRoomJson
         if (type == typeof(decimal)) { Require(value.Type is JTokenType.Integer or JTokenType.Float); return; }
         if (type.IsPrimitive) { Require(value.Type == JTokenType.Integer); return; }
         if (value is not JObject obj) throw new InvalidOperationException("机房记录缺少对象。");
-        var properties = type.GetProperties().ToDictionary(property => property.Name, StringComparer.Ordinal);
+        var properties = Properties(type).ToDictionary(property => property.Name, StringComparer.Ordinal);
         foreach (var field in obj.Properties())
         {
             if (!properties.TryGetValue(field.Name, out var property)) throw new InvalidOperationException("机房字段不支持：" + field.Name);
             RequireTypes(field.Value, property.PropertyType);
         }
     }
+    // Persisted schemas are finite; never enumerate members of arbitrary runtime types.
+    internal static System.Reflection.PropertyInfo[] Properties(Type type)
+    {
+        if (type == typeof(ServerRoomState.Document)) return typeof(ServerRoomState.Document).GetProperties();
+        if (type == typeof(ServerRoomState.Upgrade)) return typeof(ServerRoomState.Upgrade).GetProperties();
+        if (type == typeof(ServerRoomState.RackReference)) return typeof(ServerRoomState.RackReference).GetProperties();
+        if (type == typeof(ServerRoomState.Coin)) return typeof(ServerRoomState.Coin).GetProperties();
+        if (type == typeof(ServerRoomState.Maintenance)) return typeof(ServerRoomState.Maintenance).GetProperties();
+        if (type == typeof(ServerRoomState.AutoSalePolicy)) return typeof(ServerRoomState.AutoSalePolicy).GetProperties();
+        if (type == typeof(ServerRoomState.MarketState)) return typeof(ServerRoomState.MarketState).GetProperties();
+        if (type == typeof(ServerRoomState.Quote)) return typeof(ServerRoomState.Quote).GetProperties();
+        if (type == typeof(ServerRoomState.Lease)) return typeof(ServerRoomState.Lease).GetProperties();
+        if (type == typeof(ServerRoomState.VisitState)) return typeof(ServerRoomState.VisitState).GetProperties();
+        if (type == typeof(ServerRoomLedger.Amounts)) return typeof(ServerRoomLedger.Amounts).GetProperties();
+        if (type == typeof(ServerRoomLedger.Day)) return typeof(ServerRoomLedger.Day).GetProperties();
+        if (type == typeof(ServerRoomLedger.State)) return typeof(ServerRoomLedger.State).GetProperties();
+        if (type == typeof(ServerRoomNetworkModel.State)) return typeof(ServerRoomNetworkModel.State).GetProperties();
+        if (type == typeof(ServerOrderCatalog.Model)) return typeof(ServerOrderCatalog.Model).GetProperties();
+        if (type == typeof(ServerOrderRules.Document)) return typeof(ServerOrderRules.Document).GetProperties();
+        if (type == typeof(ServerOrderRules.Order)) return typeof(ServerOrderRules.Order).GetProperties();
+        if (type == typeof(ServerOrderRules.Purchase)) return typeof(ServerOrderRules.Purchase).GetProperties();
+        throw new InvalidOperationException("未允许的机房存档类型：" + type.FullName);
+    }
+
     private static void Require(bool condition)
     { if (!condition) throw new InvalidOperationException("机房字段类型无效，保留原文。"); }
 }

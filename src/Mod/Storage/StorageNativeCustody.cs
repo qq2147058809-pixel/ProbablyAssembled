@@ -25,6 +25,7 @@ internal sealed partial class WorkroomStorage
         internal WorkroomStorageState.Document? ReservationAfter;
         internal int Phase, AfterPhase;
         internal bool Attempted;
+        internal WorkroomStorageState.Record? RoomDestination;
         internal NativePlacementReceipt(WorkroomStorage storage, bool acquisition, WorkroomStorageState.Record record,
             WorkroomItemCodec.Candidate candidate, GameInventory? source, SlotMarker? marker)
         {
@@ -32,7 +33,7 @@ internal sealed partial class WorkroomStorage
             Owner = NativeGameAccess.ExistingStore ?? throw new InvalidOperationException("原生交接没有当前会话。");
             Writer = storage.Writer; Run = Owner.runID; Slot = Owner.saveSlotId; Epoch = storage.State.Epoch;
         }
-        internal bool Current => ReferenceEquals(storage.Writer, Writer) && ReferenceEquals(NativeGameAccess.ExistingStore, Owner) && Owner.runID == Run &&
+        internal bool Current => ReferenceEquals(storage.Writer, Writer) && Owner.runID == Run &&
             Owner.saveSlotId == Slot && storage.SessionMatches(Owner) && storage.State.Epoch == Epoch;
     }
     private NativePlacementReceipt? nativePlacement;
@@ -47,8 +48,8 @@ internal sealed partial class WorkroomStorage
         }
         receipt.Proof = proof; receipt.AfterPhase = afterPhase;
         try { ApplyExternalPublication(proof); }
-        catch (Exception error) { try { Core.Log?.Warning("原生交接发布待确认：" + error.Message); } catch { } }
-        return InspectNative(receipt);
+        catch (Exception error) { Core.Log?.Warning("原生交接发布待确认：" + error.Message); }
+        return InspectNative(receipt) && receipt.Phase == afterPhase;
     }
     private bool InspectNative(NativePlacementReceipt receipt)
     {
@@ -59,7 +60,8 @@ internal sealed partial class WorkroomStorage
         receipt.Proof = null;
         if (state == PCExpansion.Logic.Workroom.CashRepairOutcome.Committed)
         { receipt.Phase = receipt.AfterPhase; State.RefreshExternalPublication(); return true; }
-        return false;
+        // A proven unpublished reservation can be cancelled in this same recovery.
+        return receipt.Phase == 0;
     }
     private FormalStoragePublication NativeReplacement(NativePlacementReceipt receipt,
         IReadOnlyList<WorkroomStorageState.Record> next) => receipt.Phase == 0
@@ -123,7 +125,7 @@ internal sealed partial class WorkroomStorage
             {
                 WorkroomItemCodec.Destroy(receipt.Candidate);
                 var next = State.Items.Select(record => record.Id == receipt.Record.Id ?
-                    WorkroomStorageState.Copy(record, "box", "") : record).ToList();
+                    receipt.RoomDestination ?? WorkroomStorageState.Copy(record, "box", "") : record).ToList();
                 if (!PublishNative(receipt, NativeReplacement(receipt, next), 3)) return false;
             }
         }
@@ -142,25 +144,13 @@ internal sealed partial class WorkroomStorage
         nativePlacement = null;
         return true;
     }
-    internal bool RecoverPlacementCustody()
-    {
-        if (nativePlacement == null) return true;
-        if (busy || batch != null) return false;
-        busy = true;
-        try
-        {
-            var receipt = nativePlacement;
-            if (!FinishNative(receipt)) return false;
-            return nativePlacement == null;
-        }
-        catch (Exception error) { try { Core.Log?.Warning("原生交接原凭据仍未明确：" + error.Message); } catch { } return false; }
-        finally { busy = false; }
-    }
-    internal bool AcquirePlacement(PlacementRuntime runtime, GameItem item, out string id)
+    internal bool AcquirePlacement(PlacementRuntime runtime, GameItem item, out string id, bool machineToRoom = false)
     {
         id = "";
         if (!busy || !runtime.InProgress || !runtime.OperationValid || nativePlacement != null || !NativeInventoryAccess.CanTransfer(item)) return false;
-        if (!CollectionSaveAdmission.BeforeSave()) return false;
+        if (!machineToRoom && BatchServiceWorkroomHost.IsMachine(item.identifier))
+        { Notify("unsupported_item"); return false; }
+        if (!CollectionSaveAdmission.BeforeStore(item)) return false;
         var origin = NativeInventoryAccess.Remember(item);
         var owner = NativeGameAccess.ExistingStore; var epoch = State.Epoch; var revision = State.Revision;
         var source = item.parentInventory;
@@ -170,6 +160,12 @@ internal sealed partial class WorkroomStorage
         var record = new WorkroomStorageState.Record { Item = snapshot, Place = "cleanup", ReturnTo = origin, HasReturnTo = true };
         var candidate = new WorkroomItemCodec.Candidate { Root = item, Nodes = nodes };
         var receipt = new NativePlacementReceipt(this, true, record, candidate, source, null);
+        if (machineToRoom)
+        {
+            var room = WorkroomStorageState.Copy(record, "room", "");
+            if (!State.FindSpace(room, out var x, out var y)) return false;
+            room.X = x; room.Y = y; receipt.RoomDestination = room;
+        }
         nativePlacement = receipt; // Before the first writer call.
         var next = State.Items.ToList(); next.Add(record);
         if (!PublishNative(receipt, NativeReplacement(receipt, next), 1) || !runtime.OperationValid) return false;
@@ -179,16 +175,17 @@ internal sealed partial class WorkroomStorage
         if (!FinishNative(receipt)) return false;
         if (detached.State != WorkroomTransferProtocol.DetachState.Detached) return false;
         var stored = State.Find(record.Id);
-        if (stored?.Place != "box") return false;
+        if (stored?.Place != (machineToRoom ? "room" : "box")) return false;
         id = stored.Id; runtime.MarkProgress(); return true;
     }
     internal bool DeliverPlacement(PlacementRuntime runtime, WorkroomStorageState.Record record,
-        WorkroomItemCodec.Candidate candidate, SlotMarker marker, bool playerTarget = false)
+        WorkroomItemCodec.Candidate candidate, SlotMarker marker, bool playerTarget = false, GameItem? machineTarget = null)
     {
         if (!busy || !runtime.InProgress || !runtime.OperationValid || nativePlacement != null) return false;
         var root = candidate.Root; var target = marker.inventory;
         if (!ReferenceEquals(State.Find(record.Id), record) || target == null ||
-            !(playerTarget ? PlayerTargets() : Sources()).Any(source => source.ReferenceKey() == target.ReferenceKey()) || target.IsInsertLocked() ||
+            (machineTarget == null ? !(playerTarget ? PlayerTargets() : Sources()).Any(source => source.ReferenceKey() == target.ReferenceKey()) :
+                !NativeInventoryAccess.CanTransfer(machineTarget) || ProductionCycleDashboard.EquipmentBay(machineTarget, root).ReferenceKey() != target.ReferenceKey()) || target.IsInsertLocked() ||
             !GeneralHelper.MayPlayerInsertInto(target) || !GeneralHelper.MayOwnershipAcceptItem(root, target) ||
             !target.CheckInventorySlotStillValid(root, marker.itemGridShape, root.modifiedState) ||
             NativeOwnedIds().Overlaps(WorkroomItemCodec.Identities(record.Item)) || !WorkroomNativeContext.InventoryTransferAllowed() || !runtime.OperationValid) return false;
@@ -199,7 +196,7 @@ internal sealed partial class WorkroomStorage
         receipt.Attempted = true;
         var result = WorkroomTransferProtocol.Deliver(() => marker.AcceptUnchecked(),
             () => IsPlaced(root, target, record.Item.Count) && GeneralHelper.IsItemOwned(root),
-            () => root.parentInventory != null, error => { try { Core.Log?.Warning("归还回调异常，回读归属：" + error.Message); } catch { } });
+            () => root.parentInventory != null, error => Core.Log?.Warning("归还回调异常，回读归属：" + error.Message));
         if (!receipt.Current || !FinishNative(receipt)) return false;
         if (result != WorkroomTransferProtocol.DeliveryState.Delivered) return false;
         runtime.MarkProgress(); return true;

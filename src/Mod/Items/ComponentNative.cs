@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Linq;
 
 namespace PCExpansion;
 
@@ -24,6 +25,38 @@ internal static class ComponentNative
     internal static void SetTradeProperties(GameItem item, bool highEnd, bool contraband)
     {
         HighEndPricing.Configure(item, highEnd);
+        SetContraband(item, contraband);
+    }
+
+    // Refresh only this loaded item; retain saved value, identity, contents and high-end pricing.
+    internal static void RemoveIneligibleContraband(GameItem item)
+    {
+        var spec = ComponentCatalog.Find(Core.Clean(item.identifier));
+        if (spec == null || (!spec.Owner.IsCase && spec.Owner.Tag != ComponentCatalog.MotherboardTag && spec.Tier != 5)) return;
+        if (!(item.IsGameItemType("CONTRABAND") || item.IsTag("CONTRABAND_ITEM_TAG") ||
+            item.IsTag("CONTRABAND_LEVEL") || item.FindItemFeatureByCategory("contrabandMarkUp") != null)) return;
+        bool eligible;
+        if (item.IsTag(WorkroomMachineAssembly.Tag))
+        {
+            WorkroomMachineAssembly.ReadAssessed(item, out var assessment);
+            eligible = assessment!.HighContraband;
+        }
+        else if (spec.Owner.IsCase)
+        {
+            var parts = WorkroomCrateContents.Read(item);
+            eligible = !spec.Broken && parts.All(WorkroomComponentAssembly.Intact) &&
+                parts.Any(part => ComponentCatalog.IsHighContrabandEligible(ComponentCatalog.Find(part.Identifier)!));
+        }
+        else
+        {
+            if (spec.Tier != 5) return;
+            eligible = ComponentCatalog.IsHighContrabandEligible(spec);
+        }
+        if (!eligible) SetContraband(item, false);
+    }
+
+    private static void SetContraband(GameItem item, bool contraband)
+    {
         if (contraband)
         {
             item.SetGameItemType("CONTRABAND"); item.EnableTag("CONTRABAND_ITEM_TAG", false);

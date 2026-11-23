@@ -7,18 +7,15 @@ internal sealed partial class NpcCommerceRuntime
 {
     internal void RestoreUpperBuyer(PlayerStore store)
     {
-        try
         {
             RequireOwner(store);
             var client = store.currentClientInstance?.GetClientBlueprint();
             if (store.isClientArrived && UpperBuyerClients.IsBuyer(client)) StockUpperBuyer(store, client!);
         }
-        catch (Exception ex) { Core.Log?.Error("读档后恢复上城区电脑收购商失败：" + ex); }
     }
 
     internal void StockUpperBuyer(PlayerStore store, StoreClient client)
     {
-        try
         {
             RequireOwner(store);
             if (!UpperBuyerClients.IsBuyer(client) ||
@@ -30,6 +27,5 @@ internal sealed partial class NpcCommerceRuntime
                 1, 1, id => ComponentCatalog.Find(id) is { } spec &&
                     spec.Owner.IsCase && spec.Broken && spec.Tier >= 4);
         }
-        catch (Exception ex) { Core.Log?.Error("上城区电脑收购商上柜失败：" + ex); }
     }
 }

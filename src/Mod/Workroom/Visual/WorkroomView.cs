@@ -62,7 +62,7 @@ internal sealed class WorkroomView : IDisposable
         UiElements.Alive(blackCanvas) && UiElements.Alive(shopSurface?.Root) &&
         panels.Alive && (!roomBuilt || (entryHover?.Alive ?? false)) &&
         (!roomBuilt || UiElements.Alive(backdrop) && UiElements.Alive(audioSpeaker) && UiElements.Alive(collectionEntry));
-    internal bool BlocksPanelInput => panels.BlocksInput;
+    internal bool BlocksPanelInput => panels.BlocksInput || (inventory?.SortInputHeld ?? false);
     internal bool HasOpenPanels => panels.PreviewOpen;
     internal bool OwnsTextInput => panels.OwnsTextInput;
     internal bool IsDragging => (shopEntry?.IsDragging ?? false) || panels.IsDragging || (inventory?.IsDragging ?? false);
@@ -72,7 +72,7 @@ internal sealed class WorkroomView : IDisposable
         get
         {
             SampleStoragePointer();
-            return storagePointerOwned || panels.OwnsMousePress || (inventory?.OwnsMousePress ?? false) || HitShopStorage(Input.mousePosition);
+            return storagePointerOwned || panels.OwnsMousePress || ((inventory?.OwnsMousePress ?? false) && !OverServiceWindow(BatchServiceWorkroomHost.HostedWindow)) || HitShopStorage(Input.mousePosition);
         }
     }
 
@@ -90,7 +90,27 @@ internal sealed class WorkroomView : IDisposable
         Core.Debug("[工作间箱入口] pointer=released; frame=" + Time.frameCount);
     }
     internal bool OwnsScroll => panels.OwnsScroll;
-    internal bool OwnsEscape => (inventory?.OwnsEscape ?? false) || panels.OwnsEscape;
+    private static bool OverServiceWindow(PixelWindow window) => window != null &&
+        RectTransformUtility.RectangleContainsScreenPoint(window.rectTransform, Input.mousePosition, null);
+    private int serviceEscapeFrame = -1;
+    internal bool OwnsEscape => BatchServiceWorkroomHost.HostedWindow != null || serviceEscapeFrame == Time.frameCount ||
+        (inventory?.OwnsEscape ?? false) || panels.OwnsEscape;
+
+    internal void ShowRoomServiceWindow(PixelWindow window)
+    {
+        // Parent this fixed table window to the room overlay. Native floating windows use
+        // a camera canvas in letterboxed games, which sits behind the opaque room.
+        var rect = window.rectTransform;
+        rect.SetParent(roomCanvas.transform, false);
+        rect.SetAsLastSibling();
+        rect.anchorMin = rect.anchorMax = new Vector2(.5f, .5f);
+        rect.pivot = new Vector2(0f, 1f);
+        rect.sizeDelta = new Vector2(window.widthPixels, window.heightPixels);
+        var scale = Mathf.Min(RenderHandler.current.windowUICanvas.scaleFactor,
+            Mathf.Min(Screen.width / (float)window.widthPixels, Screen.height / (float)window.heightPixels));
+        rect.localScale = new Vector3(scale, scale, 1);
+        rect.anchoredPosition = new Vector2(-window.widthPixels * scale / 2, window.heightPixels * scale / 2);
+    }
     internal bool HitStorageWindow(Vector2 point) => panels.HitWindow(point);
     internal bool HitShopStorage(Vector2 point)
     {
@@ -144,6 +164,8 @@ internal sealed class WorkroomView : IDisposable
         return RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(shopCrate), point, camera);
     }
     internal void OpenPanel(WorkroomPanels.Kind kind, bool inRoom) => panels.Open(kind, inRoom);
+    internal void ShowProductionPicker(ProductionCycleDashboard dashboard) => panels.ShowProductionPicker(dashboard);
+    internal void OpenBatchService(BatchServiceDashboard dashboard) => panels.OpenBatchService(dashboard);
     internal void ReleaseItemInfo() => inventory?.Cancel();
 
     internal void Build(Action exit, Action enterServerRoom, Action enterCollection)
@@ -196,7 +218,7 @@ internal sealed class WorkroomView : IDisposable
             UiSurfaceAssets.Artwork("workroom_storage_chest"), new Rect(921, 594, 142, 109),
             LanguageText.Get("workroom.shop.storage_tooltip"), RequestShopStorageAtPointer,
             () => owner.ShopEntryVisible && !owner.BlocksNativeInput && !IsDragging &&
-                !WorkroomNativeContext.PendingGesture());
+                !WorkroomNativeContext.PendingGesture(), shopSurface.Hover);
         shopCrate = shopEntry.Root;
         shopSurface.Root.SetActive(false);
 
@@ -341,6 +363,14 @@ internal sealed class WorkroomView : IDisposable
         using var performance = PerformanceTrace.Begin(PerformanceTrace.Part.View);
         var inside = flow.IsStable && flow.CurrentRegion == WorkroomTransition.Region.Workroom;
         var home = flow.IsStable && flow.CurrentRegion == WorkroomTransition.Region.Shop;
+        BatchServiceDashboard.Tick(owner, home || inside);
+        ProductionCycleDashboard.Tick(owner, home || inside);
+        var hosted = inside ? BatchServiceWorkroomHost.HostedWindow : null;
+        if (hosted != null && !owner.AudioSettings.BlocksInput && !panels.PreviewOpen && Input.GetKeyDown(KeyCode.Escape))
+        {
+            serviceEscapeFrame = Time.frameCount;
+            WindowsHandler.CloseWindow(hosted);
+        }
         // Native camera activation can change independently of canvas conversion.
         // Observe only this entry's mode while in the shop; stable frames perform no writes or list scans.
         Fit(noticeSpace, home ? storeViewport : new Rect(0, 0, Screen.width, Screen.height));
@@ -358,10 +388,7 @@ internal sealed class WorkroomView : IDisposable
         {
             if (lastRoomMessageUntil != owner.Storage.MessageUntil || lastRoomMessage != owner.Storage.Message)
             {
-                lastRoomMessageUntil = owner.Storage.MessageUntil;
-                lastRoomMessage = owner.Storage.Message;
-                if (NativeGameAccess.Clock < lastRoomMessageUntil && !string.IsNullOrWhiteSpace(owner.Storage.Message))
-                    NotifyStorage();
+                NotifyStorage();
             }
             var fault = owner.Storage.State.Error ?? (owner.Storage.CandidateCleanupPending ? "recovery" : null);
             if (fault != lastStorageFault)
@@ -372,13 +399,13 @@ internal sealed class WorkroomView : IDisposable
         }
         else { lastRoomMessageUntil = owner.Storage.MessageUntil; lastRoomMessage = owner.Storage.Message; lastStorageFault = null; }
         using (PerformanceTrace.Begin(PerformanceTrace.Part.Panels))
-            panels.Render(inside, inside || home, inside ? new Rect(0, 0, Screen.width, Screen.height) : storeViewport, owner.AudioSettings.BlocksInput || (inventory?.IsDragging ?? false) || (!panels.OwnsTextInput && Input.GetKeyDown(KeyCode.Escape) && (inventory?.HasSelection ?? false)));
+            panels.Render(inside, inside || home, inside ? new Rect(0, 0, Screen.width, Screen.height) : storeViewport, owner.AudioSettings.BlocksInput || (inventory?.IsDragging ?? false) || (inventory?.SortInputHeld ?? false) || (!panels.OwnsTextInput && Input.GetKeyDown(KeyCode.Escape) && (inventory?.HasSelection ?? false)));
         using (PerformanceTrace.Begin(PerformanceTrace.Part.InventoryDrag))
-            inventory?.Update(inside && !owner.AudioSettings.BlocksInput && (!panels.BlocksInput || panels.StorageOpen), panels);
+            inventory?.Update(inside && (!OverServiceWindow(hosted) || inventory.IsDragging) && !owner.AudioSettings.BlocksInput && (!panels.BlocksInput || panels.StorageOpen), panels);
         shopSurface.Configure(storeViewport);
         var shopReady = shopSurface.Canvas.renderMode == RenderMode.ScreenSpaceOverlay ||
             (UiElements.Alive(shopSurface.Canvas.worldCamera) && shopSurface.Canvas.worldCamera.isActiveAndEnabled);
-        shopSurface.Root.SetActive(home && shopReady &&
+        shopSurface.Root.SetActive(home && shopReady && owner.ShopEntryVisible &&
             !panels.BlocksInput &&
             NativeUiHooks.Ready && Time.timeScale > 0);
         var entryReady = !owner.AudioSettings.BlocksInput && !panels.BlocksInput && !IsDragging &&
@@ -458,7 +485,12 @@ internal sealed class WorkroomView : IDisposable
 
     internal void NotifyStorage()
     {
-        ShowNotice(owner.Storage.Message, 2000);
+        var until = owner.Storage.MessageUntil;
+        var message = owner.Storage.Message;
+        if (until == lastRoomMessageUntil && message == lastRoomMessage) return;
+        lastRoomMessageUntil = until;
+        lastRoomMessage = message;
+        if (NativeGameAccess.Clock < until) ShowNotice(message, 2000);
     }
 
     internal void HideNotice()
@@ -502,6 +534,11 @@ internal sealed class WorkroomView : IDisposable
     public void Dispose()
     {
         var cleanup = new OwnedUiCleanup();
+        // The native window is parented to the room canvas while in use.
+        // Retire it before a locale rebuild or scene teardown destroys that canvas.
+        BatchServiceWorkroomHost.CloseAll(owner);
+        cleanup.Run("view.production-machines", () => ProductionCycleDashboard.Release(owner));
+        cleanup.Run("view.batch-service", () => BatchServiceDashboard.Release(owner));
         // Stop live roots first. Each completed resource is forgotten immediately;
         // a partial failure must not send the next retry through released UI.
         cleanup.Run("view.notice.stop", () => OwnedUiCleanup.DeactivateCanvas(noticeCanvas));

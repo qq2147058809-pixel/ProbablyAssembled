@@ -31,9 +31,14 @@ internal static class MysteriousContactV1Codec
             throw new InvalidOperationException("神秘人冷却记录字段无效。");
         var result = WorkroomJson.Deserialize<Document>(value, WorkroomStorageState.JsonOptions)
             ?? throw new InvalidOperationException("神秘人冷却记录为空。");
+        Validate(result, expectedRun, result.Slot);
+        result.Slot = expectedSlot;
+        return result;
+    }
+    internal static void Validate(Document result, string expectedRun, int expectedSlot)
+    {
         if (result.Version != 1 || result.Run != expectedRun || result.Slot != expectedSlot ||
             !(result.UsedDay == -1 && result.ReadyDay == -1 || result.UsedDay >= 1 && (long)result.ReadyDay == (long)result.UsedDay + 10))
             throw new InvalidOperationException("神秘人冷却版本、会话或日期无效。");
-        return result;
     }
 }

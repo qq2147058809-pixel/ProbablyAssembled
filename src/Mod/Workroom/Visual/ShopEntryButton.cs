@@ -15,19 +15,22 @@ internal sealed class ShopEntryButton
     private readonly RectTransform rect, reference;
     private readonly Vector2 relativeSize;
     private Vector2 position, referenceSize;
+    private readonly Vector2 initialPosition;
+    private object checkedSession;
+    private bool placementPending = true;
     private readonly CustomUIElement element;
     private readonly UIDragHandler dragger;
     private readonly Func<bool> canActivate;
     private readonly ShopEntryPositions positions;
     private readonly string id;
-    private bool dragging, pointerOwned;
+    private bool dragging, pointerOwned, hovered, outlineVisible;
     private int pointerFrame = -1, neutralFrames;
     internal GameObject Root => element.root;
     internal bool IsDragging => dragging;
     internal bool OwnsMousePress { get { SamplePointer(); return pointerOwned; } }
 
     internal ShopEntryButton(WorkroomUiContext context, Transform parent, string id,
-        Sprite art, Rect defaultRect, string tooltip, Action click, Func<bool> canActivate)
+        Sprite art, Rect defaultRect, string tooltip, Action click, Func<bool> canActivate, EntryOutlineView hoverOutline)
     {
         this.context = context; this.canActivate = canActivate;
         reference = parent.As<RectTransform>();
@@ -52,6 +55,7 @@ internal sealed class ShopEntryButton
         if (rect.pivot != center) rect.pivot = center;
         this.id = id;
         positions = context.Owner.ShopEntries;
+        initialPosition = new Vector2(defaultRect.center.x / 1280f, defaultRect.center.y / 720f);
         position = positions.Read(id, defaultRect);
         Reflow();
         Clamp();
@@ -63,6 +67,13 @@ internal sealed class ShopEntryButton
         element.image.alphaHitTestMinimumThreshold = art.texture.isReadable ? .05f : 0;
         var gesture = root.AddComponent<ShopEntryGesture>();
         gesture.Entry = this;
+        hoverOutline.AddUiSprite(root, art, reference, () => outlineVisible, () =>
+        {
+            var size = reference.rect.size;
+            var dimensions = new Vector2(rect.sizeDelta.x / size.x * 1280, rect.sizeDelta.y / size.y * 720);
+            return new Rect((rect.anchoredPosition.x / size.x + .5f) * 1280 - dimensions.x * .5f,
+                (.5f - rect.anchoredPosition.y / size.y) * 720 - dimensions.y * .5f, dimensions.x, dimensions.y);
+        });
     }
 
     internal static bool IsEntry(UIDragHandler source) => UiElements.Alive(source) &&
@@ -91,9 +102,14 @@ internal sealed class ShopEntryButton
         var enabled = Current && (dragging || available);
         if (!dragging && dragger.enabled != enabled) dragger.enabled = enabled;
         if (element.button.interactable != enabled) element.button.interactable = enabled;
+        UpdateOutline(enabled);
         Reflow();
         Clamp();
         if (dragging) position = ReadPosition(referenceSize);
+        if (!dragging && Current && (placementPending || !ReferenceEquals(checkedSession, context.Owner.SaveSession.SessionToken)))
+        {
+            if (CheckPlacement()) positions.Save(id, position);
+        }
     }
 
     private void Reflow()
@@ -126,6 +142,7 @@ internal sealed class ShopEntryButton
         // The native input module dispatches click before EndDrag. Suppress at Begin.
         data.eligibleForClick = false;
         dragging = NativeGameAccess.CurrentUiDragger?.ReferenceKey() == dragger.ReferenceKey();
+        UpdateOutline(false);
         pointerOwned = true; neutralFrames = 0;
     }
 
@@ -142,8 +159,61 @@ internal sealed class ShopEntryButton
         dragging = false;
         Clamp();
         position = ReadPosition(referenceSize);
+        placementPending = true;
+        CheckPlacement();
         try { positions.Save(id, position); }
-        catch (Exception error) { Core.Log?.Warning("店铺入口位置暂未保存：" + error.Message); }
+        catch (Exception error)
+        {
+            Core.Log?.Warning("店铺入口位置暂未保存：" + error);
+            OperationNotices.Feedback(() => OperationNotices.Show(LanguageText.Get("workroom.shop.position_save_failed")));
+        }
+    }
+
+    private bool CheckPlacement()
+    {
+        var events = EventSystem.current;
+        if (!WorkroomNativeContext.EventsReady(events) || referenceSize.x <= 0 || referenceSize.y <= 0) return false;
+        var canvas = Root.GetComponentInParent<Canvas>();
+        var previousOrder = canvas.sortingOrder;
+        var previousOverride = canvas.overrideSorting;
+        var occluded = false;
+        // A held E key raises the entry. Check its ordinary layer instead,
+        // then restore that frame's layer before returning to the renderer.
+        try
+        {
+            canvas.overrideSorting = true;
+            canvas.sortingOrder = -2;
+            Canvas.ForceUpdateCanvases();
+            var camera = canvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : canvas.worldCamera;
+            var bounds = rect.rect;
+            var hits = new List<RaycastResult>();
+            foreach (var sample in new[] { new Vector2(.5f, .5f), new Vector2(.2f, .2f),
+                new Vector2(.8f, .2f), new Vector2(.2f, .8f), new Vector2(.8f, .8f) })
+            {
+                var local = new Vector3(Mathf.Lerp(bounds.xMin, bounds.xMax, sample.x),
+                    Mathf.Lerp(bounds.yMin, bounds.yMax, sample.y), 0);
+                var point = RectTransformUtility.WorldToScreenPoint(camera, rect.TransformPoint(local));
+                hits.Clear();
+                events.RaycastAll(new PointerEventData(events) { position = point }, hits);
+                foreach (var hit in hits)
+                {
+                    if (!UiElements.Alive(hit.gameObject)) continue;
+                    if (hit.gameObject != Root && !hit.gameObject.transform.IsChildOf(Root.transform))
+                        occluded = true;
+                    break;
+                }
+                if (occluded) break;
+            }
+        }
+        finally { canvas.sortingOrder = previousOrder; canvas.overrideSorting = previousOverride; }
+        placementPending = false;
+        checkedSession = context.Owner.SaveSession.SessionToken;
+        if (!occluded) return false;
+        position = initialPosition;
+        rect.anchoredPosition = new Vector2((position.x - .5f) * referenceSize.x, (.5f - position.y) * referenceSize.y);
+        Clamp();
+        position = ReadPosition(referenceSize);
+        return true;
     }
 
     private void SamplePointer()
@@ -168,7 +238,18 @@ internal sealed class ShopEntryButton
         if (neutralFrames >= 2) pointerOwned = false;
     }
 
-    internal void Disabled() { dragging = false; }
+    internal void Hover(bool on)
+    {
+        hovered = on;
+        UpdateOutline(Current && canActivate());
+    }
+
+    private void UpdateOutline(bool available)
+    {
+        outlineVisible = available && hovered && !dragging && Application.isFocused;
+    }
+
+    internal void Disabled() { dragging = hovered = false; UpdateOutline(false); }
 
 }
 
@@ -180,6 +261,7 @@ internal sealed class ShopEntrySurface : IDisposable
     internal Canvas Canvas { get; }
     internal GameObject Root { get; }
     internal GameObject Reference { get; }
+    internal EntryOutlineView Hover { get; }
 
     internal ShopEntrySurface(WorkroomUiContext context, string name)
     {
@@ -205,6 +287,7 @@ internal sealed class ShopEntrySurface : IDisposable
             var rect = UiElements.Rect(Reference);
             rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(.5f, .5f);
             Configure(WorkroomNativeContext.StoreViewport());
+            Hover = new EntryOutlineView();
         }
         catch
         {
@@ -230,6 +313,7 @@ internal sealed class ShopEntrySurface : IDisposable
 
     public void Dispose()
     {
+        Hover?.Dispose();
         if (!UiElements.Alive(Root)) return;
         Root.SetActive(false);
         UnityEngine.Object.Destroy(Root);
@@ -267,11 +351,13 @@ internal sealed class ShopEntryLayer : MonoBehaviour
 }
 
 
-internal sealed class ShopEntryGesture : MonoBehaviour, IBeginDragHandler, IEndDragHandler
+internal sealed class ShopEntryGesture : MonoBehaviour, IBeginDragHandler, IEndDragHandler, IPointerEnterHandler, IPointerExitHandler
 {
     internal ShopEntryButton Entry;
     public void OnBeginDrag(PointerEventData data) => Entry?.Begin(data);
     public void OnEndDrag(PointerEventData data) => Entry?.End(data);
+    public void OnPointerEnter(PointerEventData data) => Entry?.Hover(true);
+    public void OnPointerExit(PointerEventData data) => Entry?.Hover(false);
     private void OnDisable() => Entry?.Disabled();
 }
 

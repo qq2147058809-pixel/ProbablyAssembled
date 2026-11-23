@@ -111,15 +111,20 @@ internal static class SeizureBoxes
                     var tierWeight = SeizureBoxRules.TierWeight(large, tier);
                     if (tierWeight == 0) continue;
                     var definition = WorkroomComponentTemplates.DefaultPart(family, kind, tier);
+                    var intactId = WorkroomComponentTemplates.ItemId(definition, false);
+                    // The damaged variant adds "_broken" to the same mapped ID.
+                    if (intactId.EndsWith("_t1", StringComparison.Ordinal) ||
+                        intactId.EndsWith("_t2", StringComparison.Ordinal)) continue;
                     var intact = checked((int)(definition.FixedValue ??
                         throw new InvalidOperationException("拆机子件缺少固定价值。")));
-                    var weight = tierWeight / (300.0 * families.Count * kinds.Length * 2);
-                    choices.Add(new SeizureBoxRules.LeafChoice(WorkroomComponentTemplates.ItemId(definition, false), false, intact, weight));
+                    var weight = tierWeight / (100.0 * families.Count * kinds.Length * 2);
+                    choices.Add(new SeizureBoxRules.LeafChoice(intactId, false, intact, weight));
                     choices.Add(new SeizureBoxRules.LeafChoice(WorkroomComponentTemplates.ItemId(definition, true), true,
                         checked((int)WorkroomComponentParts.BrokenValue(intact)), weight));
                 }
         }
-        return choices.ToArray();
+        var totalWeight = choices.Sum(choice => choice.Weight);
+        return choices.Select(choice => choice with { Weight = choice.Weight / totalWeight }).ToArray();
     }
 
     private static void Place(GameInventory inventory, GameItem part, List<GameItem> placed,
@@ -169,11 +174,11 @@ internal static class SeizureBoxes
                     Place(inventory, ItemSetup.CreateNew(leaf.Identifier),
                         placed, rng, leaf.Value);
                 if (placed.Sum(part => (long)part.unitValue) != plan.Value)
-                    throw new InvalidOperationException("江白箱子实际回款与装填计划不一致。");
+                    throw new InvalidOperationException("江白箱子实际价值与装填计划不一致。");
                 var occupied = plan.Whole.Sum(whole => whole.Type.Width * whole.Type.Height) + plan.Leaves.Count;
                 Core.Debug("[治安收缴] " + (large ? "大" : "小") + "盒已固定内容：" +
                     placed.Count + " 件，占 " + occupied + "/" + (large ? 30 : 15) +
-                    " 格，基础回款 " + plan.Value + "/" + (large ? LargePrice : SmallPrice) + "。");
+                    " 格，基础价值 " + plan.Value + "，箱价 " + (large ? LargePrice : SmallPrice) + "。");
                 return placed;
             }
             catch (Exception ex)

@@ -83,20 +83,22 @@ namespace PCExpansion
         internal static bool EquivalentData(Snapshot a, Snapshot b) =>
             ItemSnapshotCodec.EquivalentSnapshots(a, b);
 
-        internal static IEnumerable<int> Identities(Snapshot value)
+        internal static IEnumerable<int> Identities(Snapshot value) => StoredNodes(value).Select(node => node.UniqueId);
+
+        internal static IEnumerable<Node> StoredNodes(Snapshot value)
         {
             foreach (var node in value.Nodes)
             {
-                yield return node.UniqueId;
+                yield return node;
                 foreach (var item in node.SlotItems)
-                    foreach (var id in Identities(item)) yield return id;
+                    foreach (var child in StoredNodes(item)) yield return child;
                 if (node.Composition != null)
                     foreach (var item in node.Composition)
-                        foreach (var id in Identities(item)) yield return id;
+                        foreach (var child in StoredNodes(item)) yield return child;
                 // Machine.Body mirrors the root; it does not own another identity.
                 if (node.Machine != null)
                     foreach (var part in node.Machine.Parts)
-                        foreach (var id in Identities(part.Item)) yield return id;
+                        foreach (var child in StoredNodes(part.Item)) yield return child;
             }
         }
     }

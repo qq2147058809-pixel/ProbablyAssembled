@@ -29,6 +29,7 @@ internal static class UpperBuyerRules
         (facts.Label is "整机" or "刀把机" or "性价比机器") &&
         !facts.BodyBroken && !facts.BrokenPart && !facts.LowTierPart;
 
+    // Showcase attraction additionally needs a T4/T5 internal part; all-T3 builds remain purchasable.
     internal static bool Showcase(CaseFacts facts) =>
         AllowsCase(facts) && facts.HighestPartTier >= 4;
 

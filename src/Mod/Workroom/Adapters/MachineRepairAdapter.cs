@@ -60,14 +60,14 @@ internal sealed class MachineRepairAdapter : IMachineRepairAdapter
 
     public RepairContext? ReadContext(string family)
     {
-        if ((family != "motherboard" && family != "case") || !SessionCurrent || driver?.CollectionEffects.Current.Ready != true ||
+        if ((family != "motherboard" && family != "case") || driver?.Enabled != true || !SessionCurrent || driver?.CollectionEffects.Current.Ready != true ||
             (driver ?? throw new InvalidOperationException("维修Driver已退役。")).Storage.Busy || (driver ?? throw new InvalidOperationException("维修Driver已退役。")).Storage.CandidateCleanupPending) return null;
         return new RepairContext(owner, run, slot, epoch, (driver ?? throw new InvalidOperationException("维修Driver已退役。")).Storage.State.Revision,
             driver!.CollectionEffects.Current.BenefitsRevision, family,
             (driver ?? throw new InvalidOperationException("维修Driver已退役。")).Storage.State.FindSlot(WorkroomMachineAssembly.MainSlot(family))?.Id ?? "");
     }
 
-    private bool IsCurrent(RepairContext stamp) => SessionCurrent && ReferenceEquals(stamp.Session, owner) && stamp.Run == run &&
+    private bool IsCurrent(RepairContext stamp) => driver?.Enabled == true && SessionCurrent && ReferenceEquals(stamp.Session, owner) && stamp.Run == run &&
         stamp.SaveSlot == slot && stamp.Epoch == epoch && stamp.Revision == (driver ?? throw new InvalidOperationException("维修Driver已退役。")).Storage.State.Revision &&
         driver?.CollectionEffects.Current.Ready == true && stamp.BenefitsRevision == driver!.CollectionEffects.Current.BenefitsRevision &&
         ((driver ?? throw new InvalidOperationException("维修Driver已退役。")).Storage.State.FindSlot(WorkroomMachineAssembly.MainSlot(stamp.Family))?.Id ?? "") == stamp.SourceId &&
@@ -153,7 +153,7 @@ internal sealed class MachineRepairAdapter : IMachineRepairAdapter
             value.Type == JTokenType.Boolean && value.BoolValue();
     }
 
-    private static WorkroomItemCodec.Snapshot RepairBody(WorkroomItemCodec.Snapshot source, RepairPlan plan)
+    internal static WorkroomItemCodec.Snapshot RepairBody(WorkroomItemCodec.Snapshot source, RepairPlan plan)
     {
         var native = JsonUtility.FromJson<SaveState>(source.Payload);
         var saved = native.saveItems[0];

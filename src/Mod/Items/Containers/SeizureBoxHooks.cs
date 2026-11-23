@@ -57,8 +57,7 @@ internal static class SeizureBoxHooks
         private static void Postfix(GameItem item, bool own)
         {
             if (!SeizureBoxes.IsBox(item)) return;
-            try { SeizureOwnership.Synchronize(item, own); }
-            catch (Exception ex) { Core.Log?.Error("收缴盒内部归属同步失败：" + ex); }
+            SeizureOwnership.Synchronize(item, own);
         }
     }
 

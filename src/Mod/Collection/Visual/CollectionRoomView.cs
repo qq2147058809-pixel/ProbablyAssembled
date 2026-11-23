@@ -41,6 +41,7 @@ internal sealed class CollectionRoomView : IDisposable
     private TMP_FontAsset font;
     private TextMeshProUGUI nearStory, nearStatus, notice;
     private ScrollRect storyScroll;
+    private GameObject storyUp, storyDown;
     private RectTransform storyContent;
     private const float StoryWidth = 540, StoryHeight = 300;
     private int storySlot = -1;
@@ -108,8 +109,10 @@ internal sealed class CollectionRoomView : IDisposable
         nearStatus.alignment = TextAlignmentOptions.Center;
         nearStatus.color = new Color(.933f,.918f,.867f,1);
         BuildStoryScroll();
-        MakeButton(closeup.transform, "StoryUp", "↑", 1164, 218, 28, 32, () => ScrollStory(100));
-        MakeButton(closeup.transform, "StoryDown", "↓", 1164, 472, 28, 32, () => ScrollStory(-100));
+        storyUp = MakeButton(closeup.transform, "StoryUp", "↑", 1164, 218, 28, 32, () => ScrollStory(100));
+        storyDown = MakeButton(closeup.transform, "StoryDown", "↓", 1164, 472, 28, 32, () => ScrollStory(-100));
+        MakeButton(closeup.transform, "PreviousCase", "◀", 114, 641, 72, 32, () => StepCase(-1));
+        MakeButton(closeup.transform, "NextCase", "▶", 422, 641, 72, 32, () => StepCase(1));
         MakeButton(closeup.transform, "Close", "Esc", 1194, 20, 60, 32, Back);
         plaque = UiElements.New("CompletionPlaque", overview.transform);
         UiElements.Place(plaque, 1038, 103, 176, 88);
@@ -268,6 +271,15 @@ internal sealed class CollectionRoomView : IDisposable
         RefreshSelection();
     }
 
+    private void StepCase(int direction)
+    {
+        if (!interactive || commandBusy || !navigation.Closeup || navigation.Moving) return;
+        navigation.Step(direction);
+        runtime.OpenPreview();
+        owner.RoomAudio.Play("collection_select");
+        RefreshSelection();
+    }
+
     private void Back()
     {
         ClearFocus();
@@ -301,6 +313,11 @@ internal sealed class CollectionRoomView : IDisposable
         if (interactive && Input.GetKeyDown(KeyCode.Escape))
         {
             Back();
+        }
+        if (interactive && navigation.Closeup && !navigation.Moving)
+        {
+            if (Input.GetKeyDown(KeyCode.LeftArrow)) StepCase(-1);
+            else if (Input.GetKeyDown(KeyCode.RightArrow)) StepCase(1);
         }
         var neutral = WorkroomNativeContext.InputNeutral() && !Input.GetKey(KeyCode.Escape) &&
             !Input.GetKeyDown(KeyCode.Escape) && !Input.GetKeyUp(KeyCode.Escape);
@@ -380,6 +397,8 @@ internal sealed class CollectionRoomView : IDisposable
         var labelHeight = Math.Max(StoryHeight-20, nearStory.GetPreferredValues(story, StoryWidth, float.PositiveInfinity).y + 4);
         UiElements.Rect(nearStory.gameObject).sizeDelta = new Vector2(StoryWidth, labelHeight);
         storyContent.sizeDelta = new Vector2(StoryWidth+24, labelHeight+20);
+        storyUp.SetActive(labelHeight + 20 > StoryHeight);
+        storyDown.SetActive(labelHeight + 20 > StoryHeight);
         storyScroll.StopMovement();
         if (storySlot != slot.SlotIndex)
         {
@@ -439,8 +458,8 @@ internal sealed class CollectionRoomView : IDisposable
 
         // The business result is settled before optional UI work. A sound,
         // notice or projection failure never sends this command a second time.
-        Present("audio", () => owner.RoomAudio.Play(outcome == CollectionRoomOutcome.Committed ?
-            action == CollectionRoomAction.Display ? "collection_display" : "collection_withdraw" : "collection_warning"));
+        owner.RoomAudio.Play(outcome == CollectionRoomOutcome.Committed ?
+            action == CollectionRoomAction.Display ? "collection_display" : "collection_withdraw" : "collection_warning");
         if (outcome != CollectionRoomOutcome.Committed)
             Present("notice", () => OperationNotices.Show(Text("failed"), allowNativeFallback: false));
         dirty = true;

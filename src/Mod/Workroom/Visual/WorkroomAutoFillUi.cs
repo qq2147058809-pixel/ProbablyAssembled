@@ -46,6 +46,41 @@ internal sealed class WorkroomAutoFillUi
         FillButton = Button(owner.Root.transform, "AutoFill", fillX, 392, fillWidth, Fill);
         Set(FillButton, WorkroomComponentTemplates.Text("auto_fill"));
     }
+    private GameObject? capacityMenu;
+
+    private GameObject Capacity(string name, long[] values, Action<long> select)
+    {
+        GameObject? choices = null;
+        return Button(popup.transform, name, 0, 0, 246, () =>
+        {
+            if (choices != null)
+            {
+                capacityMenu = choices;
+                choices.transform.SetAsLastSibling();
+                choices.SetActive(true);
+                return;
+            }
+            choices = WorkroomPanelSkin.Panel(popup, name + "Options", 8, 4, 512, 172, WorkroomPanelSkin.Paper, 6);
+            capacityMenu = choices;
+            choices.GetComponent<Image>().raycastTarget = true;
+            for (var i = 0; i < values.Length; i++)
+            {
+                var value = values[i];
+                var choice = Button(choices.transform, "Capacity" + i, 8 + i % 4 * 125, 8 + i / 4 * 38, 118, () =>
+                {
+                    if (Open && epoch == Placement.Storage.State.Epoch)
+                    {
+                        select(value);
+                        Placement.Preferences.Remember(savedKey, options, true);
+                        RenderSettings();
+                    }
+                    choices.SetActive(false);
+                });
+                Set(choice, value == 0 ? LanguageText.Get("workroom.capacity.any") : value + " GB");
+            }
+        });
+    }
+
     private void EnsurePopup()
     {
         if (layer != null) return;
@@ -67,9 +102,9 @@ internal sealed class WorkroomAutoFillUi
         preference = Option("Preference", () => options.Performance = !options.Performance);
         quantity = Option("Quantity", () => options.Quantity = (options.Quantity + 1) % 3);
         source = Option("Source", () => options.Source = (options.Source + 1) % 3);
-        vram = Option("Vram", () => options.Vram = Cycle(options.Vram, new long[] { 0, 4, 8, 12, 16, 24, 32, 48, 64, 96 }));
-        ram = Option("Ram", () => options.Ram = Cycle(options.Ram, new long[] { 0, 4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384 }));
-        disk = Option("Disk", () => options.Disk = Cycle(options.Disk, new long[] { 0, 256, 512, 1024, 2048, 4096, 8192 }));
+        vram = Capacity("Vram", new long[] { 0, 4, 8, 12, 16, 24, 32, 48, 64, 96 }, value => options.Vram = value);
+        ram = Capacity("Ram", new long[] { 0, 4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384 }, value => options.Ram = value);
+        disk = Capacity("Disk", new long[] { 0, 256, 512, 1024, 2048, 4096, 8192 }, value => options.Disk = value);
         foreach (var kind in AutoFillPlanner.Kinds(family, machine))
             counts.Add(Option("Count_" + kind, () => options.Counts[kind] =
                 (options.Counts.GetValueOrDefault(kind, DefaultCount(kind)) + 1) % (AutoFillPlanner.Maximum(family, machine, kind) + 1)));
@@ -99,7 +134,7 @@ internal sealed class WorkroomAutoFillUi
         WorkroomPanelSkin.Label(label, 10.5f, .5f); label.richText = false;
         label.enableWordWrapping = true; label.alignment = TextAlignmentOptions.TopLeft; return label;
     }
-    private static long Cycle(long current, long[] values) => values[(Array.IndexOf(values, current) + 1) % values.Length];
+    private static string CapacityText(string kind, long value) => value == 0 ? kind + " · " + LanguageText.Get("workroom.capacity.any") : AutoFillPlanner.Text("capacity", kind, value);
     private static void Set(GameObject button, string text) => button.GetComponentInChildren<TextMeshProUGUI>().text = text;
     private int DefaultCount(string kind) => machine && family == "motherboard" && kind == "ssd" ? 0 : 1;
     private void Load()
@@ -120,6 +155,7 @@ internal sealed class WorkroomAutoFillUi
     }
     private void Show()
     {
+        if (capacityMenu != null) capacityMenu.SetActive(false);
         uiState.ActiveAutoFill = this; uiState.AutoFillPointerOwned = true; uiState.AutoFillNeutralFrames = 0;
         layer.SetActive(true); layer.transform.SetAsLastSibling(); owner.Root.transform.SetAsLastSibling();
         uiState.PreviewSlot = null; RenderSettings();
@@ -131,9 +167,9 @@ internal sealed class WorkroomAutoFillUi
         Set(preference, AutoFillPlanner.Text(options.Performance ? "performance" : "economic"));
         Set(quantity, AutoFillPlanner.Text(new[] { "quantity_min", "quantity_full", "quantity_custom" }[options.Quantity]));
         Set(source, AutoFillPlanner.Text(new[] { "source_both", "source_room", "source_box" }[options.Source]));
-        Set(vram, AutoFillPlanner.Text("capacity", AutoFillPlanner.Text("vram"), options.Vram));
-        Set(ram, AutoFillPlanner.Text("capacity", AutoFillPlanner.Text("ram"), options.Ram));
-        Set(disk, AutoFillPlanner.Text("capacity", AutoFillPlanner.Text("disk"), options.Disk));
+        Set(vram, CapacityText(AutoFillPlanner.Text("vram"), options.Vram));
+        Set(ram, CapacityText(AutoFillPlanner.Text("ram"), options.Ram));
+        Set(disk, CapacityText(AutoFillPlanner.Text("disk"), options.Disk));
         UiElements.Place(minimum, 12, 10, 246, 26); UiElements.Place(maximum, 270, 10, 246, 26);
         UiElements.Place(preference, 12, 42, 246, 26); UiElements.Place(quantity, 270, 42, 246, 26);
         UiElements.Place(source, 12, 74, 504, 26);

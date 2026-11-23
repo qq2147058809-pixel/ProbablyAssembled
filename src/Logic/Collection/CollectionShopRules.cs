@@ -10,6 +10,7 @@ internal static class CollectionShopRules
         "jiang_bai_hat" => 30000,
         _ => throw new ArgumentException("Unknown collection offer.", nameof(slug))
     };
+    internal static bool FishIntroductionDue(int day, bool alreadyReserved) => day == 45 && !alreadyReserved;
     internal static bool VisitDue(int day) => day >= 70 && (day - 70) % 7 == 0;
     internal static bool DoctorUnlocked(int day, int qualifiedNights) => day >= 40 && qualifiedNights >= 7;
     internal static bool CanOffer(string slug, bool obtained, bool doctorUnlocked, bool hatMissed) =>

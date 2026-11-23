@@ -46,7 +46,6 @@ internal static class AssemblerHooks
         private static void Postfix(bool __runOriginal, NpcCommerceRuntime? __state)
         {
             if (!__runOriginal || __state == null) return;
-            try
             {
                 var store = PlayerStore.Instance;
                 var client = store?.currentClientInstance?.GetClientBlueprint();
@@ -55,7 +54,6 @@ internal static class AssemblerHooks
                 if (AssemblerClients.IsAssembler(client)) __state.StockAssembler(store, client);
                 BusinessRuntime.Wake();
             }
-            catch (Exception ex) { Core.Log?.Warning("恢复装机佬到场经营失败：" + ex); }
         }
     }
 
@@ -65,8 +63,7 @@ internal static class AssemblerHooks
         private static bool Prefix(string identifier, ref StoreClient __result)
         {
             if (Core.Clean(identifier) != AssemblerClients.LowerId) return true;
-            try { __result = AssemblerClients.CreateLowerLevelAssembler(); return false; }
-            catch (Exception ex) { Core.Log?.Error("恢复下层装机佬失败：" + ex); return true; }
+            __result = AssemblerClients.CreateLowerLevelAssembler(); return false;
         }
     }
     [HarmonyPatch(typeof(StoreClientListDict), nameof(StoreClientListDict.CreateStoreClient), new[] { typeof(string) })]
@@ -75,8 +72,7 @@ internal static class AssemblerHooks
         private static bool Prefix(string identifier, ref StoreClient __result)
         {
             if (Core.Clean(identifier) != AssemblerClients.PhoneId) return true;
-            try { __result = AssemblerClients.CreatePhoneAssembler(); return false; }
-            catch (Exception ex) { Core.Log?.Error("恢复电话装机佬失败：" + ex); return true; }
+            __result = AssemblerClients.CreatePhoneAssembler(); return false;
         }
     }
 
@@ -85,8 +81,10 @@ internal static class AssemblerHooks
     {
         private static void Postfix(GameItem __0, bool __1)
         {
-            var store = PlayerStore.Instance;
-            if (__1 && NpcItemDefinitions.IsContactCard(__0) && store != null)
+            if (!__1 || !NpcItemDefinitions.IsContactCard(__0)) return;
+
+            var store = NativeGameAccess.ExistingStore;
+            if (store != null)
                 WorkroomDriver.Current?.NpcCommerce.HasAssemblerContact(store);
         }
     }
@@ -95,7 +93,9 @@ internal static class AssemblerHooks
     {
         private static void Postfix(PlayerStore __instance, GameItem gameItem)
         {
-            if (NpcItemDefinitions.IsContactCard(gameItem)) WorkroomDriver.Current?.NpcCommerce.UnlockAssemblerContact(__instance);
+            if (NpcItemDefinitions.IsContactCard(gameItem) &&
+                WorkroomDriver.Current?.NpcCommerce.UnlockAssemblerContact(__instance) == false)
+                OperationNotices.Feedback(() => OperationNotices.Show(LanguageText.Get("npc.contact.card_unlock_failed")));
         }
     }
 
@@ -105,7 +105,7 @@ internal static class AssemblerHooks
         private static void Postfix(ref System.Collections.Generic.Dictionary<long, StorePhoneClient> __result)
         {
             try { AssemblerClients.EnsurePhoneContact(__result); }
-            catch (Exception ex) { Core.Log?.Error("注册 0504 电话联系人失败：" + ex); }
+            catch (Exception error) { Core.Log?.Warning("装机佬电话登记失败：" + error); }
         }
     }
     [HarmonyPatch(typeof(StorePhoneClient), nameof(StorePhoneClient.GetCallDialog), new Type[] { })]
@@ -131,7 +131,7 @@ internal static class AssemblerHooks
     {
         private static bool Prefix(string key, ref string __result)
         {
-            if (Core.Clean(key) != AssemblerClients.PhoneId && Core.Clean(key) != LuoxiStoryRuntime.Id) return true;
+            if (Core.Clean(key) != AssemblerClients.PhoneId && Core.Clean(key) != LuoxiStoryRuntime.Id && Core.Clean(key) != LuoxiMiningIntroduction.Id) return true;
             __result = LanguageText.Get("text.e419ca83983b"); return false;
         }
     }
@@ -145,12 +145,19 @@ internal static class AssemblerHooks
             __result = store != null && WorkroomDriver.Current?.NpcCommerce.HasAssemblerContact(store) == true;
         }
     }
+    private static bool HandlesNumber(long number)
+    {
+        if (number != AssemblerClients.PhoneNumber) return false;
+        var contacts = PlayerStore.Instance?.PhoneClientDict;
+        return contacts != null && contacts.TryGetValue(number, out var contact) && AssemblerClients.IsPhoneContact(contact);
+    }
+
     [HarmonyPatch(typeof(StorePhoneClient), nameof(StorePhoneClient.IsPhoneClientAtStore), new[] { typeof(long) })]
     internal static class PhoneVisitCheckPatch
     {
         private static bool Prefix(long number, ref bool __result)
         {
-            if (number != AssemblerClients.PhoneNumber) return true;
+            if (!HandlesNumber(number)) return true;
             var store = PlayerStore.Instance;
             __result = store != null && WorkroomDriver.Current?.NpcCommerce.IsAssemblerAlreadyAtStore(store) == true;
             return false;
@@ -161,7 +168,7 @@ internal static class AssemblerHooks
     {
         private static bool Prefix(long number, ref bool __result)
         {
-            if (number != AssemblerClients.PhoneNumber) return true;
+            if (!HandlesNumber(number)) return true;
             var store = PlayerStore.Instance;
             if (store != null && WorkroomDriver.Current?.NpcCommerce.HasAssemblerContact(store) == true) return true;
             __result = false; return false;
@@ -173,7 +180,7 @@ internal static class AssemblerHooks
         private static bool Prefix(PhoneUIManager __instance, long currentNumber, out PhoneCallReceipt? __state)
         {
             __state = null;
-            if (currentNumber != AssemblerClients.PhoneNumber) return true;
+            if (!HandlesNumber(currentNumber)) return true;
             var runtime = WorkroomDriver.Current?.NpcCommerce;
             var store = PlayerStore.Instance;
             if (store == null || runtime?.HasAssemblerContact(store) != true)
@@ -197,7 +204,6 @@ internal static class AssemblerHooks
     {
         private static void Postfix(StoreClient __instance, GameItem gameItem, ref bool __result)
         {
-            try
             {
                 if (!AssemblerClients.IsAssembler(__instance)) return;
                 __result = AssemblerTrading.IsAllowedFor(__instance, gameItem);
@@ -213,7 +219,6 @@ internal static class AssemblerHooks
                     __instance.placedWrongItemWhenSellingToDialogue = AssemblerTrading.RefusalDialogue(__instance, gameItem);
                 }
             }
-            catch (Exception ex) { Core.Log?.Warning("电脑收购资格判断失败：" + ex.Message); }
         }
     }
 
@@ -226,7 +231,6 @@ internal static class AssemblerHooks
             var client = __instance.currentClientInstance?.GetClientBlueprint();
             if (!AssemblerClients.IsAssembler(client) || targetItem == null) return true;
             if (!CaseEconomy.TryEvaluateForSale(targetItem)) return false;
-            try
             {
                 AssemblerTrading.RefreshPurchaseEligibility(targetItem);
                 var reason = AssemblerTrading.PurchaseRefusalReason(targetItem, AssemblerClients.IsPhoneAssembler(client));
@@ -238,14 +242,12 @@ internal static class AssemblerHooks
                     "，剩余预算=" + client!.GetBudget() +
                     "，机型=" + (ComputerCase.IsCase(targetItem) ? CaseEconomy.MachineLabel(targetItem) ?? "无" : "散件"));
             }
-            catch (Exception ex) { Core.Log?.Warning("装机佬收购诊断失败：" + ex.Message); }
             return true;
         }
 
         private static void Postfix(PlayerStore __instance, GameItem targetItem, string? __state)
         {
             if (__state == null) return;
-            try
             {
                 var client = __instance.currentClientInstance?.GetClientBlueprint();
                 if (!AssemblerClients.IsAssembler(client) || client!.clientIntent != StoreClient.ClientIntent.SELLNBUY) return;
@@ -253,7 +255,6 @@ internal static class AssemblerHooks
                 var shown = DialogUIManager.Instance?.StartDialogue(dialogue, true) == true;
                 Core.Debug("[电脑拒收对白] " + Core.Clean(targetItem.identifier) + "，" + __state + "，已显示=" + shown);
             }
-            catch (Exception ex) { Core.Log?.Warning("装机佬拒收对白显示失败：" + ex.Message); }
         }
     }
 
@@ -277,13 +278,11 @@ internal static class AssemblerHooks
         private static void Postfix(PlayerStore __instance, GameItem gameItem, ref bool __result, bool __state)
         {
             if (!__state) { __result = false; return; }
-            try
             {
                 var client = __instance.currentClientInstance?.GetClientBlueprint();
                 if (!AssemblerClients.IsAssembler(client) || gameItem == null) return;
                 __result = AssemblerTrading.IsAllowedFor(client, gameItem) && __result;
             }
-            catch (Exception ex) { Core.Log?.Warning("装机佬成交资格诊断失败：" + ex.Message); }
         }
     }
 
@@ -292,13 +291,11 @@ internal static class AssemblerHooks
     {
         private static void Postfix(StoreClient __instance, GameItem gameItem, ref bool __result)
         {
-            try
             {
                 if (!AssemblerClients.IsAssembler(__instance)) return;
                 __result = !AssemblerTrading.IsAllowedFor(__instance, gameItem);
                 if (__result) __instance.placedWrongItemWhenSellingToDialogue = AssemblerTrading.RefusalDialogue(__instance, gameItem);
             }
-            catch (Exception ex) { Core.Log?.Warning("电脑拒收规则判断失败：" + ex.Message); }
         }
     }
 
@@ -308,13 +305,8 @@ internal static class AssemblerHooks
         // 保留原版交易声望结算，只把装机佬这笔交易归入原版下城区声望。
         private static void Prefix(ref string factionId, StoreClient storeClient)
         {
-            try
             {
                 if (AssemblerClients.IsAssembler(storeClient)) factionId = StoreClient.FACTION_LOWER;
-            }
-            catch (Exception ex)
-            {
-                Core.Log?.Warning("装机佬交易声望路由失败：" + ex.Message);
             }
         }
     }
@@ -324,11 +316,9 @@ internal static class AssemblerHooks
     {
         private static void Postfix(StoreClient __instance, GameItem gameItem, ref bool __result)
         {
-            try
             {
                 if (AssemblerClients.IsAssembler(__instance) && !AssemblerTrading.IsAllowedFor(__instance, gameItem)) __result = false;
             }
-            catch (Exception ex) { Core.Log?.Warning("电脑收购预算判断失败：" + ex.Message); }
         }
     }
 
@@ -337,7 +327,6 @@ internal static class AssemblerHooks
     {
         private static void Postfix(ref System.Collections.Generic.List<string> __result)
         {
-            try
             {
                 var items = EmporiumEntry.Instance?.showcaseElement?.childItems;
                 if (__result == null || items == null) return;
@@ -350,7 +339,6 @@ internal static class AssemblerHooks
                     return;
                 }
             }
-            catch (Exception ex) { Core.Log?.Warning("加入下层装机佬展示窗候选失败：" + ex.Message); }
         }
     }
 

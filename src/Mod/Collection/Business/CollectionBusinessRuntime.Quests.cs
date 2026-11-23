@@ -49,19 +49,10 @@ internal sealed partial class CollectionBusinessRuntime
         { Token = token; Action = action; Batch = batch; }
     }
     private QuestTransfer? questTransfer;
-    internal bool CanResumeQuest => questTransfer != null && adapter.IsCurrent(questTransfer.Token.Context);
+    internal bool CanResumeQuest => false;
     internal QuestView OpenQuest(string name, StoreClient client)
     {
         var empty = new CollectionQuestsState.Node();
-        if (questTransfer is { } transfer)
-        {
-            if (name != transfer.Token.Name || !adapter.IsCurrent(transfer.Token.Context) ||
-                !adapter.ClientCurrent(transfer.Token.Context, client)) return new QuestView(name, empty, 0, false, null);
-            var held = new CollectionQuestsState.Node { Phase = transfer.Token.Phase,
-                Receipt = transfer.Token.Receipt, Completed = transfer.Token.Completed, Quote = transfer.Token.Quote };
-            return new QuestView(name, held, transfer.Token.Quote, true,
-                new QuestToken(this, transfer.Token.Context, client, name, held, transfer.Token.Quote, questGeneration));
-        }
         if (!BeforeSave()) return new QuestView(name, empty, 0, false, null);
         var view = new QuestView(name, empty, 0, false, null);
         Run(() =>
@@ -69,7 +60,7 @@ internal sealed partial class CollectionBusinessRuntime
             var context = adapter.ReadContext();
             if (context == null || !adapter.Ordinary(client) || !adapter.ClientCurrent(context, client) || !QuestActor(name, client)) return;
             var state = Current; var node = state.Quests[name];
-            if (CollectionProgress.Ever(state.Ledger, CollectionQuestRules.Slug(name))) return;
+            if (adapter.Rewards.SourceFinished(CollectionQuestRules.Slug(name))) return;
             var eligible = CollectionQuestRules.Eligible(name, adapter.Day, state.Ledger.Progress.Repaired.Count, state.Ledger.Progress.BareCaseT3Repaired);
             var quote = name == "xiya" && node.Phase == "offer" && eligible ? adapter.QuoteServer() : node.Quote;
             adapter.RequireCurrent(context);
@@ -88,17 +79,7 @@ internal sealed partial class CollectionBusinessRuntime
     internal CollectionBusinessOutcome Execute(QuestToken token, CollectionQuestAction action)
     {
         if (!token.BelongsTo(this) || token.Used || token.Generation != questGeneration) return CollectionBusinessOutcome.Refused;
-        if (questTransfer is { } retry)
-        {
-            if (retry.Token.Name != token.Name || retry.Action != action ||
-                !adapter.IsCurrent(retry.Token.Context) || !adapter.ClientCurrent(retry.Token.Context, token.Client)) return CollectionBusinessOutcome.Refused;
-            token.Used = true;
-            var resumed = AdvanceQuestTransfer(retry);
-            if (publication == null && payment != null && questTransfer == null) resumed = Run(RecoverPayment);
-            if (resumed == CollectionBusinessOutcome.Committed && action == CollectionQuestAction.Return) AdvanceQuestReward(token.Name);
-            return resumed;
-        }
-        if (Pending) return CollectionBusinessOutcome.Refused;
+        if (!adapter.Enabled || Pending) return CollectionBusinessOutcome.Refused;
         token.Used = true;
         var claim = false;
         var result = Run(() =>
@@ -115,7 +96,7 @@ internal sealed partial class CollectionBusinessRuntime
             else ReturnQuest(token, action == CollectionQuestAction.Cancel);
         });
         if (questTransfer is { } transfer) result = AdvanceQuestTransfer(transfer);
-        if (publication == null && payment != null) result = Run(RecoverPayment);
+        if (publication == null && payment != null) result = Run(ExecutePayment);
         if (claim || result == CollectionBusinessOutcome.Committed && action == CollectionQuestAction.Return) AdvanceQuestReward(token.Name);
         if (!claim) return result;
         if (!adapter.IsCurrent(token.Context) || !OwnerCurrent()) return CollectionBusinessOutcome.Stale;
@@ -165,7 +146,9 @@ internal sealed partial class CollectionBusinessRuntime
         var cash = adapter.Cash(token.Context);
         if (cash < 0 || (long)cash + node.Quote > int.MaxValue) return;
         var goods = new List<WorkroomItemCodec.Snapshot>();
-        foreach (var required in CollectionQuestRules.ServerParts)
+        if (adapter.Transfers.TrySelectDeskItem(adapter.AssembledServerMatches, out var assembled, operation))
+            goods.Add(assembled!);
+        else foreach (var required in CollectionQuestRules.ServerParts)
         {
             if (!adapter.Transfers.TrySelectDeskItem(item => adapter.ServerPartMatches(required, item), out var selected, operation))
             { Present(() => adapter.Notify(LanguageText.Get("collection.quests.desk_missing"))); return; }
@@ -191,7 +174,11 @@ internal sealed partial class CollectionBusinessRuntime
             completed = adapter.Transfers.TryConsumeStoryBatch(transfer.Batch, () => CompleteQuestTransfer(transfer), out _);
             if (!completed) Present(() => adapter.Notify(LanguageText.Get("collection.quests.desk_missing")));
         }
-        if (!completed && !adapter.Transfers.Pending && publication == null && ReferenceEquals(questTransfer, transfer)) questTransfer = null;
+        if (!completed)
+        {
+            if (ReferenceEquals(questTransfer, transfer)) questTransfer = null;
+            publication = null; payment = null;
+        }
         return completed ? CollectionBusinessOutcome.Committed : publication != null ? CollectionBusinessOutcome.Unknown : CollectionBusinessOutcome.Waiting;
     }
     private void RollBackQuestGrant(QuestTransfer transfer)
@@ -211,11 +198,6 @@ internal sealed partial class CollectionBusinessRuntime
     {
         var token = transfer.Token;
         adapter.RequireCurrent(token.Context);
-        if (publication != null)
-        {
-            if (!ResolvePublication(retryKnownBefore: true)) throw new InvalidOperationException("委托结算发布尚未确认。");
-            questTransfer = null; return;
-        }
         var ledger = CandidateLedger(); var node = CollectionQuestsState.Read(ledger.Progress.Data, token.Name);
         if (node.Phase != token.Phase || node.Receipt != token.Receipt || node.Completed != token.Completed)
             throw new InvalidOperationException("委托交接原凭据变化。");
@@ -272,7 +254,7 @@ internal sealed partial class CollectionBusinessRuntime
     }
     internal bool MilestoneVisible(string slug, StoreClient client)
     {
-        if (questTransfer != null || !OwnerCurrent() || !adapter.State.Ready || CollectionProgress.Ever(Current.Ledger, slug)) return false;
+        if (questTransfer != null || !OwnerCurrent() || !adapter.State.Ready || adapter.Rewards.SourceFinished(slug)) return false;
         var actor = slug == "sponsor_4070" ? UpperBuyerClients.IsBuyer(client) : Core.Clean(client.identifier) == AssemblerClients.LowerId;
         return actor && CollectionQuestRules.DirectReward(slug, adapter.Day, Current.Ledger.Progress.Repaired.Count,
             Current.Ledger.Entries.Count(entry => entry.EverIntact), Current.Ledger.Progress.SoldComputers.Count);

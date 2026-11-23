@@ -57,7 +57,6 @@ internal static class ComputerShowcaseHooks
             System.Collections.Generic.List<string> typesToInclude)
         {
             if (calculationDepth == 0 || items == null || typesToInclude == null) return;
-            try
             {
                 // 只接管原版橱窗的类别计算；同一调用期间的其他分类估值保持原样。
                 if (!IsShowcaseContents(items)) return;
@@ -71,10 +70,6 @@ internal static class ComputerShowcaseHooks
                 // 新列表仅作为本次计算参数；其他原版材料和灯牌仍按原版方式参与招客。
                 if (excluded) items = filtered;
             }
-            catch (Exception ex)
-            {
-                Core.Log?.Warning("隔离电脑橱窗招客估值失败，保留原版计算：" + ex.Message);
-            }
         }
     }
 
@@ -83,7 +78,6 @@ internal static class ComputerShowcaseHooks
     {
         private static void Postfix(string type, ref int __result)
         {
-            try
             {
                 var items = EmporiumEntry.Instance?.showcaseElement?.childItems;
                 if (items == null) return;
@@ -97,10 +91,6 @@ internal static class ComputerShowcaseHooks
                     result = unchecked(result - (int)item.GetCurrentValue(false, true, true, false, 0));
                 }
                 __result = result;
-            }
-            catch (Exception ex)
-            {
-                Core.Log?.Warning("隔离电脑橱窗类别价值失败，保留原版结果：" + ex.Message);
             }
         }
     }

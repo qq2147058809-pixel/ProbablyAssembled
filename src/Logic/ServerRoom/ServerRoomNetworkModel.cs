@@ -35,6 +35,22 @@ internal static class ServerRoomNetworkModel
         return Math.Min(Maximum, state.D[coin] * AdjustmentCeiling);
     }
 
+    internal readonly struct AdjustmentDisplay
+    {
+        internal readonly int Days, Period;
+        internal readonly decimal Lower, Upper;
+        internal AdjustmentDisplay(int days, int period, decimal lower, decimal upper)
+        { Days = days; Period = period; Lower = lower; Upper = upper; }
+    }
+    internal static AdjustmentDisplay Adjustment(State state, int coin)
+    {
+        Validate(state);
+        var period = AdjustmentPeriod(coin);
+        var day = state.Day ?? throw new InvalidOperationException("网络尚未初始化。");
+        return new AdjustmentDisplay(period - (day - state.InitialDay) % period, period,
+            Math.Max(Minimum, state.D[coin] * AdjustmentFloor), Math.Min(Maximum, state.D[coin] * AdjustmentCeiling));
+    }
+
     internal sealed class State
     {
         public int? Day { get; set; }

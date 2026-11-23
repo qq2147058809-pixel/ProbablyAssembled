@@ -24,7 +24,7 @@ internal sealed partial class NpcCommerceRuntime
             armed = false;
             var store = PlayerStore.Instance;
             var current = WorkroomDriver.Current?.NpcCommerce;
-            if (store == null || current == null || !current.OwnerCurrent ||
+            if (store == null || current == null || !current.driver.Enabled || !current.OwnerCurrent ||
                 !ReferenceEquals(current.owner, store) || !store.isClientArrived ||
                 store.currentClientInstance?.GetClientBlueprint()?.ReferenceKey() != client.ReferenceKey()) return;
             runtime = current; owner = store; run = store.runID; slot = store.saveSlotId;
@@ -37,7 +37,7 @@ internal sealed partial class NpcCommerceRuntime
             armed = false;
             var store = PlayerStore.Instance;
             var original = runtime;
-            if (original == null || !original.OwnerCurrent ||
+            if (original == null || !original.driver.Enabled || !original.OwnerCurrent ||
                 original.introductionGeneration != expectedGeneration || store == null ||
                 !ReferenceEquals(store, owner) || store.runID != run || store.saveSlotId != slot ||
                 !store.isClientArrived ||
@@ -50,7 +50,6 @@ internal sealed partial class NpcCommerceRuntime
 
     internal void IntroduceSupplier(StoreClient client)
     {
-        try
         {
             if (!NpcSupplier.IsSupplier(client)) return;
             var store = owner ?? throw new InvalidOperationException("电脑材料卖家介绍尚未接入原会话。");
@@ -59,12 +58,10 @@ internal sealed partial class NpcCommerceRuntime
             RequireOwner(store);
             client.OnIntroduced();
         }
-        catch (Exception ex) { Core.Log?.Error("电脑材料卖家开始交易失败：" + ex); }
     }
 
     internal void IntroduceSecurity(StoreClient client)
     {
-        try
         {
             if (!SecurityMerchantClients.IsMerchant(client)) return;
             var store = owner ?? throw new InvalidOperationException("江白介绍尚未接入原会话。");
@@ -73,6 +70,5 @@ internal sealed partial class NpcCommerceRuntime
             RequireOwner(store);
             client.OnIntroduced();
         }
-        catch (Exception ex) { Core.Log?.Error("江白开始交易失败：" + ex); }
     }
 }

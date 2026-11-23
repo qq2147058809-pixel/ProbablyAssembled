@@ -39,8 +39,7 @@ internal interface IPartProcessingCommand
 internal interface IPartProcessingAdapter
 {
     string Locale { get; }
-    bool CashPending { get; }
-    bool RecoverCash();
+    bool RecoverOthers();
     PartProcessingContext? ReadContext();
     bool IsCurrent(PartProcessingContext context);
     bool IsCurrentAfterCommit(PartProcessingContext context);
@@ -111,12 +110,12 @@ internal sealed class PartProcessingRuntime
     {
         if (executing) return;
         if (quoting) { ResetPreviews(); return; }
-        if (!adapter.RecoverCash() || !RecoverPending()) return;
+        if (!adapter.RecoverOthers() || !RecoverPending()) return;
         ResetPreviews(); faulted = false;
     }
     internal View GetPreview(PartProcessingMode mode)
     {
-        if (Pending || adapter.CashPending) return Unavailable("processing_cash_recovery");
+        if (Pending) return Unavailable("processing_cash_recovery");
         if (faulted || quoting) return Unavailable("processing_unavailable");
         var ticket = generation;
         quoting = true;
@@ -177,10 +176,11 @@ internal sealed class PartProcessingRuntime
         if (!token!.Plan.Allowed) { Feedback(token.Plan.Refusal); return PartProcessingOutcome.Rejected; }
         executing = true;
         var result = PartProcessingOutcome.Failed;
+        var executionFailed = false;
         IPartProcessingCommand? command = null;
         try
         {
-            if (!adapter.RecoverCash() || !adapter.IsCurrent(token.Facts.Context)) return PartProcessingOutcome.Stale;
+            if (!adapter.RecoverOthers() || !adapter.IsCurrent(token.Facts.Context)) return PartProcessingOutcome.Stale;
             var facts = token.Facts; var plan = token.Plan;
             if (seal != null)
             {
@@ -195,71 +195,47 @@ internal sealed class PartProcessingRuntime
             var started = adapter.TryRunCommand(operation, () =>
             {
                 token.Used = true; pending = command;
-                try { command.Commit(); }
-                catch (Exception error) { Report("commit", error); }
-                var publication = command.Inspect();
-                if (plan.CashRepair && adapter.CashPending)
-                { pending = null; result = PartProcessingOutcome.Unknown; }
-                else if (publication == RepairPublicationState.Unknown) result = PartProcessingOutcome.Unknown;
-                else
-                {
-                    pending = null;
-                    result = publication == RepairPublicationState.Committed ? PartProcessingOutcome.Committed : PartProcessingOutcome.Stale;
-                }
+                command.Commit();
             });
             if (!started) return PartProcessingOutcome.Rejected;
         }
-        catch (Exception error)
-        {
-            faulted = true; Report("execute", error);
-            if (result != PartProcessingOutcome.Committed && command != null)
-            {
-                try
-                {
-                    var state = command.Inspect();
-                    if (token.Plan.CashRepair && adapter.CashPending) { pending = null; result = PartProcessingOutcome.Unknown; }
-                    else if (state == RepairPublicationState.Unknown) { pending = command; result = PartProcessingOutcome.Unknown; }
-                    else { pending = null; result = state == RepairPublicationState.Committed ? PartProcessingOutcome.Committed : PartProcessingOutcome.Failed; }
-                }
-                catch (Exception inspection)
-                { pending = token.Plan.CashRepair && adapter.CashPending ? null : command;
-                    result = PartProcessingOutcome.Unknown; Report("inspect", inspection); }
-            }
-        }
+        catch (Exception error) { executionFailed = true; Report("execute", error); }
         finally { operation = null; executing = false; views.Remove(token.Mode); }
-        if (result == PartProcessingOutcome.Committed)
+        if (pending != null)
         {
             try
             {
-                if (adapter.IsCurrentAfterCommit(token.Facts.Context))
-                    Feedback(token.Mode == PartProcessingMode.Discard ? "processing_discarded" : "processing_repaired");
+                var state = pending.Inspect();
+                if (state == RepairPublicationState.Unknown) result = PartProcessingOutcome.Unknown;
+                else
+                {
+                    pending = null;
+                    result = state == RepairPublicationState.Committed ? PartProcessingOutcome.Committed :
+                        executionFailed ? PartProcessingOutcome.Failed : PartProcessingOutcome.Stale;
+                }
             }
-            catch (Exception error) { Report("feedback-context", error); }
+            catch (Exception error) { result = PartProcessingOutcome.Unknown; Report("inspect", error); }
+        }
+        pending = null;
+        if (result == PartProcessingOutcome.Committed)
+        {
+            OperationNotices.Feedback(() =>
+            {
+                if (adapter.IsCurrentAfterCommit(token.Facts.Context))
+                    adapter.Notify(token.Mode == PartProcessingMode.Discard ? "processing_discarded" : "processing_repaired");
+            });
             if (token.Mode == PartProcessingMode.Repair)
                 try { if (adapter.IsCurrentAfterCommit(token.Facts.Context)) adapter.ReturnSource(token.Facts.Context.Epoch); }
                 catch (Exception error) { Report("auto-return", error); }
         }
-        else faulted = true;
+        else if (result is PartProcessingOutcome.Failed or PartProcessingOutcome.Unknown) faulted = true;
         return result;
     }
-    internal bool RecoverPending()
-    {
-        if (executing) return false;
-        if (pending == null) return true;
-        executing = true;
-        try
-        {
-            var state = pending.Inspect();
-            if (state == RepairPublicationState.Unknown) return false;
-            pending = null; faulted = true; views.Clear(); return true;
-        }
-        catch (Exception error) { Report("inspect", error); return false; }
-        finally { executing = false; }
-    }
+    internal bool RecoverPending() => !executing;
     private void Feedback(string key)
-    { try { adapter.Notify(key); } catch (Exception error) { Report("feedback", error); } }
+    => OperationNotices.Feedback(() => adapter.Notify(key));
     private void Report(string phase, Exception error)
-    { try { adapter.Report(phase, error); } catch { /* Diagnostics never replace the transaction result. */ } }
+    => adapter.Report(phase, error);
     private View Unavailable(string key)
     {
         if (unavailable != null && unavailableKey == key && unavailable.Locale == adapter.Locale) return unavailable;
@@ -270,8 +246,7 @@ internal sealed class PartProcessingRuntime
     {
         var facts = token.Facts; var plan = token.Plan;
         var lines = new List<string>(); var materials = new List<RepairMaterialLine>(); var heading = "";
-        if (plan.CashRepair) heading = adapter.Text("processing_cash_header", plan.IntactValue, plan.Fee, facts.Context.Cash);
-        else if (plan.Materials.Count != 0)
+        if (plan.Materials.Count != 0)
         {
             long total = 0;
             foreach (var requirement in plan.Materials)
@@ -287,9 +262,9 @@ internal sealed class PartProcessingRuntime
         }
         var outcome = !plan.Allowed ? adapter.Text(plan.Refusal) : token.Mode == PartProcessingMode.Discard
             ? adapter.Text("processing_discard_preview", facts.ObjectName) :
-            adapter.Text(plan.CashRepair ? "processing_cash_ready" : "processing_repair_ready");
+            adapter.Text("processing_repair_ready");
         var full = string.Join("\n", new[] { heading }.Where(value => value.Length != 0).Concat(lines).Concat(outcome.Length == 0 ? Array.Empty<string>() : new[] { outcome }));
-        return Display(token, facts.ObjectName, heading, outcome, full, plan.Allowed, materials, plan.CashRepair ? plan.Fee : null, facts.Context.Cash);
+        return Display(token, facts.ObjectName, heading, outcome, full, plan.Allowed, materials, null, facts.Context.Cash);
     }
     private View Display(PreviewToken? token, string name, string heading, string outcome, string full, bool allowed,
         IReadOnlyList<RepairMaterialLine> materials, long? fee, long cash)

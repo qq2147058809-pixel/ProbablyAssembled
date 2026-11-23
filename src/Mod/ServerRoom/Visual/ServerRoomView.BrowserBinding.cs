@@ -25,9 +25,14 @@ internal sealed partial class ServerRoomView
         hardcorePage = HardcorePage.None;
         switch (route.Kind)
         {
+            case ServerRoomBrowserNavigation.Page.Materials:
+            case ServerRoomBrowserNavigation.Page.Dies:
+            case ServerRoomBrowserNavigation.Page.Blueprints:
+                mode = PanelMode.Production;
+                selectedRack = -1; break;
             case ServerRoomBrowserNavigation.Page.Catalog:
                 mode = PanelMode.Catalog;
-                catalogKind = route.Parameter == 0 ? "machines" : "components";
+                catalogKind = route.Parameter == 0 ? "machines" : route.Parameter == 1 ? "components" : route.Parameter == 2 ? "equipment" : "directed";
                 selectedRack = -1; break;
             case ServerRoomBrowserNavigation.Page.Rack:
                 if (selectedRack != route.Parameter) { sourcePage = installedPage = 0; partKind = "cpu"; }
@@ -61,25 +66,40 @@ internal sealed partial class ServerRoomView
         RefreshContent(); SyncInteraction();
     }
 
+    private int ProductionPageNumber => mode != PanelMode.Production ? -1 :
+        browserNavigation.Current.Kind == ServerRoomBrowserNavigation.Page.Blueprints ? 5 : browserNavigation.Site;
+
     private void SelectBrowserSite(int site) => ApplyBrowserRoute(browserNavigation.SelectSite(site));
 
     private void MinimizeBrowser()
     {
-        ClearFocus(); CloseBrowserMenus(); HideChartMarkerTip(); browserMinimized = true;
+        CancelConfirmation(); SaveTradeInput(); ClearFocus(); CloseBrowserMenus(); HideChartMarkerTip(); browserMinimized = true;
         RefreshContent(); SyncInteraction();
     }
 
     private void OpenBrowserCatalog() => NavigateBrowser(new ServerRoomBrowserNavigation.Route(
-        ServerRoomBrowserNavigation.Page.Catalog, catalogKind == "machines" ? 0 : 1));
+        ServerRoomBrowserNavigation.Page.Catalog, catalogKind == "machines" ? 0 : catalogKind == "components" ? 1 : catalogKind == "equipment" ? 2 : 3));
 
     private void RefreshBrowserShell(ServerRoomState.Document current, bool navigationOnly = false)
     {
         var site = browserNavigation.Site;
-        var names = new[] { Web("management"), Web("market"), Web("catalog") };
-        for (var i = 0; i < 3; i++)
+        var names = new[] { Web("management"), Web("market"), Web("catalog"),
+            LanguageText.Get("production.web.materials"), LanguageText.Get("production.web.dies"), LanguageText.Get("production.web.blueprints") };
+        for (var i = 0; i < names.Length; i++)
         {
             var target = i;
-            Bind(browserSites[i], names[i], true, () => SelectBrowserSite(target));
+            var index = browserNavigation.OpenedSites.IndexOf(i);
+            if (index >= 0)
+            {
+                var width = Math.Min(198, 1014 / browserNavigation.OpenedSites.Count - 4);
+                UiElements.Place(browserSites[i].Root, 8 + index * (width + 4), 4, width, 32);
+                UiElements.Place(browserSites[i].Label.gameObject, 34, 0, width - 42, 32);
+                browserSites[i].Label.overflowMode = TextOverflowModes.Ellipsis;
+                browserSites[i].Label.enableAutoSizing = true;
+                browserSites[i].Label.fontSizeMin = 9;
+                browserSites[i].Label.fontSizeMax = 14;
+            }
+            Bind(browserSites[i], names[i], true, () => SelectBrowserSite(target), index >= 0);
             StyleWidget(browserSites[i], i == site ? WebPaper : BrowserTone.Tabs);
             Bind(desktopSites[i], names[i], true, () => SelectBrowserSite(target));
             StyleWidget(desktopSites[i], BrowserTone.Desktop, BrowserTone.TaskInk);
@@ -98,10 +118,10 @@ internal sealed partial class ServerRoomView
         StyleWidget(browserTheme, BrowserTone.Tabs);
         browserTheme.Root.SetActive(!browserMinimized);
         Bind(browserMinimize, "—", true, MinimizeBrowser);
-        Bind(browserExit, "×", true, ClosePanels);
+        taskbarExit.Root.SetActive(browserMinimized);
         Bind(taskbarExit, Web("exit"), true, ClosePanels);
         StyleWidget(browserBack); StyleWidget(browserForward); StyleWidget(browserRefresh); StyleWidget(browserHome);
-        StyleWidget(browserMinimize, BrowserTone.Tabs); StyleWidget(browserExit, BrowserTone.Tabs);
+        StyleWidget(browserMinimize, BrowserTone.Tabs);
         StyleWidget(taskbarExit, BrowserTone.Taskbar, BrowserTone.TaskInk);
         var managementPages = new[] { 0, 1, 3 };
         var linkNames = new[] { Web("overview"), Web("mining"), Web("operation") };
@@ -116,10 +136,17 @@ internal sealed partial class ServerRoomView
         browserFrame.SetActive(!browserMinimized); browserDesktop.SetActive(browserMinimized);
         browserSidebar.SetActive(mode == PanelMode.Computer && selectedPage != 2 && site == 0);
         browserCatalog.SetActive(mode == PanelMode.Catalog);
+        SetProductionBrowserPage(ProductionPageNumber);
         if (mode == PanelMode.Catalog && (!owner.ServerRoom.Ready || current == null)) catalogSummary.text = M2("order_unavailable");
         browserRack.SetActive(mode == PanelMode.Rack || mode == PanelMode.Computer &&
             (!owner.ServerRoom.Ready || current == null || !current.Enabled));
-        panelTitle.text = mode == PanelMode.Rack ? Text("slot_title", selectedRack + 1) : names[site];
+        panelTitle.text = mode == PanelMode.Rack ? Text("slot_title", selectedRack + 1) : site switch
+        {
+            3 => LanguageText.Get("production.supply.materials_page"),
+            4 => LanguageText.Get("production.supply.dies_page"),
+            5 => LanguageText.Get("production.supply.blueprints_page"),
+            _ => names[site]
+        };
         SetBrowserTone(panelTitle, site == 2 ? WebBrown : WebBlue);
         var today = Today() < 0 ? "—" : Today().ToString();
         browserDay.text = site == 1 ? Web("quote_day", current?.Market.QuoteDay?.ToString() ?? "—", today) : Web("day", today);
@@ -127,6 +154,7 @@ internal sealed partial class ServerRoomView
         browserAddress.text = mode switch {
             PanelMode.Rack => "room.pce.test/slot/" + (selectedRack + 1).ToString("00"),
             PanelMode.Catalog => "luoxi.pce.test/reservations/" + catalogKind,
+            PanelMode.Production => ProductionPageNumber switch { 3 => "materials.pce.test/orders", 4 => "chips.pce.test/orders", _ => "share.pce.test/blueprints" },
             _ => selectedPage switch {
                 1 => "room.pce.test/mining", 2 => "exchange.pce.test/spot/" + ServerRoomState.CoinIds[selectedCoin],
                 3 => "room.pce.test/operation", _ => "room.pce.test/overview"
@@ -168,6 +196,10 @@ internal sealed partial class ServerRoomView
         overviewValues[1].text = Web("cash_unit", forecast.Demand);
         overviewValues[2].text = forecast.Plan.Machines.Count(m => m.Runs) + " / " + forecast.Stopped.Count;
         overviewValues[3].text = current.Market.Initialized ? Web("cash_unit", PriceNumber(ServerRoomDisplay.ReferenceNet(current.Market.Prices, forecast.Produced, forecast.Payable))) : "—";
+        var early = ServerRoomState.UnlockedSlots(current) < 5;
+        overviewRightTitle.text = early ? H("forecast") : Web("cabinet_right");
+        UiElements.Place(overviewNote.gameObject, early ? 502 : 16, early ? 203 : 419, early ? 426 : 930, early ? 175 : 43);
+        overviewNote.fontSize = early ? 14 : 11;
         overviewNote.text = H("overview_note", forecast.Payable, current.Leases.Count, Number(forecast.Plan.DeviceWatts * 1.15m),
             ServerRoomEconomy.PowerLimit(current, owner.ServerRoom.Benefits), Number(forecast.Plan.DeviceWatts), ServerRoomEconomy.HeatLimit(current, owner.ServerRoom.Benefits));
     }
@@ -180,7 +212,7 @@ internal sealed partial class ServerRoomView
         var record = reference == null ? null : owner.Storage.State.FindRack(index);
         var name = record != null && ServerRoomMachine.TryDefinition(record.Item.Identifier, out var definition) ? MachineName(definition) :
             reference == null ? "" : M2(reference.Kind);
-        overviewNames[index].text = locked ? Web("locked") : reference == null ? Web("empty") : name;
+        overviewNames[index].text = locked ? LanguageText.Get("serverroom.overview.locked_count", 10 - index) : reference == null ? Web("empty") : name;
         overviewDetails[index].text = locked ? Web("product_locked") : reference == null ? M2("body_sources") :
             lease != null ? Web("row_lease", lease.RemainingDays, lease.DueDay) :
             reference.Kind == "mining" ? H("row_detail", CoinName(reference.CoinId), ModeName(reference.Mode), Number(ServerRoomEconomy.Health(current, reference.UniqueId))) : H("server_idle");
@@ -230,13 +262,18 @@ internal sealed partial class ServerRoomView
         }
         else { dailyChange.text = Web("no_change"); SetBrowserTone(dailyChange, WebMuted); }
         tradeTitle.text = Web("trade_title", CoinName(wallet.Id));
-        tradeCash.text = H("cash_available", Cash());
         walletValues[0].text = Web("coin_units", Quantity(wallet.MicroUnits));
         walletValues[1].text = Web("cash_unit", PriceNumber(wallet.Cost));
         walletValues[2].text = Web("cash_unit", average);
         walletValues[3].text = Web("cash_unit", PriceNumber(price * (wallet.MicroUnits / 1000000m)));
-        var maximum = TradingReady(current) ? owner.ServerRoom.MaximumTrade(wallet.Id, false) : 0;
-        walletValues[4].text = maximum > 0 ? Web("maximum_sell_metric", owner.ServerRoom.TradeQuote(wallet.Id, maximum, false).CashDelta, Quantity(maximum)) : H("no_sellable");
+        long maximum = 0;
+        if (TradingReady(current) && !owner.ServerRoom.TryMaximumTrade(wallet.Id, false, out maximum)) { SuspendRead(); return; }
+        if (maximum > 0)
+        {
+            if (!owner.ServerRoom.TryTradeQuote(wallet.Id, maximum, false, out var sale)) { SuspendRead(); return; }
+            walletValues[4].text = Web("maximum_sell_metric", sale.CashDelta, Quantity(maximum));
+        }
+        else walletValues[4].text = H("no_sellable");
         walletValues[5].text = PriceNumber(wallet.ResidueCoin);
         RefreshBrowserTradeAmount();
     }
@@ -255,17 +292,19 @@ internal sealed partial class ServerRoomView
         Bind(tradeConfirm, M3(browserTradeBuy ? "buy" : "sell"), ready, () => PreviewTrade(browserTradeBuy, false));
         StyleWidget(tradeConfirm, WebBlue, BrowserTone.OnAccent);
         var id = ServerRoomState.CoinIds[selectedCoin];
-        var maximum = ready ? owner.ServerRoom.MaximumTrade(id, false) : 0;
-        Bind(tradeAll, M3("sell_all", Quantity(maximum)), ready && maximum > 0, () =>
+        long maximum = 0;
+        if (ready && !owner.ServerRoom.TryMaximumTrade(id, browserTradeBuy, out maximum)) { SuspendRead(); return; }
+        var capacity = ready ? Quantity(maximum) : "—";
+        tradeCash.text = browserTradeBuy ? Web("funds_buy", Cash(), capacity) : Web("funds_sell", Cash(), capacity);
+        Bind(tradeAll, M3("sell_all", Quantity(maximum)), ready && !browserTradeBuy && maximum > 0, () =>
         {
             // The maximum can include 1e-6 units. Retain the exact input channel rather
             // than re-parsing the four-decimal manual-entry text or selling the whole wallet.
-            var latest = owner.ServerRoom.MaximumTrade(ServerRoomState.CoinIds[selectedCoin], false);
+            if (!owner.ServerRoom.TryMaximumTrade(ServerRoomState.CoinIds[selectedCoin], false, out var latest)) { SuspendRead(); return; }
             if (latest <= 0) { Present(null, new InvalidOperationException(H("no_trade_capacity"))); return; }
             FillTradeMaximum(latest); PreviewTrade(false, false);
         }, !browserTradeBuy);
         StyleWidget(tradeAll, WebPaper, WebBlue);
-        tradeLimit.text = !browserTradeBuy ? H("sell_limit", Quantity(maximum)) : "";
         if (!ready) { tradeAmount.text = M3("not_ready"); return; }
         if (!ReadTradeInput(out var units, out var inputError))
         {
@@ -275,14 +314,13 @@ internal sealed partial class ServerRoomView
             tradingHint.text = H("trade_hint");
             return;
         }
-        var limit = browserTradeBuy ? owner.ServerRoom.MaximumTrade(id, true) : maximum;
-        if (units > limit)
+        if (units > maximum)
         {
-            tradeAmount.text = H(browserTradeBuy ? "buy_limit" : "sell_limit", Quantity(limit));
+            tradeAmount.text = H(browserTradeBuy ? "buy_limit" : "sell_limit", Quantity(maximum));
             tradeConfirm.Allowed = false; StyleWidget(tradeConfirm, WebBlue, BrowserTone.OnAccent);
             tradingHint.text = H("trade_hint"); return;
         }
-        var quote = owner.ServerRoom.TradeQuote(id, units, browserTradeBuy);
+        if (!owner.ServerRoom.TryTradeQuote(id, units, browserTradeBuy, out var quote)) { SuspendRead(); return; }
         // Read the authoritative quote; this is presentation of its average depth impact,
         // not a second price/fee implementation. Effective collection benefits are in FeeRate.
         var slippage = ServerRoomDisplay.Slippage(quote.Value, quote.Quantity, quote.Price);
@@ -382,6 +420,7 @@ internal sealed partial class ServerRoomView
         }
     }
 
+    private TextMeshProUGUI catalogEmpty;
     private void RefreshBrowserCatalog(ServerRoomState.Document current)
     {
         var view = owner.ServerOrders.Open(selectedOrderId);
@@ -395,30 +434,38 @@ internal sealed partial class ServerRoomView
         var token = view.Token;
         var ready = catalog.Ready;
         var orders = catalog.Orders;
+        if (!catalog.DirectedUnlocked && catalogKind == "directed") catalogKind = "components";
         catalogOrdersHeading.text = Web("orders");
         catalogSummary.text = !ready ? M2("order_unavailable") : catalog.Enabled ?
             Web("shared_summary", orders.Count, catalog.Limit, catalog.HighestTier) :
             Web("shared_unavailable", orders.Count, catalog.Limit);
         for (var category = 0; category < catalogCategories.Count; category++)
         {
-            var parameter = category; var kind = category == 0 ? "machines" : "components";
-            Bind(catalogCategories[category], Web(kind), true, () => NavigateBrowser(new ServerRoomBrowserNavigation.Route(ServerRoomBrowserNavigation.Page.Catalog, parameter)));
+            var parameter = category; var kind = category == 0 ? "machines" : category == 1 ? "components" : category == 2 ? "equipment" : "directed";
+            if (kind == "directed" && !catalog.DirectedUnlocked) continue;
+            Bind(catalogCategories[category], kind == "directed" ? LanguageText.Get("serverroom.web.directed") : Web(kind),
+                true, () => NavigateBrowser(new ServerRoomBrowserNavigation.Route(ServerRoomBrowserNavigation.Page.Catalog, parameter)));
             StyleWidget(catalogCategories[category], kind == catalogKind ? BrowserTone.CatalogSelected : WebPaper, WebBrown);
         }
         var highest = catalog.HighestTier;
-        var components = catalogKind == "components";
+        var directed = catalogKind == "directed";
+        var components = directed || catalogKind == "components";
+        var models = catalog.Catalog.Where(row => (row.Tier == 5) == directed).ToArray();
+        var equipment = catalogKind == "equipment";
         // Read only when the catalog is opened/refreshed or its existing revision changes.
         // Never scan native inventories from a frame callback.
         var storedCounts = components ? WorkroomOwnedCounts.Read(owner) : null;
-        var count = components ? catalog.ComponentUnlocked ? catalog.Catalog.Count : 0 : 10;
+        var count = equipment ? ServerOrderCatalog.EquipmentKinds.Count : components ? models.Length : 10;
+        catalogEmpty.gameObject.SetActive(components && count == 0);
+        catalogEmpty.text = !ready ? M2("order_unavailable") : !catalog.ComponentUnlocked ? Web("component_locked") : LanguageText.Get("serverroom.catalog.empty");
         for (var i = 0; i < 10; i++)
         {
             productCards[i].SetActive(i < count);
             if (i >= count) continue;
             var replacement = selectedOrderId;
             // Cards are laid out row-first: each tier has mining on the left and a server on the right.
-            var kind = components ? catalog.Catalog[i].Kind : i % 2 == 0 ? ServerRoomMachine.Mining : ServerRoomMachine.Server;
-            var tier = components ? catalog.Catalog[i].Tier : i / 2 + 1;
+            var kind = equipment ? ServerOrderCatalog.EquipmentKinds[i] : components ? models[i].Kind : i % 2 == 0 ? ServerRoomMachine.Mining : ServerRoomMachine.Server;
+            var tier = equipment ? 1 : components ? models[i].Tier : i / 2 + 1;
             productStoredCounts[i].gameObject.SetActive(components);
             if (components)
             {
@@ -426,14 +473,22 @@ internal sealed partial class ServerRoomView
                 productStoredCounts[i].text = storedCounts == null ? Web("stored_unknown") :
                     Web("stored_count", storedCounts.GetValueOrDefault(identifier));
             }
-            var unlocked = components ? catalog.Catalog[i].Unlocked : tier <= highest;
-            var available = !components || catalog.Catalog[i].Available;
+            var unlocked = equipment || (components ? models[i].Unlocked : tier <= highest);
+            var available = !components || models[i].Available;
             long baseValue;
-            if (components)
+            if (equipment)
+            {
+                productImages[i].sprite = ItemSprites.Get(ServerOrderCatalog.Identifier(kind, tier));
+                productNames[i].text = EquipmentName(kind);
+                productSlots[i].text = Web("equipment_stock");
+                baseValue = ServerOrderCatalog.EquipmentPrice(kind);
+            }
+            else if (components)
             {
                 var item = ComponentCatalog.Find(ServerOrderCatalog.Identifier(kind, tier)) ?? throw new InvalidOperationException("配件目录型号未注册。");
                 productImages[i].sprite = ItemSprites.Get(item.SpriteKey); productNames[i].text = ComponentItemText.Name(item);
-                productSlots[i].text = Web(available ? "component_stock" : "component_taken"); baseValue = item.Value;
+                productSlots[i].text = Web(available ? "component_stock" : "component_taken"); baseValue = MarketQuoteRuntime.StandardOrderProcurementQuote(item,
+                    NativeGameAccess.ExistingStore.contrabandMarkupHigh, catalog.ComponentUnlocked);
             }
             else
             {
@@ -444,9 +499,27 @@ internal sealed partial class ServerRoomView
                 baseValue = definition.BaseValue;
             }
             // Missing artwork keeps the empty grounded frame; it must not show Unity's white quad.
+            UiElements.Place(productImages[i].gameObject, 8, 15, 64, 38);
+            if (components)
+            {
+                var rect = productImages[i].rectTransform;
+                rect.pivot = new Vector2(.5f, .5f);
+                rect.anchoredPosition = new Vector2(40, -34);
+            }
+            else if (equipment)
+            {
+                // PreserveAspect uses the RectTransform pivot for letterboxing.
+                // Center the alpha bounds inside the existing 64x38 artwork frame:
+                // machine 128x96: (2,1)..(124,94); module 64x64: (1,3)..(62,59).
+                var rect = productImages[i].rectTransform;
+                rect.pivot = new Vector2(.5f, .5f);
+                rect.anchoredPosition = kind == "batch_service_tool"
+                    ? new Vector2(40 + 19f / 96, -34)
+                    : kind == "deep_disassembly_module" ? new Vector2(40, -34 - 19f / 64) : new Vector2(40, -34);
+            }
             productImages[i].enabled = UiElements.Alive(productImages[i].sprite);
             productImages[i].color = Color.white;
-            productPrices[i].text = catalog.ComponentUnlocked ? Web("discount_price", PriceNumber(baseValue * .9m)) : Web("base_price", baseValue);
+            productPrices[i].text = !components && catalog.ComponentUnlocked ? Web("discount_price", PriceNumber(baseValue * .9m)) : Web("base_price", baseValue);
             Bind(catalogProducts[i], !unlocked ? Web("product_locked") : !available ? Web("component_taken") : Web(replacement == "" ? "add_order" : "replace_order"),
                 catalog.CanChoose(unlocked, available, replacement != ""),
                 () => Execute(() =>
@@ -477,7 +550,7 @@ internal sealed partial class ServerRoomView
                 continue;
             }
             var order = orders[i]; var editable = order.Editable; var selected = selectedOrderId == order.Id;
-            var name = ServerOrderCatalog.IsComponent(order.Kind) ? ComponentItemText.Name(ComponentCatalog.Find(ServerOrderCatalog.Identifier(order.Kind, order.Tier))!) : MachineName(ServerRoomMachine.DefinitionFor(order.Kind, order.Tier));
+            var name = OrderProductName(order.Kind, order.Tier);
             reservationNames[i].text = Web("reservation_name", i + 1, name);
             Bind(orderActions[i], Web(selected ? "reservation_edit_selected" : "reservation_edit"), editable,
                 () => { selectedOrderId = selected ? "" : order.Id; RefreshContent(); SyncInteraction(); });
@@ -490,21 +563,43 @@ internal sealed partial class ServerRoomView
             }));
             StyleWidget(cancelActions[i], WebSelected, WebBrown);
         }
-        catalogNote.text = (components && !catalog.ComponentUnlocked ? Web("component_locked") + " " : "") +
+        catalogNote.text =
             (selectedOrderId == "" ? "" : Web("reservation_hint", Array.FindIndex(orders.ToArray(), o => o.Id == selectedOrderId) + 1) + " ") +
-            (components ? Web("component_day", catalog.CatalogDay) + " " : "") + Web("catalog_terms");
+            (directed ? LanguageText.Get("serverroom.directed.terms") + " " : components && catalog.CatalogDay >= 0 ? Web("component_day", catalog.CatalogDay) + " " : "") +
+            (equipment ? Web("equipment_terms") + " " : "") + Web("catalog_terms");
     }
+
+    internal static string OrderProductName(string kind, int tier) =>
+        ServerOrderCatalog.IsEquipment(kind) ? EquipmentName(kind) :
+        ServerOrderCatalog.IsComponent(kind) ? ComponentItemText.Name(ComponentCatalog.Find(ServerOrderCatalog.Identifier(kind, tier))!) :
+        MachineName(ServerRoomMachine.DefinitionFor(kind, tier));
+
+    private static string EquipmentName(string kind) => kind switch
+    {
+        "batch_service_tool" => LanguageText.Get("production.batch_service_tool.name"),
+        "deep_disassembly_module" => LanguageText.Get("production.deep_disassembly_module.name"),
+        "component_scanner" => LanguageText.Get("production.component_scanner.name"),
+        "case_former" => LanguageText.Get("production.case_former.name"),
+        "parts_mill" => LanguageText.Get("production.parts_mill.name"),
+        "chip_packager" => LanguageText.Get("production.chip_packager.name"),
+        _ => throw new InvalidOperationException("设备型号无效。")
+    };
 
     private void ReleaseBrowserReferences()
     {
         owner.CollectionEffects.BenefitsChanged -= InvalidateBrowserBenefits;
         owner.ServerOrders.Changed -= InvalidateBrowserOrders;
+        productionCards.Clear(); productionQuantities.Clear(); materialBasketQuantities.Clear(); dieBasketQuantities.Clear();
+        productionBrowser = null;
+        productionTerms = productionStatus = productionFeedback = productionPageCount = null;
+        productionPrevious = productionNext = productionSubmitOrder = null;
+        productionPrintPage = productionSite = 0;
         ReleaseBrowserThemeReferences();
         ReleaseHardcoreReferences();
         ReleaseCoinArtworkReferences();
         browserFrame = browserDesktop = browserRack = browserCatalog = browserSidebar = coinMenu = null;
-        browserAddress = browserDay = taskbarDay = overviewNote = tradeTitle = tradeAmount = tradeCash = catalogSummary = catalogNote = catalogOrdersHeading = dailyChange = null;
-        browserBack = browserForward = browserRefresh = browserHome = browserMinimize = browserExit = taskbarExit = bulkCoin = bulkApply = null;
+        browserAddress = browserDay = taskbarDay = overviewNote = overviewRightTitle = tradeTitle = tradeAmount = tradeCash = catalogSummary = catalogNote = catalogOrdersHeading = dailyChange = null;
+        browserBack = browserForward = browserRefresh = browserHome = browserMinimize = taskbarExit = bulkCoin = bulkApply = null;
         browserSites.Clear(); desktopSites.Clear(); taskbarSites.Clear(); managementLinks.Clear(); catalogCategories.Clear(); catalogProducts.Clear(); coinOptions.Clear(); browserIcons.Clear();
         orderActions.Clear(); cancelActions.Clear(); productCards.Clear();
         overviewValues.Clear(); overviewNames.Clear(); overviewDetails.Clear(); overviewStates.Clear(); overviewMarkers.Clear(); overviewHoles.Clear();
@@ -513,7 +608,7 @@ internal sealed partial class ServerRoomView
         overviewPills.Clear(); reservationFaces.Clear(); reservationSolidBorders.Clear(); reservationEmptyBorders.Clear();
         reservationNames.Clear(); reservationDetails.Clear(); coinListPrices.Clear(); coinListChanges.Clear();
         tradeQuoteLabels.Clear(); tradeQuoteValues.Clear();
-        managementHint = chartCoinTitle = chartRightHigh = chartRightLow = chartFirstDay = chartLastDay = tradeLimit = null;
+        managementHint = chartCoinTitle = chartRightHigh = chartRightLow = chartFirstDay = chartLastDay = null;
         chartEndPoint = null; tradeConfirm = null; browserTradeBuy = true;
         minerStates.Clear(); switchKnobs.Clear(); compactGroups.Clear();
         powerCapacity = coolingCapacity = powerNext = coolingNext = rackState = confirmPager = null;

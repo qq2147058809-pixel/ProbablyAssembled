@@ -23,11 +23,10 @@ public sealed class PCExpansionEntry : IMod
             environment = new ModEnvironment(manifest, new ModLog(manifest), () => Enabled);
             environment.Initialize(); initialized = true; discardConfiguration = false;
         }
-        catch (Exception failure)
+        catch
         {
             // The loader does not call OnDisable after a failed Init/OnEnable.
-            try { environment?.Release(discardConfiguration: true); environment = null; active = null; }
-            catch (Exception cleanup) { throw new AggregateException(failure, cleanup); }
+            environment?.Release(discardConfiguration: true); environment = null; active = null;
             throw;
         }
     }
@@ -40,11 +39,10 @@ public sealed class PCExpansionEntry : IMod
         if (active != null && !ReferenceEquals(active, this)) throw new InvalidOperationException("已有正式入口持有资源。");
         active = this; Enabled = true;
         try { environment.Enable(); }
-        catch (Exception failure)
+        catch
         {
             Enabled = false;
-            try { environment.Release(); }
-            catch (Exception cleanup) { throw new AggregateException(failure, cleanup); }
+            environment.Release();
             throw;
         }
     }

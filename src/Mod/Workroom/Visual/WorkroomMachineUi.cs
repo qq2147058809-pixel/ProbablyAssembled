@@ -90,7 +90,17 @@ internal sealed class WorkroomMachineUi
             PlacePart(slot, family, kind, index);
             view.Content.Add((kind, index, slot));
         }
-        view.Summary = Label(view.Window.Root, font, "Summary", 18, 308, 134, 82);
+        var viewport = UiElements.Image(view.Window.Root.transform, "SummaryViewport", Color.clear, true).gameObject;
+        UiElements.Place(viewport, 18, 282, 138, 106);
+        viewport.AddComponent<RectMask2D>();
+        var scroll = viewport.AddComponent<ScrollRect>();
+        scroll.horizontal = false;
+        scroll.movementType = ScrollRect.MovementType.Clamped;
+        scroll.scrollSensitivity = 18;
+        view.Summary = Label(viewport, font, "Summary", 0, 0, 138, 106);
+        scroll.viewport = UiElements.Rect(viewport);
+        scroll.content = view.Summary.rectTransform;
+        view.Summary.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
         view.Summary.richText = true;
         view.Summary.alignment = TextAlignmentOptions.TopLeft;
         view.Status = Label(view.Window.Root, font, "Status", 18, 282, 134, 26);
@@ -283,7 +293,7 @@ internal sealed class WorkroomMachineUi
                 foreach (var content in view.Content)
                 {
                     var active = tier > 0 && content.Index < WorkroomMachineAssembly.Count(view.Family, content.Kind, tier);
-                    content.Ui.Root.SetActive(true); content.Ui.Enabled = active;
+                    content.Ui.Root.SetActive(tier > 0); content.Ui.Enabled = active;
                 }
                 view.Window.Picker.SetMissingEnabled(ready && tier > 0);
                 view.Hint.text = tier == 0 ? WorkroomMachineAssembly.Text("need_body", WorkroomMachineAssembly.Text(view.Family+"_body")) :
@@ -294,9 +304,13 @@ internal sealed class WorkroomMachineUi
                     var display = assembly.Preview(view.Family, epoch);
                     view.AssemblyView = display;
                     if (view.Summary.text != display.Summary)
-                    { UiFonts.Require((display.Summary) + (display.Summary)); view.Summary.text = display.Summary; }
+                    {
+                        UiFonts.Require(display.Summary);
+                        view.Summary.text = display.Summary;
+                        view.Summary.rectTransform.anchoredPosition = Vector2.zero;
+                    }
                     view.SummaryEpoch = epoch; view.SummaryRevision = placement.Storage.State.Revision; view.SummaryChinese = LanguageText.IsChinese;
-                    if (view.CaseHint != null) view.CaseHint.text = WorkroomPanelSkin.Text("open_slots",
+                    if (view.CaseHint != null) view.CaseHint.text = tier == 0 ? "" : WorkroomPanelSkin.Text("open_slots",
                         view.Content.Count(content => content.Ui.Enabled && uiState.At(content.Ui.Slot) == null));
                 }
                 view.Status.text = view.AssemblyView?.Status ?? "";

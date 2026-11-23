@@ -46,28 +46,8 @@ internal static class ServerRoomStatusArt
             };
             pixels[y * size + x] = visible ? Color.white : Color.clear;
         }
-        var texture = textures[index] = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        try
-        {
-            texture.name = "PCExpansion.RackState." + state;
-            texture.filterMode = FilterMode.Point;
-            texture.wrapMode = TextureWrapMode.Clamp;
-            texture.SetPixels(pixels);
-            texture.Apply(false, true);
-            var sprite = sprites[index] = Sprite.Create(texture, new Rect(0, 0, size, size), new Vector2(.5f, .5f),
-                100, 0, SpriteMeshType.FullRect, Vector4.zero);
-            sprite.name = texture.name;
-            UnityEngine.Object.DontDestroyOnLoad(texture);
-            UnityEngine.Object.DontDestroyOnLoad(sprite);
-            return sprite;
-        }
-        catch (Exception creationFailure)
-        {
-            try { ReleaseAt(index); }
-            catch (Exception cleanupFailure)
-            { throw new AggregateException("机房图标创建失败，原资源仍待清理。", creationFailure, cleanupFailure); }
-            throw;
-        }
+        return ServerRoomIconAssets.Create(pixels, size, "PCExpansion.RackState." + state, FilterMode.Point,
+            sprites, textures, index, () => ReleaseAt(index));
     }
 
     // All consumers share this bounded cache. The Driver calls Release only

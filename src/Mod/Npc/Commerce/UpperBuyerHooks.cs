@@ -54,13 +54,11 @@ internal static class UpperBuyerHooks
     {
         private static void Prefix()
         {
-            try { UpperBuyerClients.EnsureRegistered(); }
-            catch (Exception ex) { Core.Log?.Error("注册上城区电脑收购商失败：" + ex); }
+            { UpperBuyerClients.EnsureRegistered(); }
         }
 
         private static void Postfix(ref System.Collections.Generic.List<string> __result)
         {
-            try
             {
                 if (__result == null || !UpperBuyerTrading.HasEligibleShowcaseItem()) return;
                 for (var i = 0; i < __result.Count; i++)
@@ -68,7 +66,6 @@ internal static class UpperBuyerHooks
                 __result.Add(UpperBuyerClients.ShowcaseType);
                 Core.Debug("展示窗含完好 T4/T5 配件或含高阶配件的合格整机，加入电脑收购商候选。");
             }
-            catch (Exception ex) { Core.Log?.Warning("加入上城区电脑收购商展示窗候选失败：" + ex); }
         }
     }
 
@@ -89,16 +86,8 @@ internal static class UpperBuyerHooks
         private static bool Prefix(string identifier, ref StoreClient __result)
         {
             if (Core.Clean(identifier) != UpperBuyerClients.Id) return true;
-            try
-            {
-                __result = UpperBuyerClients.Create();
-                return false;
-            }
-            catch (Exception ex)
-            {
-                Core.Log?.Error("恢复上城区电脑收购商失败：" + ex);
-                return true;
-            }
+            __result = UpperBuyerClients.Create();
+            return false;
         }
     }
 
@@ -108,7 +97,6 @@ internal static class UpperBuyerHooks
         private static void Postfix(StoreClient __instance, GameItem gameItem, ref bool __result)
         {
             if (!UpperBuyerClients.IsBuyer(__instance)) return;
-            try
             {
                 __result = UpperBuyerTrading.IsAllowedPurchase(gameItem);
                 // 原生摆货在 IsClientBuyingThisItem=false 时直接读取拒收对白。
@@ -118,7 +106,6 @@ internal static class UpperBuyerHooks
                 else if (!__result)
                     __instance.placedWrongItemWhenSellingToDialogue = UpperBuyerTrading.RefusalDialogue(__instance, gameItem);
             }
-            catch (Exception ex) { Core.Log?.Warning("上城区电脑拒收对白生成失败：" + ex.Message); }
         }
     }
 
@@ -151,15 +138,13 @@ internal static class UpperBuyerHooks
             if (!UpperBuyerClients.IsBuyer(__instance.currentClientInstance?.GetClientBlueprint()) || targetItem == null) return true;
             if (!CaseEconomy.TryEvaluateForSale(targetItem)) return false;
             UpperBuyerTrading.RefreshPurchaseEligibility(targetItem);
-            try { __state = !UpperBuyerTrading.IsAllowedPurchase(targetItem) && UpperBuyerTrading.HasLowTierPurchasePart(targetItem); }
-            catch (Exception ex) { Core.Log?.Warning("上城区拒收原因读取失败：" + ex.Message); }
+            { __state = !UpperBuyerTrading.IsAllowedPurchase(targetItem) && UpperBuyerTrading.HasLowTierPurchasePart(targetItem); }
             return true;
         }
 
         private static void Postfix(PlayerStore __instance, GameItem targetItem, bool __state)
         {
             if (!__state) return;
-            try
             {
                 var client = __instance.currentClientInstance?.GetClientBlueprint();
                 if (!UpperBuyerClients.IsBuyer(client) || client!.clientIntent != StoreClient.ClientIntent.SELLNBUY) return;
@@ -169,7 +154,6 @@ internal static class UpperBuyerHooks
                 Core.Debug("[电脑拒收对白] " + Core.Clean(targetItem.identifier) +
                     "，npc.refusal.upper.low_tier，已显示=" + shown);
             }
-            catch (Exception ex) { Core.Log?.Warning("上城区拒收对白显示失败：" + ex.Message); }
         }
     }
 
@@ -203,9 +187,8 @@ internal static class UpperBuyerHooks
     {
         private static void Prefix(GameItem __instance)
         {
-            try
             {
-                var client = PlayerStore.Instance?.currentClientInstance?.GetClientBlueprint();
+                var client = NativeGameAccess.ExistingStore?.currentClientInstance?.GetClientBlueprint();
                 if (!UpperBuyerClients.IsBuyer(client)) return;
 
                 if (GeneralHelper.IsItemOwned(__instance))
@@ -225,7 +208,6 @@ internal static class UpperBuyerHooks
                     __instance.FindItemFeatureByID("discount")?.SetValueModifier(-10);
                 }
             }
-            catch (Exception ex) { Core.Log?.Warning("同步上城区交易词条失败：" + ex.Message); }
         }
     }
 
@@ -248,13 +230,11 @@ internal static class UpperBuyerHooks
         private static void Postfix(bool __runOriginal, NpcCommerceRuntime? __state)
         {
             if (!__runOriginal || __state == null) return;
-            try
             {
                 var store = PlayerStore.Instance;
                 var client = store?.currentClientInstance?.GetClientBlueprint();
                 if (store != null && UpperBuyerClients.IsBuyer(client)) __state.StockUpperBuyer(store, client!);
             }
-            catch (Exception ex) { Core.Log?.Error("上城区电脑收购商上柜失败：" + ex); }
         }
     }
 }

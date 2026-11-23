@@ -3,12 +3,6 @@ using HarmonyLib;
 
 namespace PCExpansion;
 
-internal static class ComputerManual
-{
-    internal const string Id = "pcrepair.computer_build_guide";
-    internal const string SpriteKey = "pcrepair.computer_build_guide_sprite";
-}
-
 // The native reader retains its activation callbacks, navigation and audio.
 internal static class ComputerManualHooks
 {
@@ -17,18 +11,18 @@ internal static class ComputerManualHooks
     {
         private static bool Prefix(GameItem __instance)
         {
-            if (__instance.identifier != ComputerManual.Id) return true;
+            if (!HandbookIds.IsNew(__instance.identifier)) return true;
             try
             {
                 if (!__instance.MayActivateSlotItem() || !__instance.CanActivateSlotItem()) return false;
-                WorkroomDriver.Current?.Manual.Open();
-                return true;
+                if (WorkroomDriver.Current?.Manual.Open(__instance.identifier) == true) return true;
             }
             catch (Exception ex)
             {
                 Core.Log?.Error("电脑装机交易手册互动失败：" + ex);
-                return false;
             }
+            OperationNotices.Feedback(() => OperationNotices.Show(LanguageText.Get("handbook.open_failed")));
+            return false;
         }
     }
 

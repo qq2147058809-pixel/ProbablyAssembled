@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using PCExpansion.Presentation.Workroom;
 
 namespace PCExpansion;
 
@@ -14,7 +15,28 @@ internal sealed partial class RoomAudioRuntime
         internal int? Cursor;
     }
     private readonly List<NativeLease> leases = new();
-    private bool nativeCaptured;
+    private bool nativeCaptured, cassettePriority;
+
+    private void UpdateCassettePriority()
+    {
+        // State 1 persists while the native deck advances to the next track.
+        var deck = region == WorkroomTransition.Region.ServerRoom ? EmporiumEntry.Instance?.cassettePlayer : null;
+        var playing = deck?.GetTagReadonly("CASETTE_PLAYER_STATE_INT").GetInt() == 1;
+        if (playing == cassettePriority) return;
+        cassettePriority = playing;
+        nativeCaptured = false;
+        if (!playing) return;
+        var source = RoomAudioNative.Manager?.audioSourceMusic;
+        var held = leases.FirstOrDefault(lease => ReferenceEquals(lease.Source, source));
+        if (held != null)
+        {
+            var state = RoomAudioNative.Observe(held.Source);
+            if (SameTrack(state, held) && !state.Playing && held.Cursor == state.Cursor)
+                RoomAudioNative.UnPause(held.Source);
+            leases.Remove(held);
+        }
+        mix.SilenceMusic();
+    }
 
     private static bool SameTrack(RoomAudioNative.Observation observation, NativeLease lease) =>
         observation.Alive && UiElements.Alive(observation.Clip) &&
@@ -29,25 +51,21 @@ internal sealed partial class RoomAudioRuntime
         var lease = new NativeLease { Source = source!, Clip = before.Clip!.ReferenceKey() };
         // The receipt owns this attempt before Pause can mutate or call native code.
         leases.Add(lease);
-        Exception? failure = null;
-        try { RoomAudioNative.Pause(source!); }
-        catch (Exception error) { failure = error; }
-        try
-        {
-            var after = RoomAudioNative.Observe(source!);
-            if (!SameTrack(after, lease) || after.Playing) leases.Remove(lease);
-            else lease.Cursor = after.Cursor;
-        }
-        catch (Exception error) { failure = failure == null ? error : new AggregateException(failure, error); }
-        if (failure != null) throw failure;
+        RoomAudioNative.Pause(source!);
+        var after = RoomAudioNative.Observe(source!);
+        if (!SameTrack(after, lease) || after.Playing) leases.Remove(lease);
+        else lease.Cursor = after.Cursor;
     }
 
     private void CaptureNative()
     {
         var manager = RoomAudioNative.Manager;
         var store = StoreSoundPlayer.Instance;
-        Lease(manager?.audioSourceMusic); Lease(manager?.audioSourceAmbient);
-        Lease(store?.musicAudioSource); Lease(store?.ambianceAudioSource);
+        var cassette = cassettePriority ? manager?.audioSourceMusic : null;
+        if (!cassettePriority) Lease(manager?.audioSourceMusic);
+        if (!ReferenceEquals(manager?.audioSourceAmbient, cassette)) Lease(manager?.audioSourceAmbient);
+        if (!ReferenceEquals(store?.musicAudioSource, cassette)) Lease(store?.musicAudioSource);
+        if (!ReferenceEquals(store?.ambianceAudioSource, cassette)) Lease(store?.ambianceAudioSource);
         nativeCaptured = true;
     }
 
@@ -81,18 +99,10 @@ internal sealed partial class RoomAudioRuntime
                 if (!SameTrack(before, lease) || before.Playing ||
                     (lease.Cursor.HasValue && before.Cursor != lease.Cursor.Value))
                 { leases.Remove(lease); continue; }
-                if (!lease.Cursor.HasValue)
-                    throw new InvalidOperationException("原生暂停后的读回未完成，保留原音源凭据。");
-                Exception? failure = null;
-                try { RoomAudioNative.UnPause(lease.Source); }
-                catch (Exception error) { failure = error; }
-                var after = RoomAudioNative.Observe(lease.Source);
-                if (!SameTrack(after, lease) || after.Playing || after.Cursor != lease.Cursor.Value)
-                {
-                    leases.Remove(lease);
-                    if (failure != null) Warn(failure);
-                }
-                else throw failure ?? new InvalidOperationException("原生音源尚未恢复，保留原暂停凭据。");
+                // A failed pause/readback owns only a source, not an invented cursor.
+                // One explicit unpause is sufficient cleanup; failures retain that source.
+                RoomAudioNative.UnPause(lease.Source);
+                leases.Remove(lease);
             }
             catch (Exception error) { failures.Add(error); }
         }

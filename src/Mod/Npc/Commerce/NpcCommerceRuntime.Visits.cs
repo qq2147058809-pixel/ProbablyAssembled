@@ -10,7 +10,7 @@ internal sealed partial class NpcCommerceRuntime
     private static bool Present(PlayerStore store, StoreClientManager manager, string id)
     {
         var current = store.currentClientInstance?.GetClientBlueprint();
-        if (store.isClientArrived && current != null && Core.Clean(current.identifier) == id) return true;
+        if (current != null && Core.Clean(current.identifier) == id) return true;
         foreach (var client in manager.clientStack)
             if (client != null && Core.Clean(client.identifier) == id) return true;
         return false;
@@ -58,18 +58,9 @@ internal sealed partial class NpcCommerceRuntime
         if (!chosen || queued) return;
         var client = NpcSupplier.Create(id);
         RequireSession();
-        try { manager.AddClient(client); }
-        finally
-        {
-            RequireSession();
-            foreach (var actual in manager.clientStack)
-                if (actual != null && actual.ReferenceKey() == client.ReferenceKey())
-                {
-                    data[key] = dayText + ":1:1";
-                    Core.Debug("[深空装机] 已在当日来客队尾加入" + client.displayName + "，第" + dayText + "天。");
-                    break;
-                }
-        }
+        manager.AddClient(client);
+        data[key] = dayText + ":1:1";
+        Core.Debug("[深空装机] 已在当日来客队尾加入" + client.displayName + "，第" + dayText + "天。");
     }
 
     internal void OnShutterOpened(PlayerStore store)
@@ -86,14 +77,15 @@ internal sealed partial class NpcCommerceRuntime
             if (manager == null || manager.clientStack == null || string.IsNullOrEmpty(run) || day < 5) return;
             NpcSupplier.EnsureRegistered();
             var sign = ShowcaseHelper.IsShowcaseContainItemById(NpcItemDefinitions.ComputerSignId);
+            var failures = new System.Collections.Generic.List<Exception>();
             try { ArrangeOne(store, manager, day, run, NpcSupplier.SellerId, SellerDecisionKey, NpcSupplyRules.FirstDay(false),
                 NpcSupplyRules.Chance(false, sign)); }
-            catch (Exception ex) { Core.Log?.Error("安排电脑材料卖家失败：" + ex); }
+            catch (Exception ex) { failures.Add(ex); }
             try { ArrangeOne(store, manager, day, run, NpcSupplier.ThiefId, ThiefDecisionKey, NpcSupplyRules.FirstDay(true),
                 NpcSupplyRules.Chance(true, sign)); }
-            catch (Exception ex) { Core.Log?.Error("安排电脑配件小偷失败：" + ex); }
+            catch (Exception ex) { failures.Add(ex); }
+            if (failures.Count != 0) throw new AggregateException("电脑供应者每日安排未完成。", failures);
         }
-        catch (Exception ex) { Core.Log?.Error("电脑供应者每日安排失败：" + ex); }
         finally { arranging = false; }
     }
 

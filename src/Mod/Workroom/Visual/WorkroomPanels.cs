@@ -28,6 +28,7 @@ internal sealed class WorkroomPanels : IDisposable
     private WorkroomComponentUi components;
     private WorkroomMachineUi machines;
     private WorkroomRecyclingUi recycling;
+    private BatchServicePanel service;
     private Kind kind;
     private bool titleDragging, pointerOwned, placed;
     private int pointerFrame = -1, neutralFrames, escapeFrame = -1;
@@ -35,12 +36,12 @@ internal sealed class WorkroomPanels : IDisposable
     private bool outsidePressed;
     private Vector2 outsideStart;
 
-    internal bool BlocksInput => state.BlocksInput;
+    internal bool BlocksInput => state.BlocksInput || service?.Visible == true;
     internal bool Alive => ReferenceEquals(canvas, null) || (UiElements.Alive(canvas) && (machines?.Alive ?? true) && (recycling?.Alive ?? true));
     internal bool StorageOpen => state.IsOpen && kind == Kind.Storage;
     internal bool ComponentsOpen => components?.Open ?? false;
     internal bool MachinesOpen => machines?.Open ?? false;
-    internal bool PreviewOpen => StorageOpen || ComponentsOpen || MachinesOpen || (recycling?.Open ?? false);
+    internal bool PreviewOpen => service?.Visible == true || StorageOpen || ComponentsOpen || MachinesOpen || (recycling?.Open ?? false);
     internal bool IsDragging => titleDragging || (components?.Dragging ?? false) || (machines?.Dragging ?? false) || (recycling?.Dragging ?? false);
     internal bool OwnsTextInput => (WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState)) || (storage?.OwnsTextInput ?? false) || (recycling?.OwnsTextInput ?? false);
     private bool HitFace(Vector2 point) => state.IsOpen && UiElements.Alive(face) &&
@@ -123,9 +124,9 @@ internal sealed class WorkroomPanels : IDisposable
     }
     internal bool OwnsMousePress
     {
-        get { SamplePointer(); return pointerOwned || OwnsTextInput || HitWindow(Input.mousePosition); }
+        get { if (service?.Visible == true) return true; SamplePointer(); return pointerOwned || OwnsTextInput || HitWindow(Input.mousePosition); }
     }
-    internal bool OwnsScroll => OwnsTextInput || HitWindow(Input.mousePosition) || IsDragging;
+    internal bool OwnsScroll => service?.Visible == true || OwnsTextInput || HitWindow(Input.mousePosition) || IsDragging;
     internal bool OwnsEscape => WorkroomPickerUi.OwnsInput(uiState) || WorkroomAutoFillUi.OwnsInput(uiState) || escapeFrame == Time.frameCount ||
         (PreviewOpen && !(global::ItemMouseDragHandler.current?.Native().isDragging ?? false));
     internal bool HitStorage(Vector2 point) => !(WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState)) && StorageOpen && FrontGroup(point) == 0 && storage.Hit(point);
@@ -215,6 +216,25 @@ internal sealed class WorkroomPanels : IDisposable
         face.transform.SetAsLastSibling();
         canvas.gameObject.SetActive(true);
         if (!storageWasOpen) owner.RoomAudio.Play("storage_open");
+    }
+
+    internal void ShowProductionPicker(ProductionCycleDashboard dashboard)
+    {
+        if (PrepareServicePicker(dashboard.Current)) service.Show(dashboard);
+    }
+
+    internal void OpenBatchService(BatchServiceDashboard dashboard)
+    {
+        if (PrepareServicePicker(dashboard.Current)) service.Show(dashboard);
+    }
+
+    private bool PrepareServicePicker(bool current)
+    {
+        if (!UiElements.Alive(canvas)) Build();
+        if (!uiContext.IsCurrent || !current) return false;
+        service ??= new BatchServicePanel(owner, canvas, reference);
+        canvas.gameObject.SetActive(true);
+        return true;
     }
 
     private void Build()
@@ -309,6 +329,19 @@ internal sealed class WorkroomPanels : IDisposable
     internal void Render(bool inRoom, bool stable, Rect viewport, bool roomDragging)
     {
         if (!UiElements.Alive(canvas)) return;
+        if (service?.Visible == true)
+        {
+            if (stable)
+            {
+                WorkroomView.Fit(reference, viewport);
+                if (Input.GetKeyDown(KeyCode.Escape)) escapeFrame = Time.frameCount;
+                WorkroomPickerUi.UpdateAll(uiState, !roomDragging);
+                service.Update();
+                WorkroomPanelSkin.Update(canvas, !roomDragging);
+                return;
+            }
+            service.Close();
+        }
         WorkroomAssemblySlotUi.SamplePointer(uiState);
         SamplePointer();
         storage.UpdateInput(!roomDragging && !(WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState)) && (!Input.GetMouseButtonDown(0) || FrontGroup(Input.mousePosition) == 0));
@@ -423,6 +456,7 @@ internal sealed class WorkroomPanels : IDisposable
         neutralFrames = 0;
         var cleanup = new OwnedUiCleanup();
         cleanup.Run("panels.auto-fill", () => WorkroomAutoFillUi.Release(uiState));
+        cleanup.Run("panels.service", () => { service?.Close(); service = null; });
         cleanup.Run("panels.picker", () => WorkroomPickerUi.Release(uiState));
         cleanup.Run("panels.highlight", uiState.Highlight.ClearNative);
         cleanup.Run("panels.stop", () => OwnedUiCleanup.DeactivateCanvas(canvas));

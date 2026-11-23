@@ -17,16 +17,6 @@ internal static class UpperBuyerClients
     internal static bool IsBuyer(StoreClient? client) =>
         client != null && (client.IsTag(ClientTag) || Core.Clean(client.identifier) == Id);
 
-    private static StoreClient CreateSafely()
-    {
-        try { return Create(); }
-        catch (Exception ex)
-        {
-            Core.Log?.Error("创建上城区电脑收购商失败，回退原版上城区访客：" + ex);
-            return StoreClientList.CreateUpperLowerVisitorLuxury();
-        }
-    }
-
     internal static StoreClient Create()
     {
         var client = StoreClientList.CreateUpperLowerVisitorLuxury();
@@ -81,11 +71,6 @@ internal static class UpperBuyerClients
     internal static void EnsureRegistered()
     {
         var registry = StoreClientListDict.storeClientDict;
-        if (registry == null)
-        {
-            registry = new System.Collections.Generic.Dictionary<string, System.Func<StoreClient>>();
-            StoreClientListDict.storeClientDict = registry;
-        }
-        registry[Id] = (Func<StoreClient>)CreateSafely;
+        registry[Id] = (Func<StoreClient>)Create;
     }
 }

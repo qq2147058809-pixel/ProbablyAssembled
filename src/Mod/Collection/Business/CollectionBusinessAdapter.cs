@@ -23,6 +23,7 @@ internal sealed partial class CollectionBusinessAdapter
 {
     private readonly WorkroomDriver driver;
     internal CollectionBusinessAdapter(WorkroomDriver driver) { this.driver = driver; }
+    internal bool Enabled => driver.Enabled;
     internal WorkroomStorageState State => driver.Storage.State;
     internal CollectionRewardRuntime Rewards => driver.CollectionRewards;
     internal StoryTransferRuntime Transfers => driver.StoryTransfers;
@@ -32,6 +33,15 @@ internal sealed partial class CollectionBusinessAdapter
         return owner != null && driver.Enabled && State.Ready && driver.Storage.SessionMatches(owner)
             ? new CollectionBusinessContext(owner, driver.Storage.Writer, State.Epoch) : null;
     }
+    internal CollectionBusinessContext? OriginalNightContext(ServerRoomRuntime.NightTicket original,
+        int day, ServerRoomEconomy.DayResult result, IReadOnlyList<ServerRoomEconomy.MachineFact> facts)
+    {
+        if (original.FromDay != day || !ReferenceEquals(original.Plan, result) || !ReferenceEquals(original.Machines, facts) ||
+            !driver.ServerRoom.OwnsNightCompletion(original)) return null;
+        var source = original.Context;
+        var context = new CollectionBusinessContext(source.Owner, source.Writer, source.Epoch);
+        return context.Run == source.Run && context.Slot == source.Slot && IsCurrent(context) ? context : null;
+    }
     internal CollectionBusinessContext? NativeContext()
     {
         var owner = NativeGameAccess.ExistingStore;
@@ -39,7 +49,7 @@ internal sealed partial class CollectionBusinessAdapter
             ? new CollectionBusinessContext(owner, driver.Storage.Writer, State.Epoch) : null;
     }
     internal bool IsCurrent(CollectionBusinessContext context) =>
-        ReferenceEquals(WorkroomDriver.Current, driver) && driver.Enabled &&
+        ReferenceEquals(WorkroomDriver.Current, driver) &&
         ReferenceEquals(NativeGameAccess.ExistingStore, context.Owner) && context.Owner.runID == context.Run &&
         context.Owner.saveSlotId == context.Slot && State.Epoch == context.Epoch &&
         ReferenceEquals(driver.Storage.Writer, context.Writer) && driver.Storage.SessionMatches(context.Owner);
@@ -52,12 +62,6 @@ internal sealed partial class CollectionBusinessAdapter
     {
         RequireCurrent(context);
         return driver.Storage.PrepareExternalCollectionReplacement(records, ledger, context.Epoch, State.Revision);
-    }
-    internal FormalStoragePublication Reprepare(CollectionBusinessContext context, FormalStoragePublication original)
-    {
-        RequireCurrent(context);
-        State.RefreshExternalPublication();
-        return Prepare(context, original.AfterDocument.Items, CollectionStateCodec.Parse(original.AfterDocument.Collection));
     }
     internal void Apply(FormalStoragePublication proof) => driver.Storage.ApplyExternalPublication(proof);
     internal CashRepairOutcome Inspect(CollectionBusinessContext context, FormalStoragePublication proof)
@@ -80,8 +84,12 @@ internal sealed partial class CollectionBusinessAdapter
     internal bool Ordinary(StoreClient client) => !LuoxiStoryRuntime.IsStory(client) && !JiangbaiStoryRuntime.IsStory(client) &&
         !ServerOrdersRuntime.IsDelivery(client) && (Core.Clean(client.identifier) == AssemblerClients.LowerId ||
             AssemblerClients.IsPhoneAssembler(client) || UpperBuyerClients.IsBuyer(client));
+    internal void LeaveGiftVisit(CollectionBusinessContext context, StoreClient client)
+    {
+        if (ClientCurrent(context, client)) DialogUIManager.Instance?.CurrentClientLeave(.5f);
+    }
     internal void Notify(string text) { driver.Storage.NotifyText(text); }
     internal void Wake() => BusinessRuntime.Wake();
     internal void Report(string phase, Exception error)
-    { try { Core.Log?.Warning("收藏来源 " + phase + "：" + error); } catch { } }
+    { Core.Log?.Warning("收藏来源 " + phase + "：" + error); }
 }

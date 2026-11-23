@@ -48,14 +48,7 @@ internal sealed partial class RoomAudioRuntime
     { this.driver = driver; this.facts = facts; }
     private bool Live => attached && driver.Enabled && ReferenceEquals(WorkroomDriver.Current, driver);
     internal bool CleanupPending => cleanupPending;
-    internal bool Active
-    {
-        get
-        {
-            try { return UiElements.Alive(root) && region != WorkroomTransition.Region.Shop; }
-            catch (Exception error) { Fail(error); return false; }
-        }
-    }
+    internal bool Active => UiElements.Alive(root) && region != WorkroomTransition.Region.Shop;
     internal bool OnGameThread => Thread.CurrentThread.ManagedThreadId == mainThread;
     internal int MusicPercent => Percent(musicSetting?.Value ?? 60);
     internal int AmbiencePercent => Percent(ambienceSetting?.Value ?? 35);
@@ -165,18 +158,7 @@ internal sealed partial class RoomAudioRuntime
             !assets.TryLoop(ambienceName, out _) ||
             (region == WorkroomTransition.Region.ServerRoom && !assets.TryLoop("fan_loop", out _))) return;
         if (!nativeCaptured) CaptureNative();
-        var target = Array.FindIndex(music, source => SameClip(source.clip, theme!));
-        var newClip = target < 0;
-        if (newClip)
-        {
-            target = 1 - activeMusic;
-            music[target].Stop();
-            music[target].clip = theme;
-
-        }
-        mix.SelectMusic(target, newClip);
-        activeMusic = target;
-        if (!music[target].isPlaying) music[target].Play();
+        if (!cassettePriority) PlayTheme(theme!);
         var names = new[] { "workroom_loop", "ventilation_loop", "fan_loop" };
         for (var i = 0; i < ambience.Length; i++)
         {
@@ -186,6 +168,20 @@ internal sealed partial class RoomAudioRuntime
             ambience[i].Play();
         }
     }
+    private void PlayTheme(AudioClip theme)
+    {
+        var target = Array.FindIndex(music, source => SameClip(source.clip, theme));
+        var newClip = target < 0;
+        if (newClip)
+        {
+            target = 1 - activeMusic;
+            music[target].Stop();
+            music[target].clip = theme;
+        }
+        mix.SelectMusic(target, newClip);
+        activeMusic = target;
+        if (!music[target].isPlaying) music[target].Play();
+    }
     internal void Tick()
     {
         if (!Live || !OnGameThread || faulted || cleanupPending) return;
@@ -193,6 +189,7 @@ internal sealed partial class RoomAudioRuntime
         {
             if (!UiElements.Alive(root)) return;
             var isPaused = Time.timeScale <= 0 || global::Interactable.isPaused || AudioListener.pause;
+            UpdateCassettePriority();
             priorityTakeover = NativePriority();
             if (paused != isPaused)
             {
@@ -351,11 +348,7 @@ internal sealed partial class RoomAudioRuntime
                 if (UiElements.Alive(root)) RoomAudioNative.DestroyRoot(root!);
                 root = null;
             }
-            catch (Exception error)
-            {
-                if (!UiElements.Alive(root)) root = null;
-                else failures.Add(error);
-            }
+            catch (Exception error) { failures.Add(error); }
         }
         if (ReferenceEquals(root, null))
         {
@@ -395,19 +388,13 @@ internal sealed partial class RoomAudioRuntime
         faulted = true;
         // A failed explicit Reset/Restore already attempted this receipt once.
         // Its original resources remain reachable for the next explicit boundary.
-        if (!cleanupPending)
-            try { Reset(false); }
-            catch (Exception cleanup) { failure = new AggregateException(failure, cleanup); }
+        if (!cleanupPending) Reset(false);
         Warn(failure);
     }
     private void Warn(Exception exception)
     {
-        try
-        {
-            if (NativeGameAccess.Clock < warnAt) return;
-            warnAt = NativeGameAccess.Clock + 5000;
-            Core.Log?.Warning("区域音频暂不可用，玩法继续：" + exception.Message);
-        }
-        catch { } // Diagnostics must never replace a playback/cleanup result.
+        if (NativeGameAccess.Clock < warnAt) return;
+        warnAt = NativeGameAccess.Clock + 5000;
+        Core.Log?.Warning("区域音频暂不可用，玩法继续：" + exception.Message);
     }
 }

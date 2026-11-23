@@ -9,8 +9,17 @@ using UnityEngine.UI;
 namespace PCExpansion;
 
 /// <summary>仿原版网格；只移动保管记录，不创建隐藏原版库存或副本。</summary>
-internal sealed class WorkroomInventoryUi
+internal sealed partial class WorkroomInventoryUi
 {
+    internal static string DragCue(IEnumerable<string> identifiers, bool dropping)
+    {
+        // A selected group plays once; machine bodies retain their native
+        // mechanical handling sound even when moved with smaller components.
+        foreach (var identifier in identifiers)
+            if (ComponentCatalog.IsDedicatedMachine(identifier) || ComponentCatalog.Find(identifier)?.Owner.IsCase == true)
+                return dropping ? "metal_drop" : "metal_drag";
+        return dropping ? "drop" : "pickup";
+    }
     private const float Cell = 17;
     private const float GridLeft = 373, GridTop = 489;
     private const float GridRimWidth = 3;
@@ -72,8 +81,8 @@ internal sealed class WorkroomInventoryUi
     private WorkroomStorageState.Record? hoveredRecord;
     internal bool IsDragging => held != null || groupHeld != null || bandPending;
     internal bool HasSelection => selectionEpoch == owner.Storage.State.Epoch && selected.Count > 0;
-    internal bool OwnsEscape => IsDragging || HasSelection || escapeFrame == Time.frameCount;
-    internal bool OwnsMousePress => grid.activeInHierarchy && (IsDragging || GridPoint(Input.mousePosition).HasValue);
+    internal bool OwnsEscape => IsDragging || HasSelection || SortMenuOpen || escapeFrame == Time.frameCount;
+    internal bool OwnsMousePress => grid.activeInHierarchy && (SortInputHeld || IsDragging || GridPoint(Input.mousePosition).HasValue);
     private Camera? CanvasCamera => canvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : canvas.worldCamera;
 
     private readonly WorkroomUiContext context;
@@ -130,10 +139,14 @@ internal sealed class WorkroomInventoryUi
         PruneSelection();
         PaintSelection();
         PaintCompatibility();
-        if (panels.OwnsTextInput) { ResetClicks(); information.Clear(); return; }
+        if (panels.OwnsTextInput) { CloseSortMenu(); ResetClicks(); information.Clear(); return; }
         if (!interactive || !owner.Storage.State.Ready) { Cancel(); return; }
+        if (UpdateSortMenu()) return;
         var point = panels.HitWindow(Input.mousePosition) ? null : GridPoint(Input.mousePosition);
         var hovered = HoveredRecord(point);
+        if (point.HasValue && hovered == null && !IsDragging && !panels.IsDragging &&
+            !(ItemMouseDragHandler.current?.Native().isDragging ?? false) && Input.GetMouseButtonDown(1))
+        { ShowSortMenu(point.Value); return; }
         if (clickEpoch != owner.Storage.State.Epoch || clickRevision != owner.Storage.State.Revision || clickInteraction != panels.QuickStageToken ||
             Input.GetKeyDown(KeyCode.Escape) || (Input.GetMouseButtonDown(0) && hovered == null)) ResetClicks();
         if (Input.GetKeyDown(KeyCode.Escape) && OwnsEscape)
@@ -176,7 +189,7 @@ internal sealed class WorkroomInventoryUi
         if (itemHeld?.Place != "room" || epoch != owner.Storage.State.Epoch || Input.GetKeyDown(KeyCode.Escape))
         { Cancel(); return; }
         if (!dragging && ((Vector2)Input.mousePosition-pressed).sqrMagnitude > DragThresholdSquared())
-        { dragging = true; owner.RoomAudio.Play("pickup"); }
+        { dragging = true; owner.RoomAudio.Play(DragCue(new[] { itemHeld.Item.Identifier }, false)); }
         var nativeDrag = ItemMouseDragHandler.current;
         var clockwise = Input.GetKeyDown(nativeDrag == null ? KeyCode.E : nativeDrag.rotateCWKey);
         var counterclockwise = Input.GetKeyDown(nativeDrag == null ? KeyCode.Q : nativeDrag.rotateCCWKey);
@@ -230,6 +243,7 @@ internal sealed class WorkroomInventoryUi
                 return;
             }
             ResetClicks();
+            if (ProductionCycleDashboard.TryDropStored(owner, Input.mousePosition, new[] { id }, generation)) return;
             if (onRecycling)
             {
                 uiState.MarkConsumed();
@@ -246,7 +260,8 @@ internal sealed class WorkroomInventoryUi
             {
                 var beforeRevision = owner.Storage.State.Revision;
                 owner.Placement.MoveRoom(id, x, y, generation, orientation);
-                if (owner.Storage.State.Revision != beforeRevision) owner.RoomAudio.Play("drop");
+                if (owner.Storage.State.Revision != beforeRevision)
+                    owner.RoomAudio.Play(DragCue(new[] { itemHeld.Item.Identifier }, true));
             }
             else owner.Storage.NotifyFrom(owner.RoomAudio, "invalid_position");
         }
@@ -273,7 +288,7 @@ internal sealed class WorkroomInventoryUi
     private bool MatFits(string id, int orientation, WorkroomPanels.Kind target)
     {
         var state = owner.Storage.State;
-        if (!uiState.Ready(epoch) || state.PendingRecords.Count != 0 || owner.CashRepair.Pending)
+        if (!uiState.Ready(epoch) || state.PendingRecords.Count != 0)
         { matPreviewRevision = -1; return false; }
         if (matPreviewId != id || matPreviewRevision != state.Revision || matPreviewOrientation != orientation)
         {
@@ -307,7 +322,7 @@ internal sealed class WorkroomInventoryUi
         if (epoch != owner.Storage.State.Epoch || command.Length == 0 || command.Any(item => !item.Unchanged))
         { ReleaseGroup(); ResetClicks(); owner.Storage.NotifyFrom(owner.RoomAudio, "source_changed"); return; }
         if (!groupDragging && ((Vector2)Input.mousePosition - pressed).sqrMagnitude >= DragThresholdSquared())
-        { groupDragging = true; owner.RoomAudio.Play("pickup"); }
+        { groupDragging = true; owner.RoomAudio.Play(DragCue(command.Select(item => item.Item.Identifier), false)); }
         var intoBox = HitBox(panels, Input.mousePosition);
         var onRecycling = panels.HitRecycling(Input.mousePosition);
         var intoRecycling = onRecycling && command.All(item => BatchRecyclingAdapter.Eligible(item.Item));
@@ -369,6 +384,7 @@ internal sealed class WorkroomInventoryUi
                 return;
             }
             ResetClicks();
+            if (ProductionCycleDashboard.TryDropStored(owner, Input.mousePosition, command.Select(item => item.Id).ToArray(), generation)) return;
             if (intoBox || onMat || point.HasValue || panels.HitWindow(Input.mousePosition)) uiState.MarkConsumed();
             if (onRecycling)
             {
@@ -388,7 +404,8 @@ internal sealed class WorkroomInventoryUi
             {
                 var beforeRevision = owner.Storage.State.Revision;
                 if (owner.Placement.MoveGroup(command, dx, dy, generation) &&
-                    owner.Storage.State.Revision != beforeRevision) owner.RoomAudio.Play("drop");
+                    owner.Storage.State.Revision != beforeRevision)
+                    owner.RoomAudio.Play(DragCue(command.Select(item => item.Item.Identifier), true));
                 PruneSelection(); PaintSelection();
             }
             else owner.Storage.NotifyFrom(owner.RoomAudio, "invalid_position");
@@ -516,7 +533,14 @@ internal sealed class WorkroomInventoryUi
         {
             if (!icons.TryGetValue(item.Id, out var view))
             {
-                var root = UiElements.Image(grid.transform, item.Id, new Color(.2f,.27f,.29f,.5f), false).gameObject;
+                var machine = BatchServiceWorkroomHost.IsMachine(item.Item.Identifier);
+                var root = UiElements.Image(grid.transform, item.Id, new Color(.2f,.27f,.29f,.5f), machine).gameObject;
+                if (machine)
+                {
+                    var dropBody = root.AddComponent<MachineDropBody>();
+                    dropBody.RecordId = item.Id;
+                    dropBody.Identifier = item.Item.Identifier;
+                }
                 var image = UiElements.Image(root.transform, "ItemIcon", Color.white, false); image.preserveAspect = true;
                 var count = UiElements.Text(root.transform, "Quantity", "", font, 12, true);
                 UiElements.Place(count.gameObject, 2, 0, 80, 16);
@@ -574,6 +598,7 @@ internal sealed class WorkroomInventoryUi
 
     internal void Cancel()
     {
+        CloseSortMenu();
         ResetGestures(owner.Storage.State.Epoch);
         OwnedUiCleanup.Deactivate(ghostRoot);
         OwnedUiCleanup.Deactivate(groupGhostRoot);
@@ -621,7 +646,13 @@ internal sealed class WorkroomInventoryUi
             now >= clickedAt && now-clickedAt <= threshold &&
             ((Vector2)Input.mousePosition-clickedPosition).sqrMagnitude <= 16)
         {
-            ResetClicks(); information.Clear(); panels.QuickStage(id, generation); return;
+            ResetClicks(); information.Clear();
+            var record = owner.Storage.State.Find(id);
+            if (record?.Item.Identifier == ProductionMaterialCrate.Id) ProductionMaterialCrate.Open(owner, id);
+            else if (record != null && BatchServiceWorkroomHost.IsMachine(record.Item.Identifier))
+                BatchServiceWorkroomHost.Open(owner, id);
+            else if (!BatchServiceWorkroomHost.TryInstallActive(owner, id)) panels.QuickStage(id, generation);
+            return;
         }
         lastClicked = id; clickEpoch = generation; clickRevision = owner.Storage.State.Revision;
         clickInteraction = panels.QuickStageToken;
@@ -648,6 +679,12 @@ internal sealed class WorkroomInventoryUi
         });
         cleanup.Run("inventory.band", () => { OwnedUiCleanup.Deactivate(bandRoot); bandRoot = null!; });
         cleanup.Run("inventory.group", () => { OwnedUiCleanup.Deactivate(groupGhostRoot); groupGhostRoot = null!; });
+        cleanup.Run("inventory.sort", () =>
+        {
+            if (OwnedUiCleanup.IsAlive(sortLayer)) WorkroomPanelSkin.Forget(canvas);
+            OwnedUiCleanup.Deactivate(sortLayer); sortLayer = sortMenu = null;
+            sortInputOwned = false; sortInputFrame = -1; sortNeutralFrames = 0;
+        });
         cleanup.Run("inventory.information", information.Dispose);
         cleanup.ThrowIfFailed();
         canvas = null!; font = null!;

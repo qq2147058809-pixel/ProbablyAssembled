@@ -24,6 +24,11 @@ internal sealed class CollectionNavigation
         return false;
     }
 
+    internal void Step(int direction)
+    {
+        if (Closeup && !Moving) Selected = (Selected + direction + 15) % 15;
+    }
+
     internal void Begin(bool closeup)
     {
         if (Moving || closeup == Closeup) return;

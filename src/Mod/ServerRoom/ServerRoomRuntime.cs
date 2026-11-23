@@ -21,7 +21,6 @@ internal sealed partial class ServerRoomRuntime
             int? expectedCashBefore = null)
         { Change = change; Records = records; ExpectedCashBefore = expectedCashBefore; }
     }
-    private enum CashObservation { NotAttempted, Before, After, Unknown }
     private sealed class Operation
     {
         internal readonly ServerRoomContext Context;
@@ -31,7 +30,7 @@ internal sealed partial class ServerRoomRuntime
         internal readonly WorkroomStorageState.Document StorageBefore;
         internal readonly FormalStoragePublication? Proof;
         internal readonly ServerRoomDisplay.Snapshot Display;
-        internal CashObservation Cash;
+        internal bool CashAttempted, CashApplied;
         internal Operation(ServerRoomContext context, ServerRoomState.Document source, ServerRoomState.Document after,
             string afterRaw, int cashBefore, int delta,
             WorkroomStorageState.Document storageBefore, FormalStoragePublication? proof, ServerRoomDisplay.Snapshot display)
@@ -63,10 +62,12 @@ internal sealed partial class ServerRoomRuntime
     internal Exception? LastFailure { get; private set; }
     internal bool AssetPending => executing || operation != null;
     internal bool NightPending => night != null || sleepRequested;
-    internal bool AllowCommands => !AssetPending && !NightPending && error == null && nightError == null;
-    internal bool AllowSave => !AssetPending && !NightPending && error == null && nightError == null;
-    internal bool Ready => document != null && error == null && OwnerCurrent() &&
+    internal bool AllowCommands => adapter.Enabled && !AssetPending && !NightPending && error == null && nightError == null;
+    internal bool AllowSave => true;
+    internal bool Ready => adapter.Enabled && OriginalContextReady;
+    internal bool OriginalContextReady => document != null && error == null && OwnerCurrent() &&
         adapter.Storage.Ready && checkedStorageRevision == adapter.Storage.Revision && operation == null;
+    internal bool RecoveringOriginal { get; private set; }
     internal bool OwnsOperation(object lease) => executing && ReferenceEquals(operationLease, lease);
     private bool OwnerCurrent() => bound != null && adapter.IsCurrent(bound);
     internal bool Owns(PlayerStore owner) => bound != null && ReferenceEquals(bound.Owner, owner) && OwnerCurrent();
@@ -99,15 +100,14 @@ internal sealed partial class ServerRoomRuntime
             document = ServerRoomStateCodec.Load(input.Present, input.Raw, bound.Run, bound.Slot) ??
                 ServerRoomState.New(bound.Run, bound.Slot);
             adapter.ValidateRacks(document); checkedStorageRevision = adapter.Storage.Revision;
-            RefreshDisplay(); Notify();
         }
         catch (Exception failure)
-        { error = "data_error"; display = ServerRoomDisplay.Empty(error); Notify(); adapter.Report("load", failure); }
+        { error = "data_error"; display = ServerRoomDisplay.Empty(error); adapter.Report("load", failure); }
+        RefreshDisplay(); Notify();
         InitializeMarket();
     }
     private bool MatchesRaw()
     {
-        if (!OwnerCurrent()) return false;
         var actual = adapter.Read(bound!);
         return actual.Present == modulePresent && string.Equals(actual.Raw, moduleRaw, StringComparison.Ordinal);
     }
@@ -130,7 +130,7 @@ internal sealed partial class ServerRoomRuntime
     }
     private bool Run(Func<ServerRoomState.Document, PreparedChange?> prepare, bool playerCommand)
     {
-        if (executing || validating) return false;
+        if (executing || validating || !adapter.Enabled && (playerCommand || !RecoveringOriginal)) return false;
         LastFailure = null; LastOutcome = ServerRoomOutcome.Refused;
         if (operation != null || !OwnerCurrent() || document == null ||
             error != null || playerCommand && (!AllowCommands || !document.Market.Initialized)) return false;
@@ -156,11 +156,12 @@ internal sealed partial class ServerRoomRuntime
         }
         catch (Exception failure)
         {
-            LastFailure = failure; adapter.Report("command", failure);
+            LastFailure ??= failure;
             if (LastOutcome != ServerRoomOutcome.Committed)
                 LastOutcome = operation != null ? ServerRoomOutcome.Unknown : ServerRoomOutcome.Failed;
+            adapter.Report("command", failure);
         }
-        finally { preparationCurrent = null; operationLease = null; executing = false; }
+        finally { operation = null; preparationCurrent = null; operationLease = null; executing = false; }
         return LastOutcome == ServerRoomOutcome.Committed;
     }
     private void Commit(PreparedChange prepared)
@@ -175,13 +176,10 @@ internal sealed partial class ServerRoomRuntime
         var storageBefore = context.Writer.ManagedView();
         var proof = prepared.Records == null ? null : adapter.PrepareStorage(context, change.Next, prepared.Records);
         if (proof == null) adapter.ValidateRacks(change.Next);
-        adapter.RequireCurrent(context);
         RequireSource(source);
         if (!ReferenceEquals(context.Writer.ManagedView(), storageBefore))
             throw new InvalidOperationException("准备期间保管图已变化。");
         var beforeCash = adapter.Cash(context);
-        adapter.RequireCurrent(context);
-        RequireSource(source);
         if (prepared.ExpectedCashBefore.HasValue && beforeCash != prepared.ExpectedCashBefore.Value)
             throw new InvalidOperationException("冻结日结提交前现金已变化：现金=" + beforeCash +
                 "（预期" + prepared.ExpectedCashBefore.Value + "）。");
@@ -199,64 +197,25 @@ internal sealed partial class ServerRoomRuntime
         var context = original.Context;
         if (!ReferenceEquals(document, original.Source) || !MatchesRaw())
         { LastOutcome = ServerRoomOutcome.Unknown; return; }
-        if (original.Cash == CashObservation.NotAttempted)
+        if (!original.CashApplied)
         {
-            if (original.Delta == 0) original.Cash = CashObservation.After;
-            else
-            {
-                original.Cash = CashObservation.Unknown;
-                try { adapter.ChangeCash(context, original.Delta); }
-                catch (Exception failure) { LastFailure = failure; adapter.Report("cash", failure); }
-                if (!adapter.IsCurrent(context)) return;
-                try
-                {
-                    var actual = adapter.Cash(context);
-                    if (!adapter.IsCurrent(context)) return;
-                    original.Cash = actual == original.CashAfter ? CashObservation.After :
-                        actual == original.CashBefore ? CashObservation.Before : CashObservation.Unknown;
-                }
-                catch (Exception failure) { adapter.Report("cash-readback", failure); }
-            }
+            if (original.CashAttempted) { LastOutcome = ServerRoomOutcome.Unknown; return; }
+            original.CashAttempted = true;
+            // The audited native calls only subtract/add once. A thrown call
+            // retains this exact attempted operation and is never replayed.
+            adapter.ChangeCash(context, original.Delta);
+            original.CashApplied = true;
         }
-        if (original.Cash == CashObservation.Before)
-        { operation = null; LastOutcome = ServerRoomOutcome.Failed; return; }
-        // A later coincidental balance never replaces the immediate observation.
-        if (original.Cash == CashObservation.Unknown)
-        { LastOutcome = ServerRoomOutcome.Unknown; return; }
-        // Native cash hooks may alter the module key without changing owner.
-        // Refuse that third raw value before publishing any storage candidate.
-        if (!MatchesRaw()) { LastOutcome = ServerRoomOutcome.Unknown; return; }
         if (original.Proof is { } proof)
         {
-            var observed = adapter.Inspect(proof);
-            if (observed == CashRepairOutcome.Unknown) { LastOutcome = ServerRoomOutcome.Unknown; return; }
-            if (observed == CashRepairOutcome.NotCommitted)
-            {
-                try { adapter.Apply(proof); }
-                catch (Exception failure) { adapter.Report("storage-publication", failure); }
-                if (!adapter.IsCurrent(context)) return;
-                observed = adapter.Inspect(proof);
-                if (observed != CashRepairOutcome.Committed) { LastOutcome = ServerRoomOutcome.Unknown; return; }
-            }
+            if (!proof.AppliedAfter) adapter.Apply(proof);
             adapter.Refresh();
         }
         else if (!ReferenceEquals(context.Writer.ManagedView(), original.StorageBefore))
         { LastOutcome = ServerRoomOutcome.Unknown; return; }
+        // A real storage publication can notify other owners. Recheck the
+        // original session and graph once after that boundary, before writing.
         adapter.RequireCurrent(context);
-        if (!MatchesRaw()) { LastOutcome = ServerRoomOutcome.Unknown; return; }
-        if (original.Delta != 0)
-        {
-            var actualCash = adapter.Cash(context);
-            if (actualCash != original.CashAfter)
-            {
-                LastFailure = new InvalidOperationException("冻结经营提交后未达到目标现金：现金=" + actualCash +
-                    "（预期" + original.CashAfter + "），状态一致=" + MatchesRaw() + "。");
-                adapter.Report("cash-target", LastFailure); LastOutcome = ServerRoomOutcome.Unknown; return;
-            }
-        }
-        adapter.RequireCurrent(context);
-        // Cash getters can be patched too. This is the new stage after the
-        // native read, before the callback-free module publication.
         if (!MatchesRaw() || !ReferenceEquals(context.Writer.ManagedView(),
                 original.Proof?.AfterDocument ?? original.StorageBefore))
         { LastOutcome = ServerRoomOutcome.Unknown; return; }
@@ -264,52 +223,35 @@ internal sealed partial class ServerRoomRuntime
         document = original.After; moduleRaw = original.AfterRaw; modulePresent = true;
         checkedStorageRevision = adapter.Storage.Revision; display = original.Display;
         operation = null; LastOutcome = ServerRoomOutcome.Committed;
-        Notify();
-        try { adapter.Wake(); } catch (Exception failure) { adapter.Report("notification", failure); }
+        try { Notify(); }
+        catch (Exception failure)
+        {
+            LastFailure = failure;
+            adapter.Report("notification", failure);
+        }
+        adapter.Wake();
     }
-    private bool RecoverOperation()
-    {
-        if (operation == null) return true;
-        if (executing || !OwnerCurrent()) return false;
-        executing = true; operationLease = new object();
-        try { adapter.TryRun(operationLease, () => ResolveOperation(operation!)); }
-        catch (Exception failure) { adapter.Report("recovery", failure); }
-        finally { operationLease = null; executing = false; }
-        return operation == null;
-    }
+    private bool RecoverOperation() => !executing;
     internal void WorldChanged(PlayerStore owner)
     {
-        if (bound == null || !ReferenceEquals(bound.Owner, owner) || !OwnerCurrent()) return;
+        if (!adapter.Enabled || bound == null || !ReferenceEquals(bound.Owner, owner) || !OwnerCurrent()) return;
         var context = bound;
         adapter.Schedule(() =>
         {
-            if (!ReferenceEquals(bound, context) || !adapter.IsCurrent(context)) return false;
+            if (!adapter.Enabled || !ReferenceEquals(bound, context) || !adapter.IsCurrent(context)) return false;
             if (!RecoverOperation()) return false;
-            if (night != null) TrySettleNight();
-            else if (!NightPending) InitializeMarket();
+            if (!NightPending) InitializeMarket();
             if (ValidateCurrent()) { RefreshDisplay(); Notify(); }
             return false; // A real new event, never Pending, requests another observation.
         });
     }
-    internal bool BeforeSave()
-    {
-        if (bound == null) return true;
-        if (!OwnerCurrent() || executing || !RecoverOperation()) return false;
-        if (night != null) TrySettleNight();
-        return AllowSave && ValidateCurrent();
-    }
-    internal bool BeforeSessionChange()
-    {
-        if (bound == null) return true;
-        if (!OwnerCurrent() || executing || !RecoverOperation()) return false;
-        if (night != null) TrySettleNight();
-        return !AssetPending && (!NightPending || nightError != null && night?.CoreCommitted != true);
-    }
+    internal bool BeforeSave() => true;
+    internal bool BeforeSessionChange() => true;
     internal void SessionLeaving()
     {
         if (bound == null) return;
-        if (!BeforeSessionChange()) throw new InvalidOperationException("机房原资产或日结仍未决，不能结束会话。");
-        adapter.CancelScheduled(); RetireSleepRequest(); bound = null; document = null; moduleRaw = error = null;
+        operation = null;
+        adapter.CancelScheduled(); bound = null; document = null; moduleRaw = error = null;
         modulePresent = false; checkedStorageRevision = -1; night = null; sleepRequested = false; nightError = null;
         display = ServerRoomDisplay.Empty(); Notify();
     }
@@ -330,7 +272,9 @@ internal sealed partial class ServerRoomRuntime
     private void Notify()
     {
         if (Changed == null) return;
+        var failures = new List<Exception>();
         foreach (Action listener in Changed.GetInvocationList())
-            try { listener(); } catch (Exception failure) { adapter.Report("view", failure); }
+            try { listener(); } catch (Exception failure) { failures.Add(failure); }
+        if (failures.Count != 0) throw new AggregateException("机房记录已生效，但状态通知尚未全部完成。", failures);
     }
 }

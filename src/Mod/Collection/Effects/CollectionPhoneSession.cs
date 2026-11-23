@@ -11,6 +11,7 @@ internal sealed class CollectionPhoneSession
     internal const string Id = "pcrepair.collection.phone.0512";
     private readonly CollectionEffectsRuntime effects;
     private long storageEpoch = -1, generation, callGeneration;
+    private StorePhoneClient? reportedConflict;
     private Dialogue? dialogue;
     private DialoguePhoneUIManager? activeManager;
     private PhoneUIManager? activePhone;
@@ -36,7 +37,7 @@ internal sealed class CollectionPhoneSession
         }
         storageEpoch = projection.Epoch;
         if (projection.Ready && (changedSession || previousUnlock != unlocked) && effects.Owner?.PhoneClientDict is { } contacts)
-            try { Register(contacts); } catch (Exception error) { effects.Report("phone-register", error); }
+            Register(contacts);
     }
 
     private bool Accessible => unlocked && !cleanupPending && effects.IsCurrent && effects.Current.Ready &&
@@ -51,13 +52,19 @@ internal sealed class CollectionPhoneSession
         if (contacts == null) return;
         if (contacts.TryGetValue(Number, out var contact))
         {
+            if (contact == null) throw new InvalidOperationException("0512电话簿记录为空，不能作为普通号码冲突处理。");
             if (!IsOurs(contact))
-            { effects.Report("phone-number", new InvalidOperationException("0512已被其他联系人占用，保留原联系人。")); return; }
+            {
+                if (!ReferenceEquals(reportedConflict, contact))
+                    effects.Report("phone-number/0512/number-conflict", new InvalidOperationException("0512对应入口暂不可用，保留原联系人。"));
+                reportedConflict = contact; return;
+            }
+            reportedConflict = null;
             Sync(contact); return;
         }
         contact = new StorePhoneClient { locID = Id, dialogFuncId = Id,
             phoneClientType = StorePhoneClient.PhoneClientType.Supplier, dialedBefore = false };
-        Sync(contact); contacts.Add(Number, contact);
+        Sync(contact); contacts.Add(Number, contact); reportedConflict = null;
     }
 
     private static void Sync(StorePhoneClient contact)

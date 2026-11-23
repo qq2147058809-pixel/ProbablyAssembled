@@ -10,8 +10,16 @@ internal static class CollectionSaveAdmission
     // Save/storage admission boundary. An untracked first console physical can
     // be registered only after the entire native graph passes uniqueness and
     // custody checks. Existing rewards/identities are never replaced.
-    internal static bool BeforeSave()
+    internal static bool BeforeSave() => Check(false);
+    internal static bool ForNativeSave() => Check(true);
+
+    internal static bool BeforeStore(GameItem selected) => Check(false, selected);
+
+    [ThreadStatic] private static bool removingDuplicates;
+
+    private static bool Check(bool preparingNativeSave, GameItem? selected = null, bool allowRemoval = true)
     {
+        if (removingDuplicates) return false;
         var state = (WorkroomDriver.Current?.Storage ?? throw new InvalidOperationException("库存拥有者尚未接入。")).State;
         try
         {
@@ -25,7 +33,9 @@ internal static class CollectionSaveAdmission
             state.ValidatePersisted();
             var epoch = state.Epoch; var revision = state.Revision;
             var ledger = state.Collection;
+            var persisted = ledger;
             var registered = false;
+            Dictionary<UiReference, (GameItem Item, CollectionLedger.Entry Original)>? duplicates = null;
             var native = new Dictionary<string, Physical>(StringComparer.Ordinal);
             foreach (var root in WorkroomStorage.OwnedRoots())
             {
@@ -56,6 +66,20 @@ internal static class CollectionSaveAdmission
                         entry = ledger.Entries.Single(value => value.TypeId == item.Definition.TypeId);
                         registered = true;
                     }
+                    // Only a previously published identity can authorize deletion.
+                    // A console registration proposed earlier in this scan cannot pick a winner.
+                    if (allowRemoval && entry.EverObtained && entry.NativeId != item.NativeId &&
+                        persisted.Entries.Exists(value => value.TypeId == entry.TypeId))
+                    {
+                        var loose = liveNodes.Find(node => node.ReferenceKey() == item.Custodian &&
+                            node.uniqueId == item.NativeId && CollectionCatalog.Find(Core.Clean(node.identifier))?.TypeId == entry.TypeId);
+                        if (loose != null)
+                        {
+                            duplicates ??= new();
+                            duplicates[item.Custodian] = (loose, entry);
+                            continue;
+                        }
+                    }
                     if (entry.Status != "external" || entry.NativeId != item.NativeId ||
                         entry.Condition != (item.Broken ? "broken" : "intact"))
                         throw new InvalidOperationException("原生收藏实物重复或保管归属未知。");
@@ -70,20 +94,64 @@ internal static class CollectionSaveAdmission
                     else native.Add(entry.TypeId, item);
                 }
             }
-            if (ledger.Entries.Any(entry => entry.Status == "external" && !native.ContainsKey(entry.TypeId)))
-                throw new InvalidOperationException("已取出的收藏实物尚未找到，保留记录并暂停保存。");
             if (!state.SameOwner() || state.Epoch != epoch || state.Revision != revision)
                 throw new InvalidOperationException("检查收藏归属期间存档会话或保管记录发生变化。");
             state.ValidatePersisted();
+            if (duplicates != null)
+            {
+                var removedSelection = selected != null && duplicates.ContainsKey(selected.ReferenceKey());
+                removingDuplicates = true;
+                try
+                {
+                    foreach (var duplicate in duplicates.Values)
+                    {
+                        var original = duplicate.Original;
+                        if (original.Status == "external" && !native.ContainsKey(original.TypeId) ||
+                            original.Status == "owned" && state.Find(original.RecordId) == null)
+                            throw new InvalidOperationException("未找到已登记的收藏原件，保留同款实物。");
+                        RemoveLooseCopy(duplicate.Item, original, state, epoch, revision);
+                    }
+                }
+                finally { removingDuplicates = false; }
+                // Native Expel/Destroy can run other mods. Only the new graph may be admitted.
+                return Check(preparingNativeSave, allowRemoval: false) && !removedSelection;
+            }
             if (registered)
-                state.ReplaceCollections(state.Items.ToList(), ledger, epoch, revision);
+            {
+                if (preparingNativeSave) state.RegisterCollectionsForSave(ledger, epoch, revision);
+                else state.ReplaceCollections(state.Items.ToList(), ledger, epoch, revision);
+            }
             return true;
         }
         catch (Exception error)
         {
-            Core.Log?.Error("收藏保存校验未通过，未改写原记录：" + error.Message);
+            Core.Log?.Error("收藏校验未通过：" + error.Message);
             return false;
         }
+    }
+
+    private static void RemoveLooseCopy(GameItem copy, CollectionLedger.Entry original, WorkroomStorageState state,
+        long epoch, long revision)
+    {
+        var source = copy.parentInventory;
+        if (source == null || NativeInventoryAccess.InventoryKey(source).Length == 0 ||
+            !WorkroomStorage.Contains(source, copy) || !GeneralHelper.IsItemOwned(copy))
+            throw new InvalidOperationException("重复收藏未处于可移出的玩家库存。");
+        var snapshot = WorkroomItemCodec.Capture(copy, out var nodes);
+        var copyId = copy.uniqueId;
+        if (!WorkroomItemCodec.IsUnassembledSingle(snapshot) || CollectionCatalog.Find(snapshot.Identifier)?.TypeId != original.TypeId ||
+            snapshot.Nodes[0].UniqueId != copyId || copyId == original.NativeId || !Current() || !WorkroomStorage.Contains(source, copy))
+            throw new InvalidOperationException("重复收藏不是可单独销毁的同款实物。");
+
+        var candidate = new WorkroomItemCodec.Candidate { Root = copy, Nodes = nodes };
+        var detached = WorkroomTransferProtocol.Detach(() => source.Expel(copy),
+            () => WorkroomStorage.Contains(source, copy), () => copy.parentInventory != null);
+        if (!Current() || detached.State != WorkroomTransferProtocol.DetachState.Detached)
+            throw new InvalidOperationException("重复收藏移出库存未完成。", detached.Failure);
+        WorkroomItemCodec.Destroy(candidate);
+        Core.Log?.Msg($"已清除重复收藏 {original.TypeId}（{copyId}），保留登记原件 {original.NativeId}。");
+
+        bool Current() => state.SameOwner() && state.Epoch == epoch && state.Revision == revision;
     }
 
     private readonly struct Physical

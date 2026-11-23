@@ -3,12 +3,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Reflection.Emit;
 using HarmonyLib;
 using SaveAttempt = PCExpansion.NativeSaveRuntime.SaveAttempt;
 using LoadAttempt = PCExpansion.NativeSaveRuntime.LoadAttempt;
 using TransitionAttempt = PCExpansion.NativeSaveRuntime.TransitionAttempt;
-using SaveRefusedException = PCExpansion.NativeSaveRuntime.SaveRefusedException;
 
 namespace PCExpansion;
 
@@ -32,9 +30,15 @@ internal static class NativeSaveHooks
         internal TransitionAttempt? Transition;
         internal IDisposable? Decode;
         internal bool Flag;
+        private readonly object sessionToken;
+        internal object? InitialOperation;
+        internal bool IsCurrent => Runtime.OwnsDriver &&
+            ReferenceEquals(Load?.SessionToken ?? sessionToken, Runtime.SessionToken);
+        internal bool IsCurrentInitial => IsCurrent && ReferenceEquals(InitialOperation, Runtime.InitialOperation);
         internal Call(NativeSaveRuntime runtime, bool saving = false, bool loading = false)
         {
-            Runtime = runtime; previous = currentCall; previousSave = saveCall; previousLoad = loadCall;
+            Runtime = runtime; sessionToken = runtime.SessionToken; InitialOperation = runtime.InitialOperation;
+            previous = currentCall; previousSave = saveCall; previousLoad = loadCall;
             currentCall = this;
             if (saving) saveCall = this;
             if (loading) loadCall = this;
@@ -58,29 +62,18 @@ internal static class NativeSaveHooks
         var runtime = Active;
         if (currentCall != null && !ReferenceEquals(currentCall.Runtime, runtime))
         {
-            currentCall.Runtime.Report("原生保存/加载调用尚未退出，已拒绝另一Driver的重入。");
-            return false;
+            currentCall.Runtime.Report("忽略已退役Driver的迟到模组回调；原版流程继续。");
+            return true;
         }
+        // An explicit same-Driver load may open a new call domain. Other late
+        // callbacks retain their old identity and cannot borrow the new session.
+        if (!loading && currentCall != null && !currentCall.IsCurrent) return true;
         if (runtime?.Enabled != true) return true;
         call = new Call(runtime, saving, loading);
         return true;
     }
-    private static void MarkLoadMutation() => loadCall?.Runtime.MarkLoadMutation();
-    private static void BeforeRotation(PlayerStore store)
-    {
-        if (saveCall != null) saveCall.Runtime.BeforeRotation(store);
-        else if (Active?.Enabled == true) throw new SaveRefusedException();
-    }
-    private static void RememberRotation(string? history) => saveCall?.Runtime.RememberRotation(history);
-    // Deliberate refusal must bypass the game's quarantine-and-rewrite catch.
-    private static void RethrowRefusal(Exception error) { if (error is SaveRefusedException) throw error; }
     private static MethodInfo Native(string name) => AccessTools.DeclaredMethod(typeof(PlayerStore), name, Type.EmptyTypes)
         ?? throw new MissingMethodException(typeof(PlayerStore).FullName, name);
-    private static MethodInfo Helper(string name) => AccessTools.DeclaredMethod(typeof(NativeSaveHooks), name)
-        ?? throw new MissingMethodException(typeof(NativeSaveHooks).FullName, name);
-    private static MethodInfo SaveClosure() => typeof(PlayerStore).GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic)
-        .SelectMany(type => type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
-        .Single(method => method.Name == "<SaveGame>b__0" && method.ReturnType == typeof(void) && method.GetParameters().Length == 0);
     private static IEnumerable<MethodInfo> TransitionTargets()
     {
         var targets = new[]
@@ -93,7 +86,7 @@ internal static class NativeSaveHooks
             (typeof(SceneSwitcher), "StartGame", Type.EmptyTypes)
         };
         foreach (var target in targets)
-            yield return AccessTools.DeclaredMethod(target.Item1, target.Item2, target.Item3)
+            yield return (MethodInfo)ModReflect.Target(target.Item1, target.Item2, target.Item3)
                 ?? throw new MissingMethodException(target.Item1.FullName, target.Item2);
     }
 
@@ -101,24 +94,22 @@ internal static class NativeSaveHooks
     {
         var targets = new[]
         {
-            (Native("PreLoadStore"), typeof(PreloadPatch)),
-            (Native("StartNewGame"), typeof(SessionPatch)), (Native("LoadGame"), typeof(SessionPatch)),
-            (Native("LoadGame"), typeof(LoadMutationPatch)),
-            (Native("Reset"), typeof(MenuResetPatch)),
-            (Native("InitialSave"), typeof(InitialPatch)), (Native("SaveGame"), typeof(SavePatch)),
-            (Native("WriteSlotFile"), typeof(WritePatch)), (SaveClosure(), typeof(RotationPatch)),
-            (AccessTools.DeclaredMethod(typeof(PlayerStore), "DecodeSaveItem", new[] { typeof(string), typeof(GameInventory) }), typeof(DecodePatch)),
-            (AccessTools.DeclaredMethod(typeof(ModHook), "FireOnGameLoadedEarly", Type.EmptyTypes), typeof(EarlyPatch)),
-            (AccessTools.DeclaredMethod(typeof(ModHook), "FireOnGameLoadedLate", Type.EmptyTypes), typeof(LatePatch))
+            (Native("StartNewGame"), typeof(SessionPatch).GetMethods(BindingFlags.Static | BindingFlags.NonPublic)), (Native("LoadGame"), typeof(SessionPatch).GetMethods(BindingFlags.Static | BindingFlags.NonPublic)),
+            (Native("Reset"), typeof(MenuResetPatch).GetMethods(BindingFlags.Static | BindingFlags.NonPublic)),
+            (Native("InitialSave"), typeof(InitialPatch).GetMethods(BindingFlags.Static | BindingFlags.NonPublic)), (Native("SaveGame"), typeof(SavePatch).GetMethods(BindingFlags.Static | BindingFlags.NonPublic)),
+            (Native("WriteSlotFile"), typeof(WritePatch).GetMethods(BindingFlags.Static | BindingFlags.NonPublic)),
+            (AccessTools.DeclaredMethod(typeof(PlayerStore), "DecodeSaveItem", new[] { typeof(string), typeof(GameInventory) }), typeof(DecodePatch).GetMethods(BindingFlags.Static | BindingFlags.NonPublic)),
+            (AccessTools.DeclaredMethod(typeof(ModHook), "FireOnGameLoadedEarly", Type.EmptyTypes), typeof(EarlyPatch).GetMethods(BindingFlags.Static | BindingFlags.NonPublic)),
+            (AccessTools.DeclaredMethod(typeof(ModHook), "FireOnGameLoadedLate", Type.EmptyTypes), typeof(LatePatch).GetMethods(BindingFlags.Static | BindingFlags.NonPublic))
         };
-        foreach (var target in targets.Concat(TransitionTargets().Select(method => (method, typeof(TransitionPatch)))))
+        foreach (var target in targets.Concat(TransitionTargets().Select(method => (method, typeof(TransitionPatch).GetMethods(BindingFlags.Static | BindingFlags.NonPublic)))))
         {
             var installed = Harmony.GetPatchInfo(target.Item1);
             var methods = installed == null ? Array.Empty<MethodInfo>() : installed.Prefixes.Concat(installed.Postfixes)
                 .Concat(installed.Transpilers).Concat(installed.Finalizers).Select(patch => patch.PatchMethod).ToArray();
-            foreach (var method in target.Item2.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
+            foreach (var method in target.Item2
                 .Where(method => method.Name is "Prefix" or "Postfix" or "Transpiler" or "Finalizer"))
-                if (!methods.Contains(method)) throw new InvalidOperationException("保存门禁补丁未完整安装：" + target.Item2.Name + "." + method.Name);
+                if (!methods.Contains(method)) throw new InvalidOperationException("存档接入补丁未完整安装：" + method.DeclaringType!.Name + "." + method.Name);
         }
     }
 
@@ -139,15 +130,7 @@ internal static class NativeSaveHooks
             finally { __state.Dispose(); }
         }
     }
-    [HarmonyPatch]
-    private static class PreloadPatch
-    {
-        private static MethodBase TargetMethod() => Native("PreLoadStore");
-        private static bool Prefix(out Call? __state) => Capture(out __state);
-        private static void Postfix(PlayerStore __result, Call? __state) => __state?.Runtime.CheckPreload(__result);
-        private static Exception? Finalizer(Exception? __exception, Call? __state)
-        { __state?.Dispose(); return __exception; }
-    }
+
     [HarmonyPatch]
     private static class SessionPatch
     {
@@ -165,32 +148,7 @@ internal static class NativeSaveHooks
             finally { __state.Dispose(); }
         }
     }
-    [HarmonyPatch]
-    private static class LoadMutationPatch
-    {
-        private static MethodBase TargetMethod() => Native("LoadGame");
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
-        {
-            var field = AccessTools.DeclaredField(typeof(PlayerStore), "saveSlotId")
-                ?? throw new MissingFieldException(typeof(PlayerStore).FullName, "saveSlotId");
-            var writes = 0;
-            foreach (var instruction in instructions)
-            {
-                if (instruction.opcode == OpCodes.Stfld && Equals(instruction.operand, field))
-                {
-                    if (++writes == 1)
-                    {
-                        var marker = new CodeInstruction(OpCodes.Call, Helper(nameof(MarkLoadMutation)));
-                        marker.labels.AddRange(instruction.labels); instruction.labels.Clear();
-                        marker.blocks.AddRange(instruction.blocks); instruction.blocks.Clear();
-                        yield return marker;
-                    }
-                }
-                yield return instruction;
-            }
-            if (writes != 3) throw new InvalidOperationException("正式版LoadGame首个原生修改标记结构与已审计版本不符。");
-        }
-    }
+
     [HarmonyPatch]
     private static class MenuResetPatch
     {
@@ -217,12 +175,15 @@ internal static class NativeSaveHooks
         private static bool Prefix(PlayerStore __instance, out Call? __state)
         {
             if (!Capture(out __state)) return false;
-            return __state == null || __state.Runtime.BeginInitialSave(__instance, out __state.Flag);
+            if (__state == null) return true;
+            var allowed = __state.Runtime.BeginInitialSave(__instance, out __state.Flag);
+            if (__state.Flag) __state.InitialOperation = __state.Runtime.InitialOperation;
+            return allowed;
         }
         private static Exception? Finalizer(Exception? __exception, Call? __state, PlayerStore __instance)
         {
             if (__state == null) return __exception;
-            try { return __state.Runtime.EndInitialSave(__exception, __state.Flag, __instance); }
+            try { return __state.IsCurrentInitial ? __state.Runtime.EndInitialSave(__exception, __state.Flag, __instance) : __exception; }
             finally { __state.Dispose(); }
         }
     }
@@ -254,10 +215,10 @@ internal static class NativeSaveHooks
     private static class DecodePatch
     {
         [HarmonyPriority(Priority.First)]
-        private static bool Prefix(PlayerStore __instance, out Call? __state)
+        private static bool Prefix(PlayerStore __instance, out Call? __state, ref string __0)
         {
             if (!Capture(out __state)) return false;
-            if (__state != null) __state.Runtime.BeginDecode(__instance, out __state.Decode);
+            if (__state != null) __state.Runtime.BeginDecode(__instance, out __state.Decode, ref __0);
             return true;
         }
         private static Exception? Finalizer(Exception? __exception, Call? __state)
@@ -277,24 +238,7 @@ internal static class NativeSaveHooks
             if (!Capture(out __state, saving: true)) return false;
             return __state == null || __state.Runtime.BeginSave(__instance, out __state.Save);
         }
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
-        {
-            var found = 0;
-            foreach (var instruction in instructions)
-            {
-                if (instruction.blocks.Any(block => block.blockType == ExceptionBlockType.BeginCatchBlock && block.catchType == typeof(Exception)))
-                {
-                    var first = new CodeInstruction(OpCodes.Dup);
-                    first.labels.AddRange(instruction.labels); instruction.labels.Clear();
-                    first.blocks.AddRange(instruction.blocks); instruction.blocks.Clear();
-                    yield return first;
-                    yield return new CodeInstruction(OpCodes.Call, Helper(nameof(RethrowRefusal)));
-                    found++;
-                }
-                yield return instruction;
-            }
-            if (found != 1) throw new InvalidOperationException("正式版SaveGame通用异常处理结构与已审计版本不符。");
-        }
+
         private static Exception? Finalizer(Exception? __exception, Call? __state)
         {
             if (__state == null) return __exception;
@@ -314,36 +258,10 @@ internal static class NativeSaveHooks
         }
         private static void Postfix(Call? __state, bool __runOriginal)
         {
-            if (__state != null) __state.Runtime.EndWrite(__state.Flag && __runOriginal);
+            if (__state?.IsCurrentInitial == true) __state.Runtime.EndWrite(__state.Flag && __runOriginal);
         }
         private static Exception? Finalizer(Exception? __exception, Call? __state)
         { __state?.Dispose(); return __exception; }
     }
-    [HarmonyPatch]
-    private static class RotationPatch
-    {
-        private static MethodBase TargetMethod() => SaveClosure();
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
-        {
-            var method = SaveClosure();
-            var field = method.DeclaringType!.GetField("<>4__this", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-                ?? throw new MissingFieldException(method.DeclaringType.FullName, "<>4__this");
-            yield return new CodeInstruction(OpCodes.Ldarg_0);
-            yield return new CodeInstruction(OpCodes.Ldfld, field);
-            yield return new CodeInstruction(OpCodes.Call, Helper(nameof(BeforeRotation)));
-            var found = 0;
-            foreach (var instruction in instructions)
-            {
-                yield return instruction;
-                if (instruction.opcode == OpCodes.Call && instruction.operand is MethodInfo called &&
-                    called.DeclaringType == typeof(SaveFiles) && called.Name == "RotateIntoHistory")
-                {
-                    yield return new CodeInstruction(OpCodes.Dup);
-                    yield return new CodeInstruction(OpCodes.Call, Helper(nameof(RememberRotation)));
-                    found++;
-                }
-            }
-            if (found != 1) throw new InvalidOperationException("正式版保存闭包轮转结构与已审计版本不符。");
-        }
-    }
+
 }

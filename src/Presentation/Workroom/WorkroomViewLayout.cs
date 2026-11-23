@@ -28,6 +28,15 @@ internal static class WorkroomViewLayout
             new(height, width, flipped ? -1 : 1, orientation * 90);
     internal static (float X, float Y) ClampWindow(float x, float y, float width, float height) =>
         (Clamp(x, 0, 1280-width), Clamp(y, -720+height, 0));
+    internal static (float X, float Y) PlacePickerBeside(float machineLeft, float machineRight, float machineTop,
+        float width, float height)
+    {
+        const float gap = 6;
+        var rightSpace = 1280 - machineRight;
+        var useRight = rightSpace >= width + gap || machineLeft < width + gap && rightSpace >= machineLeft;
+        var x = useRight ? machineRight + gap : machineLeft - gap - width;
+        return ClampWindow(x, machineTop, width, height);
+    }
     private static float Clamp(float value, float minimum, float maximum) =>
         value < minimum ? minimum : value > maximum ? maximum : value;
     internal static Frame Workbench(int kind) => kind switch

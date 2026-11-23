@@ -54,10 +54,10 @@ internal static class WorkroomPanelSkin
         label.color = new Color(Ink.r, Ink.g, Ink.b, alpha);
     }
     // Explicit opt-in: legacy callers and the first-round Secondary branch are unchanged.
-    internal static void Style(GameObject root, SkinStyle style, bool pill = false)
+    internal static void Style(GameObject root, SkinStyle style, bool pill = false, int? explicitRadius = null)
     {
         if (!bindings.TryGetValue(root.ReferenceKey(), out var binding) || binding.Slot || binding.Museum) return;
-        var radius = pill ? Math.Min(16, (int)(UiElements.Rect(root).rect.height / 2)) : 6;
+        var radius = explicitRadius ?? (pill ? Math.Min(16, (int)(UiElements.Rect(root).rect.height / 2)) : 6);
         if (binding.Style == style && binding.StyleRadius == radius) return;
         binding.Style = style; binding.StyleRadius = radius;
         UiSurfaceAssets.Fill(binding.Face, radius);

@@ -70,7 +70,7 @@ internal static class CollectionBusinessHooks
         private static IEnumerable<MethodBase> TargetMethods()
         {
             foreach (var name in new[] { nameof(PlayerStore.BuyItem), nameof(PlayerStore.BuyItemFromTable), nameof(PlayerStore.SellItem) })
-                yield return AccessTools.DeclaredMethod(typeof(PlayerStore), name,
+                yield return ModReflect.Target(typeof(PlayerStore), name,
                     name == nameof(PlayerStore.BuyItemFromTable) ? Type.EmptyTypes : new[] { typeof(GameItem) })
                     ?? throw new MissingMethodException("PlayerStore." + name);
         }
@@ -115,7 +115,7 @@ internal static class CollectionBusinessHooks
             var owner = WorkroomDriver.Current?.CollectionBusiness;
             if (owner == null) return;
             try { owner.AttachDialogue(ref __0); }
-            catch (Exception error) { owner.Report("dialogue-entry", error); }
+            catch (Exception error) { owner.Report("dialogue-attach", error); }
         }
     }
 }

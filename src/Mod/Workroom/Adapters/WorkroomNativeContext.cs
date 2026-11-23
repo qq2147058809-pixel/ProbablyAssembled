@@ -18,7 +18,9 @@ internal static class WorkroomNativeContext
              (WorkroomDriver.Current?.InputLease.LeaseHeld == true && WorkroomDriver.Current.InputLease.SameStore())) ? store : null;
     }
 
-// Native shop inventories remain alive outside. Admission follows the
+    private static long nextAdmissionErrorAt;
+
+    // Native shop inventories remain alive outside. Admission follows the
     // actual map/scene state, including both sides of a location transition.
     // Identity recovery uses Inventories directly and must not use this gate.
     internal static bool InventoryTransferAllowed()
@@ -32,7 +34,16 @@ internal static class WorkroomNativeContext
                 (map.UIScavengingPanel == null || !map.UIScavengingPanel.activeInHierarchy) &&
                 (map.scavengingScene == null || !map.scavengingScene.activeInHierarchy);
         }
-        catch { return false; }
+        catch (Exception ex)
+        {
+            var now = NativeGameAccess.Clock;
+            if (now >= nextAdmissionErrorAt)
+            {
+                nextAdmissionErrorAt = now + 10000;
+                Core.Log?.Warning("工作间无法读取原版位置或界面状态，本次禁止转移：" + ex);
+            }
+            return false;
+        }
     }
 
     internal static bool EventsReady(EventSystem events) => events != null &&

@@ -45,6 +45,10 @@ internal static class ItemSprites
         var item = ComponentCatalog.Find(name);
         return item == null ? null : Read(name, name.Substring("pcrepair.".Length), item.Owner.Width);
     }
+    // A page illustration uses a fixed UI rectangle. Keep its PPU and cache entry
+    // separate from the inventory sprite for the same embedded artwork.
+    internal static Sprite HandbookArtwork(string artwork) => Read("handbook/" + artwork, artwork, 2);
+
     internal static Sprite? PartArtwork(string artwork, int width)
     {
         if (typeof(ItemSprites).Assembly.GetManifestResourceInfo("PCExpansion.Assets." + artwork + ".png") == null) return null;
@@ -108,10 +112,25 @@ internal static class ItemSprites
         if (definition != null) { resource = CollectionArtworkName(identifier); width = definition.Width; return true; }
         (resource, width) = identifier switch
         {
+            ProductionCycleMachine.MillId => ("parts_mill_idle", 3),
+            ProductionCycleMachine.PackagerId => ("chip_packager_idle", 3),
+            "pcrepair.case_former" => ("case_former_idle", 3),
+            "pcrepair.component_scanner" => ("component_scanner_idle", 3),
+            ProductionMaterialCrate.Id => ("material_supply_crate", 3),
+            ProductionCatalog.GpuDie => ("gpu_die", 1),
+            ProductionCatalog.SsdControllerDie => ("ssd_controller_die", 1),
+            ProductionCatalog.MemoryDie => ("memory_die", 1),
+            "pcrepair.unlidded_cpu_t1" => ("unlidded_cpu_t1", 2),
+            "pcrepair.unlidded_cpu_t2" or "pcrepair.unlidded_cpu_t3" or "pcrepair.unlidded_cpu_t4" => ("unlidded_cpu_t2_t4", 2),
+            "pcrepair.unlidded_cpu_t5" => ("unlidded_cpu_t5", 2),
+            BatchServiceMachine.Id => ("batch_service_tool_idle", 4),
+            BatchServiceMachine.DeepModuleId => ("deep_disassembly_module", 2),
             NpcItemDefinitions.ContactCardId or NpcItemDefinitions.ContactCardSpriteKey => ("contact_card_0504", 2),
             MysteriousContactCard.Id or MysteriousContactCard.SpriteKey => ("contact_card_27571", 1),
             NpcItemDefinitions.ComputerSignId or NpcItemDefinitions.ComputerSignSpriteKey => ("computer_sign", 2),
-            ComputerManual.Id or ComputerManual.SpriteKey => ("computer_manual_icon", 2),
+            HandbookIds.Assembly => ("handbook_cover_a", 2),
+            HandbookIds.Server => ("handbook_cover_b", 2),
+            HandbookIds.Machine => ("handbook_cover_c", 2),
             SeizureBoxes.LargeId or SeizureBoxes.LargeSpriteKey => ("security_seizure_large", 10),
             SeizureBoxes.SmallId or SeizureBoxes.SmallSpriteKey => ("security_seizure_small", 5),
             AssemblerClients.LowerSpriteKey => ("lower_assembler", 18),

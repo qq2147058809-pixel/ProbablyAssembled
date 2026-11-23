@@ -50,10 +50,29 @@ internal sealed partial class CollectionBusinessAdapter
     {
         if (item.Nodes.Count != 1) return false;
         var node = item.Nodes[0];
-        var separate = node.Machine == null && node.SlotItems.Count == 0 &&
+        // Removing the last rack part retains a valid, empty V3 envelope.
+        // Both that chassis and a never-assembled chassis satisfy this quest.
+        var separate = node.SlotItems.Count == 0 &&
+            (node.Machine == null || required == "pcrepair.server_case_t4" &&
+                node.Machine.Kind == ServerRoomMachine.Server && node.Machine.Parts.Count == 0) &&
             (required != "pcrepair.server_case_t4" || node.Composition == null);
         return CollectionQuestRules.ServerPartMatches(required, item.Identifier, item.Count,
             CollectionProtection.Contains(item), WorkroomComponentAssembly.Intact(item), separate,
             required == "pcrepair.component_ram_t4" ? WorkroomComponentAssembly.Capacity(item) : 0);
+    }
+
+    internal bool AssembledServerMatches(WorkroomItemCodec.Snapshot item)
+    {
+        if (item.Identifier != "pcrepair.server_case_t4" || item.Count != 1 || item.Nodes.Count != 1 ||
+            CollectionProtection.Contains(item) || !WorkroomComponentAssembly.Intact(item)) return false;
+        var node = item.Nodes[0];
+        if (node.SlotItems.Count != 0 || node.Composition != null || node.Machine is not { } machine ||
+            machine.Kind != ServerRoomMachine.Server || machine.Parts.Count != 2) return false;
+        ServerRoomMachine.ValidateInfo(machine, node.Identifier, node.UniqueId);
+        return ServerPartMatches("pcrepair.server_case_t4", machine.Body) &&
+            machine.Parts.Count(part => part.Kind == "cpu" && part.Index == 0 &&
+                ServerPartMatches("pcrepair.component_cpu_t4", part.Item)) == 1 &&
+            machine.Parts.Count(part => part.Kind == "ram" && part.Index == 0 &&
+                ServerPartMatches("pcrepair.component_ram_t4", part.Item)) == 1;
     }
 }

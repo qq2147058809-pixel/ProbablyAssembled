@@ -17,6 +17,8 @@ internal static class WorkroomStateMapping
         internal readonly Dictionary<string, Record> Records = new(StringComparer.Ordinal);
         internal readonly Dictionary<string, Record> Slots = new(StringComparer.Ordinal);
         internal readonly Dictionary<int, Record> Racks = new();
+        internal readonly HashSet<int> NativeIdentities = new();
+        internal readonly HashSet<string> StoredIdentifiers = new(StringComparer.Ordinal);
         internal readonly List<Record> Room = new(), Pending = new();
         internal readonly bool[] RoomOccupancy = new bool[WorkroomStorageState.Columns * WorkroomStorageState.Rows];
         internal readonly Record[] Catalog, CollectionItems;
@@ -54,6 +56,9 @@ internal static class WorkroomStateMapping
         foreach (var record in document.Items)
         {
             candidate.Records.Add(record.Id, record);
+            var facts = ItemSnapshotFacts.Get(record.Item);
+            candidate.NativeIdentities.UnionWith(facts.Identities);
+            candidate.StoredIdentifiers.UnionWith(facts.Identifiers);
             if (record.Place == "slot") candidate.Slots.Add(record.Slot, record);
             if (record.Place == "rack" && WorkroomStorageState.TryRackIndex(record.Slot, out var index))
                 candidate.Racks.Add(index, record);

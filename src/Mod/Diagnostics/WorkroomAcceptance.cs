@@ -90,7 +90,7 @@ internal sealed class WorkroomAcceptance
     {
         "native_factory_store", "native_take_restore", "duplicate_take", "store_and_room",
         "mat_route_and_split", "missing_and_wrong_slot", "autofill_and_assemble",
-        "repeat_split_same_parts", "cash_repair_once", "material_missing_refused",
+        "repeat_split_same_parts", "rotor_material_repair_once", "material_missing_refused",
         "material_repair", "mixed_recycling", "duplicate_recycling", "catalog_read_only",
         "machine_body_missing_refused", "machine_high_tier_refused", "machine_body_material_repair",
         "layered_board_assembly", "layered_case_assembly", "layered_native_roundtrip",
@@ -265,30 +265,37 @@ internal sealed class WorkroomAcceptance
                 Assert(Record(gpu).Place == "box", "组装成品未实际存箱。");
                 return "第二次拆装仍是原根和同四子件；成品已留箱。";
             });
-            Step(owner, report, log, "cash_repair_once", () =>
+            Step(owner, report, log, "rotor_material_repair_once", () =>
             {
                 rotor = CreateStored(owner, report, identities, "pcrepair.fan_rotor_t1_broken");
+                var wire = CreateStored(owner, report, identities, "wire");
                 StageProcessing(owner, report, rotor);
                 var source = Record(rotor); var expectedIds = WorkroomItemCodec.Identities(source.Item).ToArray();
+                var intact = WorkroomComponentParts.IntactValue(source.Item);
                 var quote = ProcessingView(PartProcessingMode.Repair);
                 var before = owner.GetCash();
-                Assert(quote.Allowed && quote.CashFee == 6 && quote.Cash == before && source.Item.Broken && source.Item.Value == 5,
-                    "T1坏转子真实现金维修报价不符（完好25，费用6）。");
-                report["CashReceipt"] = new JObject { ["NativeId"] = rotor, ["Before"] = before, ["Fee"] = 6, ["State"] = "Paying" };
-                Before(owner, report, "commit_cash_repair");
+                Assert(quote.Allowed && quote.CashFee == null && quote.Cash == before && source.Item.Broken &&
+                    quote.Token!.Plan.Materials.Count == 1 && quote.Token.Plan.Materials[0].Id == "wire" &&
+                    quote.Token.Plan.Materials[0].Required == 1 && quote.Token.Plan.Materials[0].Owned == 1,
+                    "T1坏转子未按实际电线一单位报价。");
+                report["RepairReceipt"] = new JObject { ["NativeId"] = rotor, ["MaterialNativeId"] = wire,
+                    ["Before"] = before, ["Fee"] = 0, ["State"] = "Consuming" };
+                Before(owner, report, "commit_rotor_material_repair");
                 ConfirmProcessing(PartProcessingMode.Repair);
                 var repaired = Record(rotor);
-                Assert(!repaired.Item.Broken && repaired.Item.Identifier == "pcrepair.fan_rotor_t1" && repaired.Item.Value == 25 &&
-                    WorkroomItemCodec.Identities(repaired.Item).SequenceEqual(expectedIds) && owner.GetCash() == before - 6 && !(driver.CashRepair.Pending),
-                    "现金维修未确认同一原件、完好状态及单次6元实扣。");
-                var receipt = (JObject)report["CashReceipt"]!;
+                Assert(!repaired.Item.Broken && repaired.Item.Identifier == "pcrepair.fan_rotor_t1" && repaired.Item.Value == intact &&
+                    WorkroomItemCodec.Identities(repaired.Item).SequenceEqual(expectedIds) && owner.GetCash() == before &&
+                    !State.Items.Any(record => WorkroomItemCodec.Identities(record.Item).Contains(wire)) &&
+                    State.Collection.Progress.Repaired.Contains(rotor),
+                    "材料维修未确认同一原件、电线单次消耗、维修进度及现金不变。");
+                var receipt = (JObject)report["RepairReceipt"]!;
                 receipt["After"] = owner.GetCash(); receipt["State"] = "Committed";
                 StageProcessing(owner, report, rotor); // Restage through the real command after optional automatic return.
                 RefusedUnchanged(owner, report, () => ConfirmProcessing(PartProcessingMode.Repair),
                     () => !Record(rotor).Item.Broken && !ProcessingView(PartProcessingMode.Repair).Allowed);
                 Before(owner, report, "return_repaired_rotor");
                 Assert(driver.Placement.ReturnSlots(new[] { WorkroomComponentAssembly.Disassembly }, State.Epoch), "已修转子归还失败。");
-                return "同一坏转子5→25，PayMoney真实扣6；完好件重复维修拒绝且无重复扣款。";
+                return "同一坏转子修复只耗一单位电线且现金不变；完好件重复维修拒绝。";
             });
             Step(owner, report, log, "material_missing_refused", () =>
             {
@@ -296,7 +303,7 @@ internal sealed class WorkroomAcceptance
                 StageProcessing(owner, report, power);
                 Assert(!ProcessingView(PartProcessingMode.Repair).Allowed, "无箱内电子/线缆却允许材料维修。");
                 RefusedUnchanged(owner, report, () => ConfirmProcessing(PartProcessingMode.Repair),
-                    () => Record(power).Item.Broken && Record(power).Item.Value == 15);
+                    () => Record(power).Item.Broken);
                 return "坏100W电容缺电子及线缆各1，拒绝后完整原文/原物/余额不变。";
             });
             Step(owner, report, log, "material_repair", () =>
@@ -304,13 +311,14 @@ internal sealed class WorkroomAcceptance
                 var electronic = CreateStored(owner, report, identities, "common_electronic");
                 var wire = CreateStored(owner, report, identities, "wire");
                 var before = owner.GetCash();
+                var intact = WorkroomComponentParts.IntactValue(Record(power).Item);
                 var quote = ProcessingView(PartProcessingMode.Repair);
                 Assert(quote.Allowed && quote.CashFee == null && quote.Token!.Plan.Materials.Count == 2 && quote.Token!.Plan.Materials.All(m => m.Required == 1 && m.Owned == 1),
                     "实际材料维修未识别独立单件电子/线缆各1。");
                 Before(owner, report, "commit_material_repair");
                 ConfirmProcessing(PartProcessingMode.Repair);
                 var repaired = Record(power);
-                Assert(repaired.Item.Identifier == "pcrepair.psu_power_t1" && !repaired.Item.Broken && repaired.Item.Value == 75 &&
+                Assert(repaired.Item.Identifier == "pcrepair.psu_power_t1" && !repaired.Item.Broken && repaired.Item.Value == intact &&
                     repaired.Item.Nodes[0].UniqueId == power && !State.Items.Any(r => WorkroomItemCodec.Identities(r.Item).Contains(electronic) ||
                         WorkroomItemCodec.Identities(r.Item).Contains(wire)) && owner.GetCash() == before,
                     "材料维修未精确消耗两原料、保留原电容身份或误扣现金。");
@@ -755,11 +763,13 @@ internal sealed class WorkroomAcceptance
             var rotated = Record((int)report["RotatedRoot"]!).Item;
             Assert(rotated.Identifier == "pcrepair.component_hdd_t1" && rotated.Value == 70 && rotated.Orientation == 1 &&
                 rotated.Footprint.Width == 1 && rotated.Footprint.Height == 3, "实例重载后SSD保存方向或占格不同。");
-            var cash = report["CashReceipt"] as JObject;
-            Assert(cash != null && (string?)cash["State"] == "Committed" && (int?)cash["Fee"] == 6 &&
-                (int?)cash["Before"] - (int?)cash["After"] == 6, "原单次现金维修凭据不完整。");
+            var repair = report["RepairReceipt"] as JObject;
+            Assert(repair != null && (string?)repair["State"] == "Committed" && (int?)repair["Fee"] == 0 &&
+                (int?)repair["Before"] == (int?)repair["After"] &&
+                !State.Items.Any(record => WorkroomItemCodec.Identities(record.Item).Contains((int)repair["MaterialNativeId"]!)),
+                "原单次材料维修凭据或实际耗材不符。");
             ((JArray)report["Results"]!).Add(new JObject { ["Case"] = "new_instance_box_reload", ["Status"] = "Passed",
-                ["Detail"] = "另一Mod实例只读核对完整储物原文及所有身份；历史实扣6元，当前余额=" + owner.GetCash() + "，未再次维修/扣款。" });
+                ["Detail"] = "另一Mod实例只读核对完整储物原文及所有身份；历史转子维修只耗电线且现金不变，当前余额=" + owner.GetCash() + "，未再次维修。" });
             report["State"] = "Complete"; report["Step"] = "complete";
             report["VerifiedInstance"] = InstanceIdentity(); report["CompletedUtc"] = DateTime.UtcNow.ToString("O");
         }

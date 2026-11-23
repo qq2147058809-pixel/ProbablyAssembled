@@ -42,14 +42,16 @@ internal sealed partial class ServerOrdersRuntime
     internal ServerOrdersRuntime(WorkroomDriver driver)
     { server = driver.ServerRoom; adapter = new ServerOrderAdapter(driver); }
     internal ServerOrderDisplay.Snapshot Current => projection;
-    internal bool Ready => document != null && error == null && !executing && OwnerCurrent() && adapter.ServerReady;
+    internal bool Ready => adapter.Enabled && document != null && error == null && !executing && OwnerCurrent() && adapter.ServerReady;
     internal long? CurrentRevision => Ready ? document?.Revision : null;
     internal string? Error => error;
-    internal bool Pending => executing || purchaseCall != null || queueTicket != null || purchases.Count != 0;
+    // Queue and purchase observations preserve native facts; they are not
+    // running operations and must not lock unrelated work after a failure.
+    internal bool Pending => executing || purchaseCall != null;
     internal bool Owns(PlayerStore store) => bound != null && ReferenceEquals(bound.Owner, store) && adapter.IsCurrent(bound);
     private bool OwnerCurrent() => bound != null && adapter.IsCurrent(bound);
     private static ServerOrderDisplay.Snapshot Empty(string? failure = null) => new(false, failure, -1, 3, 0,
-        false, false, -1, -1, Array.Empty<ServerOrderDisplay.Order>(), Array.Empty<ServerOrderDisplay.Model>());
+        false, false, false, -1, -1, Array.Empty<ServerOrderDisplay.Order>(), Array.Empty<ServerOrderDisplay.Model>());
 
     internal void Attach()
     {
@@ -72,7 +74,7 @@ internal sealed partial class ServerOrdersRuntime
     }
     private void Load()
     {
-        if (!OwnerCurrent() || document != null || error != null || !adapter.ServerReady) return;
+        if (!adapter.Enabled || !OwnerCurrent() || document != null || error != null || !adapter.ServerReady) return;
         var context = bound!;
         try
         {
@@ -105,13 +107,15 @@ internal sealed partial class ServerOrdersRuntime
     }
     private void RequireDocument()
     {
-        if (document == null || error != null || !OwnerCurrent() || !adapter.ServerReady || !adapter.ValidateServer())
+        // Validation refreshes the room's checked storage revision. A queued
+        // order observation may run before the room's own observation.
+        if (document == null || error != null || !OwnerCurrent() || !adapter.ValidateServer() || !adapter.ServerReady)
             throw new InvalidOperationException("预订会话不可用。");
         if (!MatchesRaw()) throw new InvalidOperationException("预订原文在会话绑定后被外部改变。");
     }
     internal View Open(string selectedOrderId = "")
     {
-        if (executing || !OwnerCurrent()) return new View(null, Empty(error));
+        if (!adapter.Enabled || executing || !OwnerCurrent()) return new View(null, Empty(error));
         Load();
         if (document == null || error != null) return new View(null, projection);
         RequireDocument(); EnsureCatalog();
@@ -121,7 +125,7 @@ internal sealed partial class ServerOrdersRuntime
     }
     private bool Accept(Token? token)
     {
-        if (token == null || executing || purchaseCall != null || !OwnerCurrent() || error != null ||
+        if (!adapter.Enabled || token == null || executing || purchaseCall != null || !OwnerCurrent() || error != null ||
             !token.Matches(this, bound, document, generation, adapter.Day)) return false;
         RequireDocument();
         // This preflight precedes the execution flag; its shared command gate
@@ -133,8 +137,12 @@ internal sealed partial class ServerOrdersRuntime
         _ = ServerOrderCatalog.Identifier(kind, tier);
         adapter.RequireUnlock();
         if (ServerOrderCatalog.IsComponent(kind))
-            return adapter.ComponentUnlocked && ServerOrderRules.Available(document!, kind, tier, adapter.Day, replacing);
-        return tier <= adapter.HighestTier;
+        {
+            var day = adapter.Day;
+            return (tier == 5 ? adapter.DirectedUnlocked(day) : adapter.ComponentUnlocked) &&
+                ServerOrderRules.Available(document!, kind, tier, day, replacing);
+        }
+        return ServerOrderCatalog.IsEquipment(kind) || tier <= adapter.HighestTier;
     }
     internal bool Add(Token? token, string kind, int tier)
     {
@@ -162,10 +170,12 @@ internal sealed partial class ServerOrdersRuntime
     }
     private void EnsureCatalog()
     {
-        if (document == null || !adapter.ComponentUnlocked || document.CatalogDay == adapter.Day) return;
+        if (document == null || !adapter.ComponentUnlocked) return;
+        var day = adapter.Day;
+        if (document.CatalogDay == day && !document.Catalog.Any(model => model.Tier == 5)) return;
         adapter.RequireUnlock();
-        Commit(ServerOrderRules.PrepareRefreshCatalog(document, adapter.Day,
-            ServerOrderCatalog.ForDay(document.Run, document.Slot, adapter.Day)));
+        Commit(ServerOrderRules.PrepareRefreshCatalog(document, day,
+            ServerOrderCatalog.ForDay(document.Run, document.Slot, day)));
     }
     private void Commit(ServerOrderRules.Change change)
     {
@@ -183,25 +193,29 @@ internal sealed partial class ServerOrdersRuntime
         raw = encoded; present = true; document = change.Next;
         generation = nextGeneration; projection = display;
         Notify();
-        try { adapter.Wake(); } catch (Exception failure) { adapter.Report("notification", failure); }
+        adapter.Wake();
     }
     private ServerOrderDisplay.Snapshot Display(ServerOrderRules.Document value, string selected)
     {
         var day = adapter.Day; var unlocked = adapter.ComponentUnlocked;
         var enabled = adapter.ServerEnabled; var highest = adapter.HighestTier; var limit = unlocked ? 5 : 3;
+        var directedUnlocked = enabled && adapter.DirectedUnlocked(day);
         var locked = QueuedRequests();
         var orders = value.Orders.Select(order => new ServerOrderDisplay.Order(order.Id, order.Kind, order.Tier,
             order.VisitId, order.DueDay, order.Placed, order.OrderDay, order.VisitId == "" && !locked.Contains(order.Id))).ToArray();
         var replacing = orders.Any(order => order.Id == selected && order.Editable);
-        var ready = error == null && OwnerCurrent() && adapter.ServerReady;
-        var models = value.Catalog.Select(model =>
+        var ready = adapter.Enabled && error == null && OwnerCurrent() && adapter.ServerReady;
+        IEnumerable<ServerOrderCatalog.Model> selection = unlocked ? value.Catalog.Where(model => model.Tier < 5) :
+            Array.Empty<ServerOrderCatalog.Model>();
+        if (directedUnlocked) selection = selection.Concat(ServerOrderCatalog.DirectedModels());
+        var models = selection.Select(model =>
         {
             var available = ServerOrderRules.Available(value, model.Kind, model.Tier, day, replacing ? selected : "");
-            return new ServerOrderDisplay.Model(model.Kind, model.Tier, available, unlocked,
-                ready && enabled && unlocked && available && (replacing || orders.Length < limit));
+            return new ServerOrderDisplay.Model(model.Kind, model.Tier, available, true,
+                ready && enabled && available && (replacing || orders.Length < limit));
         });
         return new ServerOrderDisplay.Snapshot(ready, error, value.Revision, limit, highest,
-            enabled, unlocked, day, value.CatalogDay, orders, models);
+            enabled, unlocked, directedUnlocked, day, value.CatalogDay, orders, models);
     }
     private bool Editable(string id) => document!.Orders.Any(order => order.Id == id && order.VisitId == "") &&
         !QueuedRequests().Contains(id);
@@ -218,18 +232,18 @@ internal sealed partial class ServerOrdersRuntime
     }
     internal void WorldChanged(PlayerStore store)
     {
-        if (!Owns(store)) return;
+        if (!adapter.Enabled || !Owns(store)) return;
         var context = bound!;
         adapter.Schedule(() =>
         {
-            if (!ReferenceEquals(bound, context) || !adapter.IsCurrent(context)) return false;
-            try { Observe(); } catch (Exception failure) { adapter.Report("world-event", failure); }
+            if (!adapter.Enabled || !ReferenceEquals(bound, context) || !adapter.IsCurrent(context)) return false;
+            Observe();
             return false; // Only a real new event requests another step.
         });
     }
     private void Observe()
     {
-        if (executing || purchaseCall != null || !OwnerCurrent()) return;
+        if (!adapter.Enabled || executing || purchaseCall != null || !OwnerCurrent()) return;
         executing = true;
         try
         {
@@ -247,30 +261,13 @@ internal sealed partial class ServerOrdersRuntime
         }
         finally { executing = false; }
     }
-    internal bool BeforeSave()
-    {
-        if (bound == null) return true;
-        if (executing || purchaseCall != null || !OwnerCurrent()) return false;
-        executing = true;
-        try
-        {
-            if (error != null || document == null || !MatchesRaw()) return false;
-            ResolveQueue(); ReconcileOwned(); ReleaseDeparted();
-            return queueTicket == null && purchases.Count == 0 && MatchesRaw();
-        }
-        catch (Exception failure) { adapter.Report("save", failure); return false; }
-        finally { executing = false; }
-    }
-    internal bool BeforeSessionChange()
-    {
-        if (executing || purchaseCall != null) return false;
-        // Unfulfilled order intentions and corrupt external text own no asset.
-        // Only a live queue/purchase observation requires settlement.
-        return queueTicket == null && purchases.Count == 0 || BeforeSave() && !Pending;
-    }
+    // Saving and leaving never advance a queue, purchase or departed visit.
+    // Actual native callbacks/events own that work, not serialization.
+    internal bool BeforeSave() => !Pending;
+    internal bool BeforeSessionChange() => !Pending;
     internal void PrepareRelease()
     {
-        if (!BeforeSessionChange()) throw new InvalidOperationException("送货原凭据未确认，不能退役预订所有者。");
+        queueTicket = null; purchases.Clear(); purchaseCall = null;
         adapter.CancelScheduled();
         bound = null; document = null; raw = error = null; present = false;
         openedContext = null; openedDay = -1; generation = checked(generation + 1);
@@ -287,8 +284,10 @@ internal sealed partial class ServerOrdersRuntime
     {
         var listeners = Changed;
         if (listeners == null) return;
+        var failures = new List<Exception>();
         foreach (Action listener in listeners.GetInvocationList())
-            try { listener(); } catch (Exception failure) { adapter.Report("view-notification", failure); }
+            try { listener(); } catch (Exception failure) { failures.Add(failure); }
+        if (failures.Count != 0) throw new AggregateException("预订记录已生效，但状态通知尚未全部完成。", failures);
     }
     internal void Report(string stage, Exception failure) => adapter.Report(stage, failure);
 }

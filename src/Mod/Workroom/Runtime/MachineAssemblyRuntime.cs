@@ -137,6 +137,8 @@ internal sealed class MachineAssemblyRuntime
         token.Used = true;
         executing = true; operation = new object();
         var result = MachineAssemblyOutcome.Rejected;
+        var before = MachineAssemblyOutcome.Failed;
+        IMachineAssemblyCommand? command = null;
         var refusal = "wrong_slot";
         try
         {
@@ -146,21 +148,20 @@ internal sealed class MachineAssemblyRuntime
                 if (!adapter.IsCurrent(token.Facts.Context) || token.Generation != generation)
                 { result = MachineAssemblyOutcome.Stale; return; }
                 pending = adapter.CreateCommand(token.Facts, token.Plan, () => token.Generation == generation && executing);
-                var command = pending;
-                var before = MachineAssemblyOutcome.Failed;
-                try { if (!command.Commit()) before = MachineAssemblyOutcome.Stale; }
-                catch (Exception error) { Report("commit", error); }
-                result = Resolve(before);
-                if (result == MachineAssemblyOutcome.Stale) refusal = command.Refusal;
+                command = pending;
+                if (!command.Commit()) before = MachineAssemblyOutcome.Stale;
             });
         }
         catch (Exception error)
         {
             Report("execute", error);
-            if (result != MachineAssemblyOutcome.Committed)
-                result = pending != null ? Resolve() : MachineAssemblyOutcome.Failed;
         }
         finally { operation = null; executing = false; ResetPreviews(); }
+        if (pending != null)
+        {
+            result = Resolve(before);
+            if (result == MachineAssemblyOutcome.Stale) refusal = command!.Refusal;
+        }
         if (result == MachineAssemblyOutcome.Failed) faulted = true;
         Feedback(result == MachineAssemblyOutcome.Committed ?
             token.Plan.Mode == MachineAssemblyMode.Assemble ? "assembled" : "disassembled" :
@@ -173,24 +174,18 @@ internal sealed class MachineAssemblyRuntime
         try
         {
             var state = pending.Inspect();
+            pending = null;
             if (state == RepairPublicationState.Unknown)
             { faulted = true; ResetPreviews(); return MachineAssemblyOutcome.Unknown; }
             pending = null;
             return state == RepairPublicationState.Committed ? MachineAssemblyOutcome.Committed : before;
         }
         catch (Exception error)
-        { faulted = true; ResetPreviews(); Report("inspect", error); return MachineAssemblyOutcome.Unknown; }
+        { pending = null; faulted = true; ResetPreviews(); Report("inspect", error); return MachineAssemblyOutcome.Unknown; }
     }
-    internal bool RecoverPending()
-    {
-        if (executing) return false;
-        if (pending == null) return true;
-        executing = true;
-        try { return Resolve() != MachineAssemblyOutcome.Unknown; }
-        finally { executing = false; }
-    }
+    internal bool RecoverPending() => !executing;
     private void Feedback(string key)
-    { try { adapter.Notify(key); } catch (Exception error) { Report("feedback", error); } }
+    => OperationNotices.Feedback(() => adapter.Notify(key));
     private void Report(string phase, Exception error)
-    { try { adapter.Report(phase, error); } catch { } }
+    => adapter.Report(phase, error);
 }

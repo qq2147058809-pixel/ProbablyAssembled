@@ -6,12 +6,13 @@ namespace PCExpansion;
 internal static class RoomAudioCues
 {
     private static readonly HashSet<string> cues = new(StringComparer.Ordinal)
-    { "pickup", "drop", "insert", "remove", "open", "close", "store", "metal_drop", "metal_drag", "recycle", "assemble", "disassemble", "door", "ui", "confirm", "repair_complete", "lease_notice", "warning", "rotate", "machine_start", "machine_stop",
+    { "pickup", "drop", "insert", "remove", "open", "close", "store", "metal_drop", "metal_drag", "recycle", "assemble", "disassemble", "door", "ui", "confirm", "repair_complete", "lease_notice", "warning", "rotate", "machine_start", "machine_stop", "former_queue", "mill_queue", "packager_queue", "scanner_start",
       "storage_open", "storage_close", "item_store", "item_take", "panel_insert", "panel_remove", "quick_transfer",
       "component_open", "motherboard_open", "case_open", "panel_close", "component_close", "motherboard_close", "case_close" };
     internal static bool Supports(string cue) => cue != null && cues.Contains(cue);
     internal static bool ShopCue(string cue) => cue is "storage_open" or "storage_close" or
-        "item_store" or "item_take" or "quick_transfer";
+        "item_store" or "item_take" or "quick_transfer" or "disassemble" or "repair_complete" or
+        "former_queue" or "mill_queue" or "packager_queue" or "scanner_start";
     internal static string Throttle(string cue) => cue switch
     {
         "collection_focus" or "collection_back" => "collection_walk",
@@ -65,7 +66,8 @@ internal static class RoomAudioCues
         "collection_repair" or "collection_repair_failure" or "collection_warning" or
         "storage_open" or "storage_close" or "item_store" or "item_take" or
         "component_open" or "motherboard_open" or "case_open" or
-        "component_close" or "motherboard_close" or "case_close" => new(cue),
+        "component_close" or "motherboard_close" or "case_close" or
+        "former_queue" or "mill_queue" or "packager_queue" or "scanner_start" => new(cue),
         _ => new("")
     };
     internal static string? Fallback(string cue) =>

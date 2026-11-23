@@ -28,18 +28,15 @@ internal sealed class RoomAudioSettingsUi
     {
         if (!CanOpen || owner.UiContext?.IsCurrent != true) return;
         var context = owner.UiContext;
-        try
-        {
-            if (ReferenceEquals(canvas, null)) Build();
-            if (!context.IsCurrent) return;
-            EventSystem.current?.SetSelectedGameObject(null);
-            if (!context.IsCurrent) return;
-            Refresh();
-            canvas!.gameObject.SetActive(true);
-            open = true; blocker!.SetActive(true); panel!.SetActive(true);
-            owner.RoomAudio.Play("open");
-        }
-        catch (Exception error) { owner.FaultUi(error, "audio-settings-open"); }
+        if (ReferenceEquals(canvas, null)) Build();
+        if (!context.IsCurrent) return;
+        EventSystem.current?.SetSelectedGameObject(null);
+        if (!context.IsCurrent) return;
+        Refresh();
+        canvas!.gameObject.SetActive(true);
+        open = true; blocker!.SetActive(true); panel!.SetActive(true);
+        owner.RoomAudio.Play("open");
+
     }
     private static string Text(string key) => LanguageText.Get("audio." + key);
     private T Add<T>(GameObject go) where T : UnityEngine.Component =>
@@ -48,27 +45,24 @@ internal sealed class RoomAudioSettingsUi
     internal void Tick(bool visible, bool canOpen)
     {
         canRequest = visible && canOpen && !cleanupPending;
-        try
+        if (cleanupPending) return;
+        if (tail)
         {
-            if (cleanupPending) return;
-            if (tail)
-            {
-                neutralFrames = WorkroomNativeContext.InputNeutral() ? neutralFrames + 1 : 0;
-                if (neutralFrames >= 2) { tail = false; neutralFrames = 0; }
-            }
-            if (!visible)
-            {
-                if (open) Close();
-                if (UiElements.Alive(canvas)) canvas!.gameObject.SetActive(false);
-                return;
-            }
-            if (ReferenceEquals(canvas, null)) return; // Built only by the explicit speaker action.
-            if (!OwnedUiCleanup.IsAlive(canvas)) throw new InvalidOperationException("声音设置界面已失效。");
-            canvas!.gameObject.SetActive(true);
-            WorkroomView.Fit(reference!, new Rect(0, 0, Screen.width, Screen.height));
-            if (open && Input.GetKeyDown(KeyCode.Escape)) Close();
+            neutralFrames = WorkroomNativeContext.InputNeutral() ? neutralFrames + 1 : 0;
+            if (neutralFrames >= 2) { tail = false; neutralFrames = 0; }
         }
-        catch (Exception error) { owner.FaultUi(error, "audio-settings-frame"); }
+        if (!visible)
+        {
+            if (open) Close();
+            if (UiElements.Alive(canvas)) canvas!.gameObject.SetActive(false);
+            return;
+        }
+        if (ReferenceEquals(canvas, null)) return; // Built only by the explicit speaker action.
+        if (!OwnedUiCleanup.IsAlive(canvas)) throw new InvalidOperationException("声音设置界面已失效。");
+        canvas!.gameObject.SetActive(true);
+        WorkroomView.Fit(reference!, new Rect(0, 0, Screen.width, Screen.height));
+        if (open && Input.GetKeyDown(KeyCode.Escape)) Close();
+
     }
     private void Build()
     {
@@ -89,7 +83,7 @@ internal sealed class RoomAudioSettingsUi
             UiElements.Place(blocker, 0, 0, 1280, 720);
             panel = UiElements.Image(reference.transform, "AudioSettingsPanel", new Color(.10f, .16f, .16f, 1), true).gameObject;
             UiSurfaceAssets.Fill(panel.GetComponent<Image>(), RenderingGeometry.WindowRadius);
-            UiElements.Place(panel, 390, 224, 500, 272);
+            UiElements.Place(panel, 390, 204, 500, 312);
             var title = UiElements.Text(panel.transform, "Title", Text("title"), font, 23, true);
             UiElements.Place(title.gameObject, 22, 10, 390, 35);
             Button(panel.transform, "CloseAudio", Text("close"), font, 418, 12, 60, 30, Close);
@@ -103,6 +97,7 @@ internal sealed class RoomAudioSettingsUi
                 var label = UiElements.Text(panel.transform, "Channel" + i, Text(labels[i]), font, 16);
                 UiElements.Place(label.gameObject, 22, y, 136, 30);
                 values[i] = UiElements.Text(panel.transform, "Volume" + i, "", font, 16);
+                values[i]!.alignment = TextAlignmentOptions.MidlineRight;
                 UiElements.Place(values[i]!.gameObject, 422, y, 56, 30);
                 var track = UiElements.Image(panel.transform, "Slider" + i, new Color(.27f, .35f, .32f, 1), true);
                 UiSurfaceAssets.Fill(track);
@@ -113,6 +108,8 @@ internal sealed class RoomAudioSettingsUi
                 var handle = UiElements.Image(track.transform, "Handle", new Color(.82f, .82f, .68f, 1), true);
                 UiSurfaceAssets.Fill(handle);
                 UiElements.Place(handle.gameObject, 0, -4, 12, 20);
+                var hit = UiElements.Image(track.transform, "HitArea", Color.clear, true);
+                UiElements.Place(hit.gameObject, 0, -10, 240, 32);
                 var slider = Add<Slider>(track.gameObject);
                 slider.direction = Slider.Direction.LeftToRight; slider.minValue = 0; slider.maxValue = 100; slider.wholeNumbers = true;
                 slider.fillRect = UiElements.Rect(fill.gameObject); slider.handleRect = UiElements.Rect(handle.gameObject);
@@ -126,8 +123,8 @@ internal sealed class RoomAudioSettingsUi
                 sliders[i] = slider;
             }
             var hint = UiElements.Text(panel.transform, "Hint", Text("hint"), font, 13);
-            UiElements.Place(hint.gameObject, 22, 214, 334, 40); hint.enableWordWrapping = true;
-            Button(panel.transform, "ResetAudio", Text("reset"), font, 364, 220, 114, 30,
+            UiElements.Place(hint.gameObject, 22, 209, 456, 42); hint.enableWordWrapping = true;
+            Button(panel.transform, "ResetAudio", Text("reset"), font, 340, 260, 138, 32,
                 () => { owner.RoomAudio.Set(0, 60); owner.RoomAudio.Set(1, 35); owner.RoomAudio.Set(2, 70); Refresh(); });
             Refresh(); blocker.SetActive(false); panel.SetActive(false);
             EnsureOverlay();
@@ -182,24 +179,15 @@ internal sealed class RoomAudioSettingsUi
         cleanupPending = true;
         if (open) owner.RoomAudio.SaveSettings();
         open = tail = false; neutralFrames = 0;
-        try
+        if (OwnedUiCleanup.IsAlive(canvas))
         {
-            if (OwnedUiCleanup.IsAlive(canvas))
-            {
-                canvas!.gameObject.SetActive(false);
-                WorkroomNativeContext.ForgetLetterboxCanvases(canvas, null, null);
-                UiElements.Forget(canvas);
-                UnityEngine.Object.Destroy(canvas.gameObject);
-            }
-            cleanupPending = false;
+            canvas!.gameObject.SetActive(false);
+            WorkroomNativeContext.ForgetLetterboxCanvases(canvas, null, null);
+            UiElements.Forget(canvas);
+            UnityEngine.Object.Destroy(canvas.gameObject);
         }
-        catch
-        {
-            // The lifecycle owner must retain this UI and its input protection.
-            // Returning normally would falsely report that the canvas was released.
-            cleanupPending = true;
-            throw;
-        }
+        cleanupPending = false;
+
         canvas = null; reference = blocker = panel = null;
         Array.Clear(sliders, 0, sliders.Length); Array.Clear(values, 0, values.Length);
     }

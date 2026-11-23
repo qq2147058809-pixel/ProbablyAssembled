@@ -10,23 +10,31 @@ internal static class NpcStoriesHooks
     {
         private static IEnumerable<MethodBase> TargetMethods()
         {
-            // The string Raw overload mutates the faction directly rather than
-            // calling the instance-double overload. Cover both native routes.
-            foreach (var name in new[] { nameof(StoreReputation.ModReputation), nameof(StoreReputation.ModReputationRaw) })
-            {
-                yield return AccessTools.DeclaredMethod(typeof(StoreReputation), name, new[] { typeof(double) });
-                yield return AccessTools.DeclaredMethod(typeof(StoreReputation), name, new[] { typeof(string), typeof(int), typeof(bool) });
-            }
+            // Both faction-ID overloads delegate to these mutation methods.
+            yield return AccessTools.DeclaredMethod(typeof(StoreReputation), nameof(StoreReputation.ModReputation), new[] { typeof(double) });
+            yield return AccessTools.DeclaredMethod(typeof(StoreReputation), nameof(StoreReputation.ModReputationRaw), new[] { typeof(double) });
         }
-        private static void Observe()
+        private static void Observe(string phase)
         {
-            try {
-                var driver=WorkroomDriver.Current;
-                var store=PlayerStore.Instance;
+            try
+            {
+                var driver = WorkroomDriver.Current;
+                var store = PlayerStore.Instance;
                 if (store != null) driver?.NpcStories.SecurityChanged(store);
-            } catch(Exception ex) { Core.Debug("安保阈值观察暂未就绪："+ex.Message); }
+            }
+            catch (Exception error) { Report(phase, error); }
         }
-        private static void Prefix() => Observe();
-        private static Exception? Finalizer(Exception? __exception) { Observe(); BusinessRuntime.Wake(); return __exception; }
+        private static void Report(string phase, Exception error)
+        {
+            Core.Log?.Error("治安声望附加处理失败（" + phase + "）：" + error);
+        }
+        private static void Prefix() => Observe("变更前");
+        private static Exception? Finalizer(Exception? __exception)
+        {
+            Observe("变更后");
+            try { BusinessRuntime.Wake(); }
+            catch (Exception error) { Report("唤醒", error); }
+            return __exception;
+        }
     }
 }

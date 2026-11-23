@@ -41,8 +41,7 @@ internal static class StartingPerks
                 id = definition.Id, source = StartingPerkRules.Source, iconKey = definition.Id,
                 cost = definition.Cost, maxSlot = 0, incompatiblePerks = new List<string>(),
                 type = StartingPerk.StartingPerkType.POSITIVE,
-                rawName = LanguageText.Get("starting_perk." + name + ".name"),
-                rawDescription = LanguageText.Get("starting_perk." + name + ".description"),
+                // Native getters prefer raw text; defer lookup until CSV assets are ready.
                 nameProvider = () => LanguageText.Get("starting_perk." + name + ".name"),
                 descriptionProvider = () => LanguageText.Get("starting_perk." + name + ".description")
             });

@@ -9,36 +9,32 @@ internal sealed partial class NpcStoriesRuntime
 
     private void Attach(ref Dialogue dialogue)
     {
-        try
+        var store = NativeGameAccess.ExistingStore; var client = store?.currentClientInstance?.GetClientBlueprint();
+        if (!driver.Enabled || store == null || dialogue == null || !IsOrdinary(client, out var luoxi) || client!.mainDialogue == null ||
+            dialogue.ReferenceKey() != client.mainDialogue.ReferenceKey() || !Bind(store) || driver.StoryTransfers.Pending || CoreBusy(luoxi)) return;
+        if (playback != null && playback.Client.ReferenceKey() == client.ReferenceKey() && playback.Root?.ReferenceKey() == dialogue.ReferenceKey()) return;
+        Observe(store, client, luoxi);
+        var visit = Visit(Data, luoxi);
+        if (visit.StoryEnded) return;
+        string entry = visit.Entry;
+        if (entry.Length == 0)
         {
-            var store = PlayerStore.Instance; var client = store?.currentClientInstance?.GetClientBlueprint();
-            if (store == null || dialogue == null || !IsOrdinary(client, out var luoxi) || client!.mainDialogue == null ||
-                dialogue.ReferenceKey() != client.mainDialogue.ReferenceKey() || !Bind(store) || !ValidateRaw() || driver.StoryTransfers.Pending || CoreBusy(luoxi)) return;
-            if (playback != null && playback.Client.ReferenceKey() == client.ReferenceKey() && playback.Root?.ReferenceKey() == dialogue.ReferenceKey()) return;
-            Observe(store, client, luoxi);
-            var visit = Visit(Data, luoxi);
-            if (visit.StoryEnded) return;
-            string entry = visit.Entry;
-            if (entry.Length == 0)
+            entry = NpcSmallStoryV1Codec.Select(Data, luoxi, StoreStation.GetDayCounter(), luoxi ? driver.LuoxiStory.Phase : driver.JiangbaiStory.Phase, SecurityReached25);
+            if (entry.Length == 0) { FamiliarGreeting(client, dialogue, luoxi); return; }
+            Change(next =>
             {
-                entry = NpcSmallStoryV1Codec.Select(Data, luoxi, StoreStation.GetDayCounter(), luoxi ? driver.LuoxiStory.Phase : driver.JiangbaiStory.Phase, SecurityReached25);
-                if (entry.Length == 0) { FamiliarGreeting(client, dialogue, luoxi); return; }
-                Change(next =>
-                {
-                    var v = Visit(next, luoxi); v.Entry = entry; v.Node = entry.Substring(0, 2);
-                    v.LastStoryDay = StoreStation.GetDayCounter();
-                });
-            }
-            var node = Visit(Data, luoxi).Node;
-            if (node is "L2" or "J2" or "L4" && Data.Nodes[node].Status != "new") entry = NpcSmallStoryV1Codec.Resume(Data, node);
-            if (entry.Length == 0) return;
-            var p = new Playback { Client = client, Token = visit.Token, Node = node, Luoxi = luoxi,
-                Original = dialogue, OriginalRepeat = client.repeatDialogue, Store = store.ReferenceKey(), Run = store.runID, Slot = store.saveSlotId };
-            p.Root = NpcSmallStoryDialogue.Build(client, entry, (command, line) => Command(p, command, line));
-            p.Root.isMainDialog = true; playback = p;
-            client.mainDialogue = p.Root; dialogue = p.Root;
+                var v = Visit(next, luoxi); v.Entry = entry; v.Node = entry.Substring(0, 2);
+                v.LastStoryDay = StoreStation.GetDayCounter();
+            });
         }
-        catch (Exception ex) { Warn(ex); }
+        var node = Visit(Data, luoxi).Node;
+        if (node is "L2" or "J2" or "L4" && Data.Nodes[node].Status != "new") entry = NpcSmallStoryV1Codec.Resume(Data, node);
+        if (entry.Length == 0) return;
+        var p = new Playback { Client = client, Token = visit.Token, Node = node, Luoxi = luoxi,
+            Original = dialogue, OriginalRepeat = client.repeatDialogue, Store = store.ReferenceKey(), Run = store.runID, Slot = store.saveSlotId };
+        p.Root = NpcSmallStoryDialogue.Build(client, entry, (command, line) => Command(p, command, line));
+        p.Root.isMainDialog = true; playback = p;
+        client.mainDialogue = p.Root; dialogue = p.Root;
     }
     private void FamiliarGreeting(StoreClient client, Dialogue greeting, bool luoxi)
     {
@@ -50,7 +46,7 @@ internal sealed partial class NpcStoriesRuntime
     private bool Current(Playback p)
     {
         var store = PlayerStore.Instance;
-        return ValidateRaw() && store != null && store.ReferenceKey() == p.Store && store.runID == p.Run && store.saveSlotId == p.Slot &&
+        return driver.Enabled && ValidateRaw() && store != null && store.ReferenceKey() == p.Store && store.runID == p.Run && store.saveSlotId == p.Slot &&
             store.isClientArrived && store.currentClientInstance?.GetClientBlueprint()?.ReferenceKey() == p.Client.ReferenceKey() &&
             ExactVisit(p.Client, p.Token) && Visit(Data, p.Luoxi).Token == p.Token && Visit(Data, p.Luoxi).Node == p.Node;
     }
@@ -81,14 +77,11 @@ internal sealed partial class NpcStoriesRuntime
             if (command.StartsWith("complete:", StringComparison.Ordinal))
             {
                 if (p.EndId.Length == 0 || p.Finished || !NpcSmallStoryDialogue.Graph.TryGetValue(p.EndId, out var spec)) return;
-                if (spec.Complete)
+                Change(next =>
                 {
-                    Change(next =>
-                    {
-                        NpcSmallStoryV1Codec.Complete(next, p.Node, StoreStation.GetDayCounter());
-                    });
-                }
-                Change(next => Visit(next, p.Luoxi).StoryEnded = true);
+                    if (spec.Complete) NpcSmallStoryV1Codec.Complete(next, p.Node, StoreStation.GetDayCounter());
+                    Visit(next, p.Luoxi).StoryEnded = true;
+                });
                 p.Finished = true;
                 // Continue the original ordinary introduction to preserve the merchant's stock action.
                 line.nextDialogue = p.Original;
@@ -123,13 +116,19 @@ internal sealed partial class NpcStoriesRuntime
             NpcSmallStoryDialogue.Rewrite(line, p.Client, result, (action, target) => Command(p, action, target));
             Command(p, "shown:" + result, line);
         }
-        catch (Exception ex) { Warn(ex); }
         finally { WorkroomDriver.Current?.ResumeNpcObservers(); }
     }
 
     [HarmonyPatch(typeof(DialogUIManager), nameof(DialogUIManager.StartDialogue), new[] { typeof(Dialogue), typeof(bool) })]
     private static class StartPatch
-    { [HarmonyPriority(Priority.Last)] private static void Prefix(ref Dialogue __0) { WorkroomDriver.Current?.NpcStories.Attach(ref __0); } }
+    {
+        [HarmonyPriority(Priority.Last)]
+        private static void Prefix(ref Dialogue __0)
+        {
+            try { WorkroomDriver.Current?.NpcStories.Attach(ref __0); }
+            catch (Exception ex) { Core.Log?.Error("小剧情对白附加失败，继续当前原版对白入口：" + ex); }
+        }
+    }
     [HarmonyPatch(typeof(DialogUIManager), "OnCurrentTextDisplayed", new Type[] { })]
     private static class DisplayedPatch
     {
@@ -175,12 +174,21 @@ internal sealed partial class NpcStoriesRuntime
             if (!__runOriginal || __state == null) return;
             var a = __state; var p = a.Playback;
             var runtime=WorkroomDriver.Current?.NpcStories;
-            if (!ReferenceEquals(runtime?.playback, p) || p.Finished || !p.Displayed || !runtime!.Current(p) ||
-                p.Shown?.ReferenceKey() != a.Line.ReferenceKey() || p.ShownId != a.Id || p.Ui != a.Ui || p.Epoch != a.Epoch ||
-                __instance.ReferenceKey() != a.Ui || __instance.NpcNative().conversationEpoch != a.Epoch ||
-                __instance.currentDialog?.ReferenceKey() != a.Next.ReferenceKey()) return;
-            p.EndId = a.Id;
-            runtime!.Command(p, "complete:" + p.Node, a.Line);
+            try
+            {
+                if (!ReferenceEquals(runtime?.playback, p) || p.Finished || !p.Displayed || !runtime!.Current(p) ||
+                    p.Shown?.ReferenceKey() != a.Line.ReferenceKey() || p.ShownId != a.Id || p.Ui != a.Ui || p.Epoch != a.Epoch ||
+                    __instance.ReferenceKey() != a.Ui || __instance.NpcNative().conversationEpoch != a.Epoch ||
+                    __instance.currentDialog?.ReferenceKey() != a.Next.ReferenceKey()) return;
+                p.EndId = a.Id;
+                runtime!.Command(p, "complete:" + p.Node, a.Line);
+            }
+            catch (Exception ex)
+            {
+                p.Finished = true;
+                p.EndId = "";
+                Core.Log?.Error("小剧情继续对白后的附加处理失败，本次回调结束：" + ex);
+            }
         }
     }
     [HarmonyPatch(typeof(DialogUIManager), "InterruptDialog", new Type[] { })]

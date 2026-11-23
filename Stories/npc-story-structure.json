@@ -1,0 +1,1488 @@
+{
+  "schemaVersion": 1,
+  "parameters": {
+    "luoxi.core.turnover": 5000,
+    "L2.turnover": 2500,
+    "L5.turnover": 10000,
+    "L4.delayDays": 3,
+    "L5.delayDays": 5,
+    "J5.delayDays": 7
+  },
+  "smallGraph": {
+    "L1-001": {
+      "Id": "L1-001",
+      "Next": "L1-002",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L1-002": {
+      "Id": "L1-002",
+      "Next": "L1-003",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L1-003": {
+      "Id": "L1-003",
+      "Next": null,
+      "Choices": [
+        "L1-101",
+        "L1-201"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L1-101": {
+      "Id": "L1-101",
+      "Next": "L1-102",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L1-201": {
+      "Id": "L1-201",
+      "Next": "L1-202",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L1-102": {
+      "Id": "L1-102",
+      "Next": "L1-103",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L1-103": {
+      "Id": "L1-103",
+      "Next": "L1-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L1-901": {
+      "Id": "L1-901",
+      "Next": "L1-902",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L1-902": {
+      "Id": "L1-902",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "L1-202": {
+      "Id": "L1-202",
+      "Next": "L1-203",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L1-203": {
+      "Id": "L1-203",
+      "Next": "L1-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-001": {
+      "Id": "L2-001",
+      "Next": "L2-002",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-002": {
+      "Id": "L2-002",
+      "Next": "L2-003",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-003": {
+      "Id": "L2-003",
+      "Next": "L2-004",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-004": {
+      "Id": "L2-004",
+      "Next": null,
+      "Choices": [
+        "L2-101",
+        "L2-201"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-101": {
+      "Id": "L2-101",
+      "Next": "L2-102",
+      "Choices": [],
+      "Command": "accept:L2",
+      "Player": true,
+      "Complete": false
+    },
+    "L2-201": {
+      "Id": "L2-201",
+      "Next": "L2-202",
+      "Choices": [],
+      "Command": "refuse:L2",
+      "Player": true,
+      "Complete": false
+    },
+    "L2-102": {
+      "Id": "L2-102",
+      "Next": "L2-103",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-103": {
+      "Id": "L2-103",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-202": {
+      "Id": "L2-202",
+      "Next": "L2-203",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-203": {
+      "Id": "L2-203",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "L2-301": {
+      "Id": "L2-301",
+      "Next": null,
+      "Choices": [
+        "L2-302",
+        "L2-303"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-302": {
+      "Id": "L2-302",
+      "Next": "L2-310",
+      "Choices": [],
+      "Command": "handin:L2",
+      "Player": true,
+      "Complete": false
+    },
+    "L2-303": {
+      "Id": "L2-303",
+      "Next": "L2-304",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L2-310": {
+      "Id": "L2-310",
+      "Next": "L2-311",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-311": {
+      "Id": "L2-311",
+      "Next": "L2-312",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-312": {
+      "Id": "L2-312",
+      "Next": "L2-314",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-314": {
+      "Id": "L2-314",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "L2-304": {
+      "Id": "L2-304",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-320": {
+      "Id": "L2-320",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-321": {
+      "Id": "L2-321",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L2-901": {
+      "Id": "L2-901",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-001": {
+      "Id": "L3-001",
+      "Next": "L3-002",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-002": {
+      "Id": "L3-002",
+      "Next": "L3-003",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-003": {
+      "Id": "L3-003",
+      "Next": null,
+      "Choices": [
+        "L3-101",
+        "L3-201"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-101": {
+      "Id": "L3-101",
+      "Next": "L3-102",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L3-201": {
+      "Id": "L3-201",
+      "Next": "L3-202",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L3-102": {
+      "Id": "L3-102",
+      "Next": "L3-103",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-103": {
+      "Id": "L3-103",
+      "Next": "L3-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-901": {
+      "Id": "L3-901",
+      "Next": "L3-902",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-902": {
+      "Id": "L3-902",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "L3-202": {
+      "Id": "L3-202",
+      "Next": "L3-203",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-203": {
+      "Id": "L3-203",
+      "Next": "L3-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-301": {
+      "Id": "L3-301",
+      "Next": "L3-302",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-302": {
+      "Id": "L3-302",
+      "Next": null,
+      "Choices": [
+        "L3-303",
+        "L3-306"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-303": {
+      "Id": "L3-303",
+      "Next": "L3-304",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L3-306": {
+      "Id": "L3-306",
+      "Next": "L3-307",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L3-304": {
+      "Id": "L3-304",
+      "Next": "L3-305",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-305": {
+      "Id": "L3-305",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "L3-307": {
+      "Id": "L3-307",
+      "Next": "L3-308",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-308": {
+      "Id": "L3-308",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "L3-401": {
+      "Id": "L3-401",
+      "Next": null,
+      "Choices": [
+        "L3-402",
+        "L3-405"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-402": {
+      "Id": "L3-402",
+      "Next": "L3-403",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L3-405": {
+      "Id": "L3-405",
+      "Next": "L3-406",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L3-403": {
+      "Id": "L3-403",
+      "Next": "L3-404",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L3-404": {
+      "Id": "L3-404",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "L3-406": {
+      "Id": "L3-406",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "L4-001": {
+      "Id": "L4-001",
+      "Next": "L4-002",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L4-002": {
+      "Id": "L4-002",
+      "Next": "L4-003",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L4-003": {
+      "Id": "L4-003",
+      "Next": null,
+      "Choices": [
+        "L4-101",
+        "L4-201"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L4-101": {
+      "Id": "L4-101",
+      "Next": "L4-102",
+      "Choices": [],
+      "Command": "claim:L4",
+      "Player": true,
+      "Complete": false
+    },
+    "L4-201": {
+      "Id": "L4-201",
+      "Next": "L4-202",
+      "Choices": [],
+      "Command": "refuse:L4",
+      "Player": true,
+      "Complete": false
+    },
+    "L4-102": {
+      "Id": "L4-102",
+      "Next": "L4-103",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L4-103": {
+      "Id": "L4-103",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "L4-202": {
+      "Id": "L4-202",
+      "Next": "L4-203",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L4-203": {
+      "Id": "L4-203",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "L4-901": {
+      "Id": "L4-901",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-001": {
+      "Id": "L5-001",
+      "Next": "L5-002",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-002": {
+      "Id": "L5-002",
+      "Next": "L5-003",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-003": {
+      "Id": "L5-003",
+      "Next": null,
+      "Choices": [
+        "L5-101",
+        "L5-201",
+        "L5-301"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-101": {
+      "Id": "L5-101",
+      "Next": "L5-102",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L5-201": {
+      "Id": "L5-201",
+      "Next": "L5-202",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L5-301": {
+      "Id": "L5-301",
+      "Next": "L5-302",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "L5-102": {
+      "Id": "L5-102",
+      "Next": "L5-103",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-103": {
+      "Id": "L5-103",
+      "Next": "L5-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-901": {
+      "Id": "L5-901",
+      "Next": "L5-902",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-902": {
+      "Id": "L5-902",
+      "Next": "L5-903",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-903": {
+      "Id": "L5-903",
+      "Next": "L5-904",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-904": {
+      "Id": "L5-904",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "L5-202": {
+      "Id": "L5-202",
+      "Next": "L5-203",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-203": {
+      "Id": "L5-203",
+      "Next": "L5-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-302": {
+      "Id": "L5-302",
+      "Next": "L5-303",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "L5-303": {
+      "Id": "L5-303",
+      "Next": "L5-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J1-001": {
+      "Id": "J1-001",
+      "Next": "J1-002",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J1-002": {
+      "Id": "J1-002",
+      "Next": "J1-003",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J1-003": {
+      "Id": "J1-003",
+      "Next": null,
+      "Choices": [
+        "J1-101",
+        "J1-201"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J1-101": {
+      "Id": "J1-101",
+      "Next": "J1-102",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "J1-201": {
+      "Id": "J1-201",
+      "Next": "J1-202",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "J1-102": {
+      "Id": "J1-102",
+      "Next": "J1-103",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J1-103": {
+      "Id": "J1-103",
+      "Next": "J1-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J1-901": {
+      "Id": "J1-901",
+      "Next": "J1-902",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J1-902": {
+      "Id": "J1-902",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "J1-202": {
+      "Id": "J1-202",
+      "Next": "J1-203",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J1-203": {
+      "Id": "J1-203",
+      "Next": "J1-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-001": {
+      "Id": "J2-001",
+      "Next": "J2-002",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-002": {
+      "Id": "J2-002",
+      "Next": "J2-003",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-003": {
+      "Id": "J2-003",
+      "Next": null,
+      "Choices": [
+        "J2-101",
+        "J2-201"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-101": {
+      "Id": "J2-101",
+      "Next": "J2-102",
+      "Choices": [],
+      "Command": "accept:J2",
+      "Player": true,
+      "Complete": false
+    },
+    "J2-201": {
+      "Id": "J2-201",
+      "Next": "J2-202",
+      "Choices": [],
+      "Command": "refuse:J2",
+      "Player": true,
+      "Complete": false
+    },
+    "J2-102": {
+      "Id": "J2-102",
+      "Next": "J2-103",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-103": {
+      "Id": "J2-103",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-202": {
+      "Id": "J2-202",
+      "Next": "J2-203",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-203": {
+      "Id": "J2-203",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "J2-301": {
+      "Id": "J2-301",
+      "Next": null,
+      "Choices": [
+        "J2-302",
+        "J2-303"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-302": {
+      "Id": "J2-302",
+      "Next": "J2-310",
+      "Choices": [],
+      "Command": "handin:J2",
+      "Player": true,
+      "Complete": false
+    },
+    "J2-303": {
+      "Id": "J2-303",
+      "Next": "J2-304",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "J2-310": {
+      "Id": "J2-310",
+      "Next": "J2-311",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-311": {
+      "Id": "J2-311",
+      "Next": "J2-312",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-312": {
+      "Id": "J2-312",
+      "Next": null,
+      "Choices": [
+        "J2-401",
+        "J2-501"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-304": {
+      "Id": "J2-304",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-320": {
+      "Id": "J2-320",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-321": {
+      "Id": "J2-321",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-401": {
+      "Id": "J2-401",
+      "Next": "J2-402",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "J2-501": {
+      "Id": "J2-501",
+      "Next": "J2-502",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "J2-402": {
+      "Id": "J2-402",
+      "Next": "J2-403",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-403": {
+      "Id": "J2-403",
+      "Next": "J2-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-901": {
+      "Id": "J2-901",
+      "Next": "J2-902",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-902": {
+      "Id": "J2-902",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "J2-502": {
+      "Id": "J2-502",
+      "Next": "J2-503",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-503": {
+      "Id": "J2-503",
+      "Next": "J2-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J2-903": {
+      "Id": "J2-903",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J3-001": {
+      "Id": "J3-001",
+      "Next": "J3-002",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J3-002": {
+      "Id": "J3-002",
+      "Next": "J3-003",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J3-003": {
+      "Id": "J3-003",
+      "Next": null,
+      "Choices": [
+        "J3-101",
+        "J3-201"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J3-101": {
+      "Id": "J3-101",
+      "Next": "J3-102",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "J3-201": {
+      "Id": "J3-201",
+      "Next": "J3-202",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "J3-102": {
+      "Id": "J3-102",
+      "Next": "J3-103",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J3-103": {
+      "Id": "J3-103",
+      "Next": "J3-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J3-901": {
+      "Id": "J3-901",
+      "Next": "J3-902",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J3-902": {
+      "Id": "J3-902",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "J3-202": {
+      "Id": "J3-202",
+      "Next": "J3-203",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J3-203": {
+      "Id": "J3-203",
+      "Next": "J3-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J4-001": {
+      "Id": "J4-001",
+      "Next": "J4-002",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J4-002": {
+      "Id": "J4-002",
+      "Next": null,
+      "Choices": [
+        "J4-101",
+        "J4-201"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J4-101": {
+      "Id": "J4-101",
+      "Next": "J4-102",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "J4-201": {
+      "Id": "J4-201",
+      "Next": "J4-202",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "J4-102": {
+      "Id": "J4-102",
+      "Next": "J4-103",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J4-103": {
+      "Id": "J4-103",
+      "Next": "J4-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J4-901": {
+      "Id": "J4-901",
+      "Next": "J4-902",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J4-902": {
+      "Id": "J4-902",
+      "Next": "J4-903",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J4-903": {
+      "Id": "J4-903",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "J4-202": {
+      "Id": "J4-202",
+      "Next": "J4-203",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J4-203": {
+      "Id": "J4-203",
+      "Next": "J4-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J5-001": {
+      "Id": "J5-001",
+      "Next": "J5-002",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J5-002": {
+      "Id": "J5-002",
+      "Next": null,
+      "Choices": [
+        "J5-101",
+        "J5-201"
+      ],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J5-101": {
+      "Id": "J5-101",
+      "Next": "J5-102",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "J5-201": {
+      "Id": "J5-201",
+      "Next": "J5-202",
+      "Choices": [],
+      "Command": null,
+      "Player": true,
+      "Complete": false
+    },
+    "J5-102": {
+      "Id": "J5-102",
+      "Next": "J5-103",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J5-103": {
+      "Id": "J5-103",
+      "Next": "J5-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J5-901": {
+      "Id": "J5-901",
+      "Next": "J5-902",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J5-902": {
+      "Id": "J5-902",
+      "Next": "J5-903",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J5-903": {
+      "Id": "J5-903",
+      "Next": null,
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": true
+    },
+    "J5-202": {
+      "Id": "J5-202",
+      "Next": "J5-203",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    },
+    "J5-203": {
+      "Id": "J5-203",
+      "Next": "J5-901",
+      "Choices": [],
+      "Command": null,
+      "Player": false,
+      "Complete": false
+    }
+  },
+  "textKeys": [
+    "luoxi.story.offer_1",
+    "luoxi.story.offer_2",
+    "luoxi.story.accept",
+    "luoxi.story.refuse",
+    "luoxi.story.accepted",
+    "luoxi.story.refused",
+    "luoxi.story.first",
+    "luoxi.story.final",
+    "luoxi.story.return",
+    "luoxi.story.not_ready",
+    "luoxi.story.first_missing",
+    "luoxi.story.failed_1",
+    "luoxi.story.failed_2",
+    "luoxi.story.complete_1",
+    "luoxi.story.complete_2",
+    "luoxi.story.unlocked",
+    "luoxi.story.missing",
+    "luoxi.story.keeping",
+    "luoxi.story.recovery",
+    "jiangbai.story.offer_1",
+    "jiangbai.story.offer_2",
+    "jiangbai.story.offer_3",
+    "jiangbai.story.accept",
+    "jiangbai.story.refuse",
+    "jiangbai.story.accepted",
+    "jiangbai.story.refused",
+    "jiangbai.story.farewell_1",
+    "jiangbai.story.farewell_2",
+    "jiangbai.story.farewell_3",
+    "jiangbai.story.recovery",
+    "jiangbai.contact.name",
+    "jiangbai.contact.line1",
+    "jiangbai.contact.line2",
+    "jiangbai.contact.card_name",
+    "jiangbai.contact.card_description",
+    "smallstory.L1-001",
+    "smallstory.L1-002",
+    "smallstory.L1-003",
+    "smallstory.L1-101",
+    "smallstory.L1-102",
+    "smallstory.L1-103",
+    "smallstory.L1-201",
+    "smallstory.L1-202",
+    "smallstory.L1-203",
+    "smallstory.L1-901",
+    "smallstory.L1-902",
+    "smallstory.L2-001",
+    "smallstory.L2-002",
+    "smallstory.L2-003",
+    "smallstory.L2-004",
+    "smallstory.L2-101",
+    "smallstory.L2-102",
+    "smallstory.L2-103",
+    "smallstory.L2-201",
+    "smallstory.L2-202",
+    "smallstory.L2-203",
+    "smallstory.L2-301",
+    "smallstory.L2-302",
+    "smallstory.L2-303",
+    "smallstory.L2-304",
+    "smallstory.L2-310",
+    "smallstory.L2-311",
+    "smallstory.L2-312",
+    "smallstory.L2-320",
+    "smallstory.L2-321",
+    "smallstory.L2-901",
+    "smallstory.L2-UI01",
+    "smallstory.L2-314",
+    "smallstory.L3-001",
+    "smallstory.L3-002",
+    "smallstory.L3-003",
+    "smallstory.L3-101",
+    "smallstory.L3-102",
+    "smallstory.L3-103",
+    "smallstory.L3-201",
+    "smallstory.L3-202",
+    "smallstory.L3-203",
+    "smallstory.L3-901",
+    "smallstory.L3-902",
+    "smallstory.L3-301",
+    "smallstory.L3-302",
+    "smallstory.L3-303",
+    "smallstory.L3-304",
+    "smallstory.L3-305",
+    "smallstory.L3-306",
+    "smallstory.L3-307",
+    "smallstory.L3-308",
+    "smallstory.L3-401",
+    "smallstory.L3-402",
+    "smallstory.L3-403",
+    "smallstory.L3-404",
+    "smallstory.L3-405",
+    "smallstory.L3-406",
+    "smallstory.L4-001",
+    "smallstory.L4-002",
+    "smallstory.L4-003",
+    "smallstory.L4-101",
+    "smallstory.L4-102",
+    "smallstory.L4-103",
+    "smallstory.L4-201",
+    "smallstory.L4-202",
+    "smallstory.L4-203",
+    "smallstory.L4-901",
+    "smallstory.L5-001",
+    "smallstory.L5-002",
+    "smallstory.L5-003",
+    "smallstory.L5-101",
+    "smallstory.L5-102",
+    "smallstory.L5-103",
+    "smallstory.L5-201",
+    "smallstory.L5-202",
+    "smallstory.L5-203",
+    "smallstory.L5-301",
+    "smallstory.L5-302",
+    "smallstory.L5-303",
+    "smallstory.L5-901",
+    "smallstory.L5-902",
+    "smallstory.L5-903",
+    "smallstory.L5-904",
+    "smallstory.L5-G01",
+    "smallstory.L5-G02",
+    "smallstory.J1-001",
+    "smallstory.J1-002",
+    "smallstory.J1-003",
+    "smallstory.J1-101",
+    "smallstory.J1-102",
+    "smallstory.J1-103",
+    "smallstory.J1-201",
+    "smallstory.J1-202",
+    "smallstory.J1-203",
+    "smallstory.J1-901",
+    "smallstory.J1-902",
+    "smallstory.J2-001",
+    "smallstory.J2-002",
+    "smallstory.J2-003",
+    "smallstory.J2-101",
+    "smallstory.J2-102",
+    "smallstory.J2-103",
+    "smallstory.J2-201",
+    "smallstory.J2-202",
+    "smallstory.J2-203",
+    "smallstory.J2-301",
+    "smallstory.J2-302",
+    "smallstory.J2-303",
+    "smallstory.J2-304",
+    "smallstory.J2-310",
+    "smallstory.J2-311",
+    "smallstory.J2-312",
+    "smallstory.J2-320",
+    "smallstory.J2-321",
+    "smallstory.J2-401",
+    "smallstory.J2-402",
+    "smallstory.J2-403",
+    "smallstory.J2-501",
+    "smallstory.J2-502",
+    "smallstory.J2-503",
+    "smallstory.J2-901",
+    "smallstory.J2-902",
+    "smallstory.J2-903",
+    "smallstory.J2-UI01",
+    "smallstory.J3-001",
+    "smallstory.J3-002",
+    "smallstory.J3-003",
+    "smallstory.J3-101",
+    "smallstory.J3-102",
+    "smallstory.J3-103",
+    "smallstory.J3-201",
+    "smallstory.J3-202",
+    "smallstory.J3-203",
+    "smallstory.J3-901",
+    "smallstory.J3-902",
+    "smallstory.J4-001",
+    "smallstory.J4-002",
+    "smallstory.J4-101",
+    "smallstory.J4-102",
+    "smallstory.J4-103",
+    "smallstory.J4-201",
+    "smallstory.J4-202",
+    "smallstory.J4-203",
+    "smallstory.J4-901",
+    "smallstory.J4-902",
+    "smallstory.J4-903",
+    "smallstory.J5-001",
+    "smallstory.J5-002",
+    "smallstory.J5-101",
+    "smallstory.J5-102",
+    "smallstory.J5-103",
+    "smallstory.J5-201",
+    "smallstory.J5-202",
+    "smallstory.J5-203",
+    "smallstory.J5-901",
+    "smallstory.J5-902",
+    "smallstory.J5-903",
+    "smallstory.J5-G01",
+    "smallstory.J5-G02"
+  ]
+}

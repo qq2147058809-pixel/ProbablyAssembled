@@ -16,7 +16,7 @@ internal static class MachineAssemblyPresentation
     private static string Escape(string text) => text.Replace("<", "＜").Replace(">", "＞");
     internal static MachineAssemblyDisplay Build(MachineAssemblyText text)
     {
-        var content = text.Summary + (text.Detection.Length == 0 ? "" : "\n" + text.Detection);
+        var content = (text.Detection.Length == 0 ? "" : text.Detection + "\n") + text.Summary;
         return new MachineAssemblyDisplay("<color=#E0C778><b>" + Escape(text.Header) + "</b></color>\n" + Escape(content), text.Status);
     }
 }

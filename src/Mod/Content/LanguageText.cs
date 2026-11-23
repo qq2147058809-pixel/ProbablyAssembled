@@ -2,145 +2,86 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 
 namespace PCExpansion;
 
-/// <summary>本体只保存中文；可选补丁通过版本校验后提供独立翻译表。</summary>
+/// <summary>Official localization access; authoring IDs and external story IDs stay stable.</summary>
 public static class LanguageText
 {
-    public const string ContractVersion = "pcexpansion-localization-v1";
-    private static readonly Dictionary<string, string> Chinese;
-    private static Dictionary<string, string>? english;
+    private static readonly Dictionary<string, string> Keys = ReadMap("keys");
     private static readonly HashSet<string> Reported = new(StringComparer.Ordinal);
-    public static string CatalogFingerprint { get; }
+    private static string localeCode = "zh";
     internal static event Action? LanguageChanged;
     public static event Action? OwnerStateChanged;
     public static bool OwnerEnabled { get; private set; }
+    internal static bool Ready { get; private set; }
+    internal static bool IsChinese => localeCode == "zh";
+    internal static string LocaleCode => localeCode;
+
+    private static Dictionary<string, string> ReadMap(string name)
+    {
+        using var stream = typeof(LanguageText).Assembly.GetManifestResourceStream("PCExpansion.Localization." + name + ".json")
+            ?? throw new InvalidOperationException("Missing localization metadata: " + name);
+        using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true));
+        return ContentJson.StringMap(ContentJson.ParseObject(reader.ReadToEnd()));
+    }
+
     internal static void SetOwnerEnabled(bool value)
     {
+        if (OwnerEnabled == value) return;
         OwnerEnabled = value;
-        if (!value) RemoveEnglishTranslations();
+        if (value)
+        {
+            ModHook.OnModAssetsLoaded += AssetsLoaded;
+            // Re-enabling an owner may reuse resources already loaded by the official loader.
+            var owner = ModLoader.Mods.Find(mod => mod.Manifest.ID == "pcexpansion");
+            if (owner != null && owner.Localization.Count != 0) AssetsLoaded(owner);
+        }
+        else
+        {
+            ModHook.OnModAssetsLoaded -= AssetsLoaded;
+            Ready = false;
+        }
         OwnerStateChanged?.Invoke();
     }
 
-    static LanguageText()
+    private static void AssetsLoaded(LoadedMod owner)
     {
-        using var stream = typeof(LanguageText).Assembly.GetManifestResourceStream(
-            "PCExpansion.Localization.zh.json")
-            ?? throw new InvalidOperationException("缺少中文文本资源。");
-        using var buffer = new MemoryStream();
-        stream.CopyTo(buffer);
-        var bytes = buffer.ToArray();
-        using var hash = SHA256.Create();
-        var fingerprint = new StringBuilder();
-        foreach (var value in hash.ComputeHash(bytes)) fingerprint.Append(value.ToString("X2", CultureInfo.InvariantCulture));
-        CatalogFingerprint = fingerprint.ToString();
-        Chinese = ContentJson.StringMap(ContentJson.ParseObject(ContentJson.Utf8(bytes)));
-    }
-
-    internal static bool IsChinese => english == null;
-    internal static string LocaleCode => IsChinese ? "中文本体" : "独立语言补丁";
-
-    public static void RemoveEnglishTranslations()
-    {
-        if (english == null) return;
-        english = null;
+        if (!OwnerEnabled || owner.Manifest.ID != "pcexpansion") return;
+        var locale = ModHelper.GetCurrentLocale();
+        localeCode = locale == null ? "en" : locale.Identifier.Code;
+        Ready = true;
         LanguageChanged?.Invoke();
     }
 
-    /// <summary>补丁仅传入 .NET 字典，不依赖补丁类型或注册游戏玩法。</summary>
-    public static bool InstallEnglishTranslations(string contract, string fingerprint,
-        Dictionary<string, string> translations)
+    internal static string Get(string id, params object[] arguments)
     {
-        try
+        if (!Keys.TryGetValue(id, out var key))
         {
-        english = null;
-        if (contract != ContractVersion || fingerprint != CatalogFingerprint || translations == null)
-        {
-            WarnOnce("contract", "语言补丁版本不匹配，继续使用中文。");
-            return false;
+            WarnOnce(id, "Unknown localization ID: " + id);
+            return id;
         }
-        var accepted = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var entry in translations)
-        {
-            if (!Chinese.TryGetValue(entry.Key, out var fallback) || string.IsNullOrWhiteSpace(entry.Value) ||
-                entry.Value.Contains('\uFFFD') || entry.Value.Contains('\0') ||
-                !HasMatchingArguments(fallback, entry.Value))
-            {
-                WarnOnce(entry.Key, "语言补丁含无效文本，相关内容回退中文：" + entry.Key);
-                continue;
-            }
-            accepted.Add(entry.Key, entry.Value);
-        }
-        if (accepted.Count == 0)
-        {
-            WarnOnce("empty", "语言补丁没有有效译文，继续使用中文。");
-            return false;
-        }
-        english = accepted;
-        if (accepted.Count != Chinese.Count)
-            WarnOnce("coverage", "语言补丁译文不完整，缺失内容将回退中文。");
-        return true;
-        }
-        finally { LanguageChanged?.Invoke(); }
-    }
-
-    internal static string Get(string key, params object[] arguments)
-    {
-        if (!Chinese.TryGetValue(key, out var fallback))
-        {
-            WarnOnce(key, "未找到中文文本：" + key);
-            return "文字暂不可用";
-        }
-        var useEnglish = english != null && english.ContainsKey(key) &&
-            StoryContent.Text(key, fallback) == fallback;
-        if (english != null && !english.ContainsKey(key)) WarnOnce(key, "缺少译文，回退中文：" + key);
-        var template = Resolve(key, useEnglish);
-        try { return Format(template, arguments, useEnglish); }
+        // Init/OnEnable may prepare deferred preference labels. The owner
+        // refreshes those labels after its own OnModAssetsLoaded notification.
+        if (!Ready) return key;
+        var template = ModHelper.GetLocalized("pcexpansion", key);
+        if (template == key) return key;
+        var values = new object[arguments.Length];
+        for (var i = 0; i < values.Length; i++)
+            values[i] = arguments[i] is TextArgument text
+                ? Get(text.Key)
+                : arguments[i];
+        try { return string.Format(CultureInfo.InvariantCulture, template, values); }
         catch (FormatException)
         {
-            WarnOnce(key, "译文格式不匹配，回退中文：" + key);
-            try { return Format(StoryContent.Text(key, fallback), arguments, false); }
-            catch (FormatException) { return "文字暂不可用"; }
+            // CSV is externally editable; a malformed installed value must be
+            // visible as a failed lookup, never a Chinese fallback or blank UI.
+            WarnOnce(id + ":format", "Invalid localized format: " + id);
+            return key;
         }
     }
 
-    // 延迟解析名称，使整条中文回退不会混入已提前翻译的英文参数。
     internal static object Argument(string key) => new TextArgument(key);
-
-    private static string Resolve(string key, bool useEnglish)
-    {
-        if (Chinese.TryGetValue(key, out var baseline))
-        {
-            var external = StoryContent.Text(key, baseline);
-            if (external != baseline) return external;
-        }
-        if (useEnglish && english != null && english.TryGetValue(key, out var translation)) return translation;
-        if (useEnglish) WarnOnce(key, "缺少译文，回退中文：" + key);
-        return Chinese.TryGetValue(key, out var text) ? StoryContent.Text(key, text) : "文字暂不可用";
-    }
-
-    private static string Format(string template, object[] arguments, bool useEnglish)
-    {
-        var values = new object[arguments.Length];
-        for (var index = 0; index < values.Length; index++)
-        {
-            values[index] = arguments[index] switch
-            {
-                TextArgument text => Resolve(text.Key, useEnglish),
-                _ => arguments[index]
-            };
-        }
-        return string.Format(CultureInfo.InvariantCulture, template, values);
-    }
-
-    private static bool HasMatchingArguments(string fallback, string translation)
-    {
-        try { return TextTemplate.Arguments(fallback).SetEquals(TextTemplate.Arguments(translation)); }
-        catch (FormatException) { return false; }
-    }
 
     private static void WarnOnce(string key, string message)
     {
@@ -152,5 +93,4 @@ public static class LanguageText
         internal readonly string Key;
         internal TextArgument(string key) => Key = key;
     }
-
 }

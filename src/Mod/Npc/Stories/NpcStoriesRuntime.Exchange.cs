@@ -3,14 +3,14 @@ using System.Collections.Generic;
 using System.Linq;
 namespace PCExpansion;
 
-/// <summary>One-item purchases and one-time gifts. Native ownership and cash are read back before publication.</summary>
+/// <summary>One-item purchases and one-time gifts. Native custody is verified; executed native balance changes retain their receipt.</summary>
 internal sealed partial class NpcStoriesRuntime
 {
     private bool exchangeExecuting;
     private long exchangeWarningAt;
     private sealed class PaymentAttempt {
         internal int Before, Target;
-        internal bool Attempted, Confirmed;
+        internal bool Confirmed;
     }
     private readonly Dictionary<string, PaymentAttempt> paymentAttempts = new();
 
@@ -19,8 +19,7 @@ internal sealed partial class NpcStoriesRuntime
         get
         {
             if (exchangeExecuting) return true;
-            try { return Ready && Data.Nodes.Values.Any(n => n.Status == "paying"); }
-            catch { return true; }
+            return Ready && Data.Nodes.Values.Any(n => n.Status == "paying");
         }
     }
 
@@ -31,8 +30,7 @@ internal sealed partial class NpcStoriesRuntime
         get
         {
             if (exchangeExecuting) return true;
-            try { return Ready && Data.Nodes.Values.Any(n => n.Status is "consuming" or "paying"); }
-            catch { return true; }
+            return Ready && Data.Nodes.Values.Any(n => n.Status is "consuming" or "paying");
         }
     }
 
@@ -53,7 +51,7 @@ internal sealed partial class NpcStoriesRuntime
         internal void Require()
         {
             var current = runtime.Store;
-            if (!runtime.ValidateRaw() || current == null || current.ReferenceKey() != pointer ||
+            if (current == null || current.ReferenceKey() != pointer ||
                 current.runID != run || current.saveSlotId != slot || !PlayerStore.IsInstanceExist() ||
                 PlayerStore.Instance == null || PlayerStore.Instance.ReferenceKey() != pointer ||
                 !runtime.driver.Storage.State.Ready || !runtime.driver.Storage.State.SameOwner())
@@ -64,7 +62,7 @@ internal sealed partial class NpcStoriesRuntime
     internal string HandIn(string node)
     {
         if (node is not ("L2" or "J2")) throw new ArgumentException("Unknown small-story purchase.", nameof(node));
-        if (exchangeExecuting || !Ready || driver.StoryTransfers.Pending) return node + "-321";
+        if (!driver.Enabled || exchangeExecuting || !Ready || driver.StoryTransfers.Pending) return node + "-321";
         exchangeExecuting = true;
         try
         {
@@ -97,7 +95,7 @@ internal sealed partial class NpcStoriesRuntime
 
     internal string AcceptGift()
     {
-        if (exchangeExecuting || !Ready || driver.StoryTransfers.Pending) return "";
+        if (!driver.Enabled || exchangeExecuting || !Ready || driver.StoryTransfers.Pending) return "";
         exchangeExecuting = true;
         try
         {
@@ -178,20 +176,11 @@ internal sealed partial class NpcStoriesRuntime
         int before=attempt.Before, target=attempt.Target;
         if ((long)target-before != Price(node)) throw new InvalidOperationException("委托付款金额无效。");
         if (!attempt.Confirmed) {
-            if (attempt.Attempted) throw new InvalidOperationException("原付款尝试未确认，禁止用后来的余额猜测付款。");
             if (session.Store.GetCash() != before) throw new InvalidOperationException("委托付款前余额变化。");
-            attempt.Attempted=true;
-            Exception? failure=null;
-            try { session.Store.ModCash(Price(node),false); } catch(Exception ex) { failure=ex; }
-            session.Require();
-            var cash=session.Store.GetCash();
-            if (cash == target) attempt.Confirmed=true;
-            else {
-                // Only this immediate readback can prove that no cash moved and permit a retry.
-                if (cash == before) attempt.Attempted=false;
-                throw new InvalidOperationException("委托原付款尝试尚未确认。",failure);
-            }
-            if (failure != null) Core.Log?.Warning("委托货款已到账，原版回调报告异常："+failure.Message);
+            session.Store.ModCash(Price(node),false);
+            // With sound disabled, native ModCash only changes playerCash.
+            // Retain this receipt if subsequent publication or rewards fail.
+            attempt.Confirmed=true;
         }
         session.Require();
         if (node == "L2" && !RecordLuoxiPayment(session.Store, 75, "smallstory.L2.payment"))

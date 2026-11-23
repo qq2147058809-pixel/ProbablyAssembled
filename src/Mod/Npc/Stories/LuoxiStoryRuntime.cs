@@ -12,15 +12,20 @@ internal sealed class LuoxiStoryRuntime
     private const string VisitPrefix = "PCREPAIR_LUOXI_STORY_VISIT_";
     private readonly WorkroomDriver driver;
     private PlayerStore? owner;
-    private string? run, raw, error;
-    private bool present, publishing, returnRewardDue;
+    private string? run, error;
+    private bool returnRewardDue;
     private int slot, openedDay = -1;
     private long warningAt;
+    // Presentation faults belong to this physical visitor, not its durable story.
+    private readonly HashSet<UiReference> dialogueUnavailable = new();
+    private readonly Dictionary<UiReference, long> dialogueGenerations = new();
+    private long DialogueGeneration(StoreClient client) =>
+        dialogueGenerations.TryGetValue(client.ReferenceKey(), out var value) ? value : 0;
+    internal bool DialogueAvailable(StoreClient client) => !dialogueUnavailable.Contains(client.ReferenceKey());
     private Dialogue? responseTarget;
     private LuoxiStoryV1Codec.Document? document;
-    internal bool Ready
-    { get { try { return document != null && error == null && !publishing && SameOwner(); } catch { return false; } } }
-    internal bool Unlocked => Ready && document!.Phase == "success";
+    internal bool Ready => document != null && error == null && SameOwner();
+    internal bool Unlocked => driver.Enabled && Ready && document!.Phase == "success";
     internal string Phase => Ready ? document!.Phase : "";
     internal bool Active => Ready && (document!.Visit.Length != 0 || document.Phase is "delivery_pending" or "holding" or "first" or "grace" or "final");
     internal static bool IsStory(StoreClient? client) => client != null && (client.IsTag(StoryTag) || Core.Clean(client.identifier) == Id);
@@ -41,39 +46,33 @@ internal sealed class LuoxiStoryRuntime
         var encoded=exists ? store.modData![LuoxiStoryV1Codec.SaveKey] : null;
         var next=exists ? LuoxiStoryV1Codec.Parse(encoded!,store.runID,store.saveSlotId) :
             LuoxiStoryV1Codec.New(store.runID,store.saveSlotId);
-        owner=store; run=store.runID; slot=store.saveSlotId; raw=encoded; present=exists; document=next;
+        owner=store; run=store.runID; slot=store.saveSlotId; document=next;
         if (!exists) Publish(next);
         openedDay=-1;
         AfterLoad(store);
     }
 
-    private bool Bind(PlayerStore store) => SameOwner() && ReferenceEquals(owner,store) && document!=null;
+    private bool Bind(PlayerStore store) => Ready && ReferenceEquals(owner,store);
     internal void WorldChanged(PlayerStore store) => Update(store);
     internal void Update(PlayerStore store)
     {
-        try {
-            if (!Bind(store) || publishing || !ValidateRaw() || driver.StoryTransfers.Pending) return;
-            GiveReturnReward();
-            if (driver.StoryTransfers.Pending) return;
-            RemoveDuplicateQueuedVisits(store);
-            var current=store.isClientArrived ? store.currentClientInstance?.GetClientBlueprint() : null;
-            if (IsStory(current) && document!.Visit.Length!=0 && HasExactVisit(current,document.Visit) && !document.Arrived) {
-                ChangeRules(LuoxiStoryRules.Arrive);
-                ConfigureStoryDialogue(current!);
-            }
-            if (document!.Arrived && !VisitExists(store,document.Visit)) FinishVisit();
-            if (openedDay==StoreStation.GetDayCounter()) Arrange(store,openedDay);
-        } catch(Exception ex) { Warn(ex); }
+        if (!driver.Enabled || !Bind(store) || driver.StoryTransfers.Pending) return;
+        GiveReturnReward();
+        if (driver.StoryTransfers.Pending) return;
+        var current=store.isClientArrived ? store.currentClientInstance?.GetClientBlueprint() : null;
+        if (IsStory(current) && document!.Visit.Length!=0 && HasExactVisit(current,document.Visit) && !document.Arrived) {
+            ChangeRules(LuoxiStoryRules.Arrive);
+            ConfigureStoryDialogue(current!);
+        }
+        if (document!.Arrived && !VisitExists(store,document.Visit)) FinishVisit();
+        if (openedDay==StoreStation.GetDayCounter()) Arrange(store,openedDay);
     }
 
-    // Native blueprint factories can run before the story record is bound.
-    // Rebuild their runtime dialogue delegates after the complete native load,
-    // before Update is allowed to interpret a missing visitor as a departure.
     private void AfterLoad(PlayerStore store)
     {
         try
         {
-            if (!Bind(store) || !Ready) return;
+            if (!Bind(store)) return;
             var clients = new List<StoreClient>(); var seen = new HashSet<UiReference>();
             void Add(StoreClient? client)
             { if (AssemblerClients.IsPhoneAssembler(client) || IsStory(client)) if (seen.Add(client!.ReferenceKey())) clients.Add(client); }
@@ -116,16 +115,23 @@ internal sealed class LuoxiStoryRuntime
     internal void OnShutterOpened(PlayerStore store)
     {
         Update(store);
-        if (!Bind(store)) return;
+        if (!driver.Enabled || !Bind(store)) return;
+        RetryDialogue(store);
         openedDay=StoreStation.GetDayCounter();
         Update(store);
     }
+    private void RetryDialogue(PlayerStore store)
+    {
+        if (!Bind(store)) return;
+        var client = store.currentClientInstance?.GetClientBlueprint();
+        if (client != null && IsStory(client) && !DialogueAvailable(client)) ConfigureStoryDialogue(client);
+    }
+
     internal bool BeforeSave()
     {
         if (owner==null) return true;
-        if (!SameOwner() || publishing) return false;
+        if (!SameOwner()) return false;
         if (!driver.StoryTransfers.BeforeSave() || !ValidateRaw()) return false;
-        GiveReturnReward();
         return !driver.StoryTransfers.Pending;
     }
     internal void PrepareRelease()
@@ -134,9 +140,8 @@ internal sealed class LuoxiStoryRuntime
     }
     internal void SessionLeaving()
     {
-        if (publishing || driver.StoryTransfers.Pending)
-            throw new InvalidOperationException("洛夕原物交接尚未清理。");
-        owner=null; document=null; run=raw=error=null; present=false; slot=0; openedDay=-1; warningAt=0; responseTarget=null; returnRewardDue=false;
+        dialogueUnavailable.Clear(); dialogueGenerations.Clear();
+        owner=null; document=null; run=error=null; slot=0; openedDay=-1; warningAt=0; responseTarget=null; returnRewardDue=false;
     }
     internal void Release() => SessionLeaving();
 
@@ -205,13 +210,15 @@ internal sealed class LuoxiStoryRuntime
     {
         var boundOwner = owner?.ReferenceKey() ?? UiReference.Zero; var boundRun = run; var boundSlot = slot;
         var boundVisit = document?.Visit; var boundPhase = document?.Phase;
+        var boundDialogue = DialogueGeneration(client);
         return (System.Action)(Action)(() =>
         {
             try
             {
                 var store = PlayerStore.Instance;
                 var current = store?.isClientArrived == true ? store.currentClientInstance?.GetClientBlueprint() : null;
-                if (!SameOwner() || store == null || store.ReferenceKey() != boundOwner || store.runID != boundRun || store.saveSlotId != boundSlot ||
+                if (!DialogueAvailable(client) || DialogueGeneration(client) != boundDialogue ||
+                    !driver.Enabled || store == null || store.ReferenceKey() != boundOwner || store.runID != boundRun || store.saveSlotId != boundSlot ||
                     !ValidateRaw() || current == null || current.ReferenceKey() != client.ReferenceKey() || driver.StoryTransfers.Pending) return;
                 if (IsStory(client) && (document!.Visit != boundVisit || !client.IsTag(VisitPrefix + boundVisit))) return;
                 Update(store);
@@ -238,6 +245,28 @@ internal sealed class LuoxiStoryRuntime
     }
 
     internal void ConfigureStoryDialogue(StoreClient client)
+    {
+        var key = client.ReferenceKey();
+        dialogueGenerations[key] = checked(DialogueGeneration(client) + 1);
+        try
+        {
+            BuildDialogue(client);
+            dialogueUnavailable.Remove(key);
+        }
+        catch (Exception ex)
+        {
+            // Invalidate old commands even when construction failed before the
+            // replacement dialogue was attached. Never invalidate loaded data.
+            if (dialogueUnavailable.Add(key))
+            {
+                Core.Log?.Warning("洛夕对白入口暂不可用；visitor=" + key + "; " + ex);
+                try { OperationNotices.Show(Text("recovery")); }
+                catch (Exception notice) { Core.Log?.Warning("洛夕恢复提示未显示：" + notice.Message); }
+            }
+        }
+    }
+
+    private void BuildDialogue(StoreClient client)
     {
         Dialogue first;
         if (!Ready || document!.Phase == "delivery_pending") first = Line(client, "recovery");
@@ -382,25 +411,19 @@ internal sealed class LuoxiStoryRuntime
     }
     private void Publish(LuoxiStoryV1Codec.Document next)
     {
-        if (!SameOwner() || publishing || !MatchesRaw())
-            throw new InvalidOperationException("洛夕剧情写入前会话或原文变化。");
+        if (!SameOwner()) throw new InvalidOperationException("洛夕剧情写入前会话变化。");
+        LuoxiStoryV1Codec.Validate(next,run!,slot);
         var encoded=LuoxiStoryV1Codec.Serialize(next);
-        LuoxiStoryV1Codec.Parse(encoded,run!,slot);
-        publishing=true;
-        try {
-            owner!.modData ??= new Dictionary<string,string>();
-            owner.modData[LuoxiStoryV1Codec.SaveKey]=encoded;
-            document=next; raw=encoded; present=true;
-        } finally { publishing=false; }
+        owner!.modData ??= new Dictionary<string,string>();
+        owner.modData[LuoxiStoryV1Codec.SaveKey]=encoded;
+        document=next;
         BusinessRuntime.Wake();
     }
     private bool SameOwner() => ReferenceEquals(WorkroomDriver.Current,driver) && owner!=null &&
         ReferenceEquals(NativeGameAccess.ExistingStore,owner) && owner.runID==run && owner.saveSlotId==slot &&
         driver.Storage.SessionMatches(owner) && driver.SaveSession.Current(owner);
-    private bool MatchesRaw() => owner!=null && (owner.modData!=null && owner.modData.ContainsKey(LuoxiStoryV1Codec.SaveKey))==present &&
-        (present ? owner.modData![LuoxiStoryV1Codec.SaveKey] : null)==raw;
-    internal bool ValidateRaw() { try { return Ready && MatchesRaw(); } catch { return false; } }
-    private void RequireRaw() { if (!ValidateRaw()) throw new InvalidOperationException("洛夕原会话或剧情原文变化。"); }
+    internal bool ValidateRaw() => Ready;
+    private void RequireRaw() { if (!ValidateRaw()) throw new InvalidOperationException("洛夕原剧情会话变化。"); }
     private void Warn(Exception ex)
     { if (NativeGameAccess.Clock < warningAt) return; warningAt = NativeGameAccess.Clock + 5000; Core.Log?.Warning("洛夕剧情暂未完成，保留当前状态：" + ex); }
 

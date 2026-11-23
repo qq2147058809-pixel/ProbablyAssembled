@@ -10,13 +10,14 @@ internal sealed partial class NpcCommerceRuntime
     internal void RestoreAssemblers(PlayerStore store)
     {
         RequireOwner(store);
+        var failures = new List<Exception>();
         try
         {
             AssemblerClients.EnsurePhoneContact(store.PhoneClientDict);
             var client = store.currentClientInstance?.GetClientBlueprint();
             if (store.isClientArrived && AssemblerClients.IsPhoneAssembler(client)) StockAssembler(store, client!);
         }
-        catch (Exception ex) { Core.Log?.Error("读档后恢复 0504 电话联系人失败：" + ex); }
+        catch (Exception ex) { failures.Add(ex); }
         try
         {
             RequireOwner(store);
@@ -24,13 +25,14 @@ internal sealed partial class NpcCommerceRuntime
             if (store.storeClientManager != null)
                 MergeAssemblerVisits(store, store.storeClientManager, StoreStation.GetDayCounter());
         }
-        catch (Exception ex) { Core.Log?.Warning("恢复装机佬当天来访失败：" + ex.Message); }
+        catch (Exception ex) { failures.Add(ex); }
         try
         {
             var client = store.currentClientInstance?.GetClientBlueprint();
             if (store.isClientArrived && AssemblerClients.IsLowerAssembler(client)) StockAssembler(store, client!);
         }
-        catch (Exception ex) { Core.Log?.Warning("恢复电脑手册报价失败：" + ex.Message); }
+        catch (Exception ex) { failures.Add(ex); }
+        if (failures.Count != 0) throw new AggregateException("装机佬读档恢复未完成。", failures);
     }
 
     internal void StockAssembler(PlayerStore store, StoreClient client)
@@ -46,18 +48,22 @@ internal sealed partial class NpcCommerceRuntime
 
     private void StockLowerAssembler(PlayerStore store, StoreClient client)
     {
+        RequireOwner(store);
+        // 当前访客读档后也重新配置，避免存档实例保留模板清单或旧交易对白。
+        AssemblerTrading.ConfigurePurchaseRules(client);
+        AssemblerTrading.ConfigureTradeDialogue(client);
+        // The factory initializes a new visit; a loaded visitor keeps its remaining budget.
+        var failures = new List<Exception>();
+        foreach (var id in HandbookIds.NewEditions)
+        {
+            try { EnsureManualOffer(store, client!, id); } catch (Exception error) { failures.Add(error); }
+        }
+        try { EnsureContactOffer(store, client!); } catch (Exception error) { failures.Add(error); }
         try
         {
-            RequireOwner(store);
-            // 当前访客读档后也重新配置，避免存档实例保留模板清单或旧交易对白。
-            AssemblerTrading.ConfigurePurchaseRules(client);
-            AssemblerTrading.ConfigureTradeDialogue(client);
-            // The factory initializes a new visit; a loaded visitor keeps its remaining budget.
-            EnsureManualOffer(store, client!);
-            EnsureContactOffer(store, client!);
             Stock(store, client!, AssemblerClients.LowerStockTag, "LOWER", CreateLowerStockPlan, 5, 6,
                 id => ComponentCatalog.Find(id) is { } spec && spec.Tier <= 3 && (spec.Owner.IsCase || spec.Broken),
-                existingFilter: item => Core.Clean(item.identifier) != ComputerManual.Id && Core.Clean(item.identifier) != NpcItemDefinitions.ContactCardId,
+                existingFilter: item => !HandbookIds.IsNew(Core.Clean(item.identifier)) && Core.Clean(item.identifier) != NpcItemDefinitions.ContactCardId,
                 validate: plan =>
                 {
                     if (!ComponentCatalog.Find(plan[0])!.Owner.IsCase || !ComponentCatalog.Find(plan[0])!.Broken ||
@@ -72,47 +78,26 @@ internal sealed partial class NpcCommerceRuntime
                     }
                 });
         }
-        catch (Exception ex)
-        {
-            if (IsCounterFull(ex))
-                Core.Log?.Warning("[下层装机佬] 前台柜台已满，本次不摆货，下次到访再试。");
-            else
-                Core.Log?.Error("[下层装机佬] 下层装机佬上柜失败：" + ex);
-        }
+        catch (Exception error) { failures.Add(error); }
+        if (failures.Count != 0) throw new AggregateException("下层装机佬供货未完成。", failures);
     }
 
-    private static bool IsCounterFull(Exception ex)
+    private void EnsureManualOffer(PlayerStore store, StoreClient client, string id)
     {
-        for (var e = ex; e != null; e = e.InnerException)
-            if (e is NpcStockFullException) return true;
-        return false;
-    }
-
-    private const string ManualAttemptedTag = "PCREPAIR_ASSEMBLER_MANUAL_ATTEMPTED";
-    private void EnsureManualOffer(PlayerStore store, StoreClient client)
-    {
-        if (client.IsTag(ManualAttemptedTag)) return;
-        try
+        var group = "LOWER_MANUAL_" + id.Substring("pcrepair.".Length).ToUpperInvariant();
+        var attemptedTag = "PCREPAIR_" + group + "_ATTEMPTED";
+        if (client.IsTag(attemptedTag)) return;
+        if (store.IsPlayerOwnThisItem(id) ||
+            driver.Storage.State.HasStoredItem(store, id))
         {
-            if (store.IsPlayerOwnThisItem(ComputerManual.Id) ||
-                driver.Storage.State.HasStoredItem(store, ComputerManual.Id))
-            {
-                client.AddTag(ManualAttemptedTag);
-                return;
-            }
-        }
-        catch (Exception ex)
-        {
-            // Unreadable custody is not evidence of absence; mechanical stock
-            // must still be offered independently of this optional handbook.
-            Core.Log?.Warning("手册持有状态暂不可确认，跳过本次补售检查：" + ex.Message);
+            client.AddTag(attemptedTag);
             return;
         }
-        var existing = Probe(item => Core.Clean(item.identifier) == ComputerManual.Id);
-        if (existing == NpcStockState.Unknown) return;
-        client.AddTag(ManualAttemptedTag);
+        var existing = Probe(item => Core.Clean(item.identifier) == id);
+        if (existing == NpcStockState.Unknown) throw new InvalidOperationException("NPC现有库存未知，停止供货。");
+        client.AddTag(attemptedTag);
         if (existing == NpcStockState.Present) return;
-        TryOptionalOffer(store, client, "LOWER_MANUAL", ComputerManual.Id);
+        TryOptionalOffer(store, client, group, id);
     }
 
     private const string ContactAttemptedTag = "PCREPAIR_ASSEMBLER_CONTACT_ATTEMPTED";
@@ -120,7 +105,7 @@ internal sealed partial class NpcCommerceRuntime
     {
         if (client.IsTag(ContactAttemptedTag) || HasAssemblerContact(store)) return;
         var existing = Probe(item => Core.Clean(item.identifier) == NpcItemDefinitions.ContactCardId);
-        if (existing == NpcStockState.Unknown) return;
+        if (existing == NpcStockState.Unknown) throw new InvalidOperationException("NPC现有库存未知，停止供货。");
         // A failed/partial native offer must not create another card on reentry.
         // Keep this per-visit decision independent of component stock creation.
         client.AddTag(ContactAttemptedTag);
@@ -130,56 +115,46 @@ internal sealed partial class NpcCommerceRuntime
 
     private void TryOptionalOffer(PlayerStore store, StoreClient client, string group, string id)
     {
-        try
-        {
-            Stock(store, client, AssemblerClients.LowerStockTag, group, () => new List<string> { id },
-                1, 1, candidate => candidate == id, existingFilter: item => Core.Clean(item.identifier) == id);
-        }
-        catch (Exception ex)
-        {
-            // Optional quotes do not cancel mechanical stock; unresolved native
-            // candidates still block further creation through the shared custodian.
-            Core.Log?.Warning("本次独立报价未完成，保留候选且不重复补售：" + id + "；" + ex.Message);
-        }
+        Stock(store, client, AssemblerClients.LowerStockTag, group, () => new List<string> { id },
+            1, 1, candidate => candidate == id, existingFilter: item => Core.Clean(item.identifier) == id);
     }
-
 
     private void StockPhoneAssembler(PlayerStore store, StoreClient client)
     {
-        try
+        RequireOwner(store);
+
+        // Custody visits carry no ordinary sale stock. Their task items are
+        // granted only by the explicit, all-or-nothing dialogue command.
+        if (LuoxiStoryRuntime.IsStory(client)) { driver.LuoxiStory.OnArrival(store, client!); return; }
+        if (driver.LuoxiMining.PrepareVisitor(store, client)) return;
+
+        AssemblerTrading.ConfigurePurchaseRules(client!);
+        AssemblerTrading.ConfigureTradeDialogue(client!);
+        driver.LuoxiStory.ApplyDiscount(client!);
+        if (ServerOrdersRuntime.IsDelivery(client))
         {
-            RequireOwner(store);
-
-            // Custody visits carry no ordinary sale stock. Their task items are
-            // granted only by the explicit, all-or-nothing dialogue command.
-            if (LuoxiStoryRuntime.IsStory(client)) { driver.LuoxiStory.OnArrival(store, client!); return; }
-
-            AssemblerTrading.ConfigurePurchaseRules(client!);
-            AssemblerTrading.ConfigureTradeDialogue(client!);
-            driver.LuoxiStory.ApplyDiscount(client!);
-            if (ServerOrdersRuntime.IsDelivery(client))
+            AssemblerClients.ApplyDeliveryBudget(client);
+            driver.ServerOrders.Stock(store, client!);
+            return;
+        }
+        // Ordinary loaded visits retain the budget restored by the native save.
+        Stock(store, client!, AssemblerClients.PhoneStockTag, "PHONE",
+            () => AssemblerCommerceRules.PhoneStock(random, ComponentCatalog.TierCount), 3, 3, id => ComponentCatalog.Find(id) is { } spec && spec.Owner.IsCase && (!spec.Broken || spec.Tier <= 3),
+            item =>
             {
-                AssemblerClients.ApplyDeliveryBudget(client);
-                driver.ServerOrders.Stock(store, client!);
-                return;
-            }
-            // Ordinary loaded visits retain the budget restored by the native save.
-            Stock(store, client!, AssemblerClients.PhoneStockTag, "PHONE",
-                () => AssemblerCommerceRules.PhoneStock(random, ComponentCatalog.TierCount), 3, 3, id => ComponentCatalog.Find(id) is { } spec && spec.Owner.IsCase && (!spec.Broken || spec.Tier <= 3),
-                item =>
-                {
-                    if (item.FindItemFeatureByCategory("retailMarkUp") == null)
-                        item.AddItemFeature(ItemFeatureList.RetailMarkUp());
-                }, validate: plan =>
-                {
-                    if (!ComponentCatalog.Find(plan[0])!.Broken || !ComponentCatalog.Find(plan[1])!.Broken || ComponentCatalog.Find(plan[2])!.Broken)
-                        throw new InvalidOperationException("电话来客须供应两个低阶坏机箱和一个完好机箱。");
-                });
-        }
-        catch (Exception ex)
-        {
-            Core.Log?.Error("[深空装机] 电话装机佬库存上柜失败：" + ex);
-        }
+                if (item.FindItemFeatureByCategory("retailMarkUp") == null)
+                    item.AddItemFeature(ItemFeatureList.RetailMarkUp());
+            }, existingFilter: item => ComponentCatalog.Find(Core.Clean(item.identifier)) is { } spec && spec.Owner.IsCase, validate: plan =>
+            {
+                if (!ComponentCatalog.Find(plan[0])!.Broken || !ComponentCatalog.Find(plan[1])!.Broken || ComponentCatalog.Find(plan[2])!.Broken)
+                    throw new InvalidOperationException("电话来客须供应两个低阶坏机箱和一个完好机箱。");
+            });
+        Stock(store, client, AssemblerClients.PhoneStockTag, "PHONE_SIGN",
+            () => new List<string> { NpcItemDefinitions.ComputerSignId }, 1, 1,
+            id => id == NpcItemDefinitions.ComputerSignId,
+            existingFilter: item => Core.Clean(item.identifier) == NpcItemDefinitions.ComputerSignId,
+            skipOffer: () => NpcItemDefinitions.ComputerSignOwnership.HasOwnedItem() ||
+                driver.Storage.State.HasStoredItem(store, NpcItemDefinitions.ComputerSignId));
     }
 
 }

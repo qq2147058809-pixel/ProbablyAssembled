@@ -16,7 +16,8 @@ internal static class WorkroomStorageCatalog
         private bool filtered;
         private Group? filteredResult;
         internal Group(WorkroomStorageState.Record record) => records.Add(record);
-        internal WorkroomStorageState.Record Representative => records[0];
+        // Taking the last matching member leaves the first one anchoring this row.
+        internal WorkroomStorageState.Record Representative => records[^1];
         internal int Count => records.Count;
         internal bool CanTake => Representative.Place == "box" && Representative.Item.Count == 1;
         internal void Add(WorkroomStorageState.Record record) { records.Add(record); filtered = false; }
@@ -80,18 +81,12 @@ internal static class WorkroomStorageCatalog
             {
                 if (record.Place != "box" && record.Place != "cleanup" && record.Place != "delivery") continue;
                 var item = record.Item;
-                object? revision = null;
-                var groupable = false;
-                try
-                {
-                    var facts = ItemSnapshotFacts.Get(item);
-                    revision = facts;
-                    groupable = facts.Groupable;
-                }
-                catch (Exception ex) when (ex is Newtonsoft.Json.JsonException or InvalidOperationException or ArgumentException or
-                    FormatException or OverflowException or KeyNotFoundException or NotSupportedException) { }
+                var facts = ItemSnapshotFacts.Get(item);
+                object revision = facts;
+                var groupable = facts.Groupable;
                 var key = WorkroomQueryPresentation.GroupKey(item.DisplayName ?? "", item.Value, item.Broken,
-                    record.Place, record.Id, revision != null, groupable);
+                    record.Place, record.Id, revision != null, groupable,
+                    ProductionCatalog.IsDieSupply(item.Identifier) ? item.Identifier : "");
                 if (!next.TryGetValue(key, out var group))
                 {
                     if (!previous.TryGetValue(key, out group)) group = new Group(record);
@@ -120,12 +115,9 @@ internal static class WorkroomStorageCatalog
 
     internal static string TypeFor(WorkroomItemCodec.Snapshot item)
     {
-        // Unique collections remain non-groupable. Classification alone must
-        // not grant stack/group or installation capabilities.
-        if (WorkroomItemCodec.IsUnassembledSingle(item) && HardwareProfile(item.Identifier) != null) return "component";
-        if (!WorkroomItemCodec.HasDisplayGroupShape(item)) return "other";
+        // Type follows the registered root category. Assembly and unique custody
+        // affect grouping separately; they do not turn a hardware root into "other".
         if (WorkroomComponentTemplates.TryPart(item.Identifier, out _, out _, out _)) return "dismantled";
-        if (WorkroomItemCodec.IsRepairMaterial(item.Identifier)) return "other";
         return CategoryFor(item.Identifier) is "cpu" or "motherboard" or "gpu" or "ram" or "ssd" or
             "psu" or "fan" or "cooler" or "case" ? "component" : "other";
     }

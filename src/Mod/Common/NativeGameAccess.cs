@@ -35,11 +35,15 @@ internal static class NativeGameAccess
     internal static UnityAction<T> Action<T>(System.Action<T> operation) => value => operation(value);
 
     private static readonly AccessTools.FieldRef<UIDragHandler> currentUiDragger =
-        AccessTools.StaticFieldRefAccess<UIDragHandler>(RequiredField(typeof(UIDragHandler), "currentDragger"));
-    private static readonly AccessTools.FieldRef<Color> hoverColor =
-        AccessTools.StaticFieldRefAccess<Color>(RequiredField(typeof(Interactable), "HOVER_COLOR"));
+        AccessTools.StaticFieldRefAccess<UIDragHandler>(RequiredField(AccessTools.DeclaredField(typeof(UIDragHandler), "currentDragger"), "currentDragger"));
+    private static readonly FieldInfo hoverColor = RequiredField(AccessTools.DeclaredField(typeof(Interactable), "HOVER_COLOR"), "HOVER_COLOR");
+    static NativeGameAccess()
+    {
+        if (!hoverColor.IsStatic || hoverColor.FieldType != typeof(Color))
+            throw new InvalidOperationException("正式工作间字段签名变化：Interactable.HOVER_COLOR");
+    }
     internal static UIDragHandler CurrentUiDragger => currentUiDragger();
-    internal static Color HoverColor => hoverColor();
+    internal static Color HoverColor => (Color)hoverColor.GetValue(null)!;
 
     internal static void ValidateBindings()
     {
@@ -48,24 +52,22 @@ internal static class NativeGameAccess
                 RuntimeHelpers.RunClassConstructor(type.TypeHandle);
     }
 
-    private static FieldInfo RequiredField(Type owner, string name) =>
-        AccessTools.DeclaredField(owner, name) ?? throw new MissingFieldException(owner.FullName, name);
-    private static AccessTools.FieldRef<T, TValue> Field<T, TValue>(string name) where T : class
+    private static FieldInfo RequiredField(FieldInfo? field, string name) =>
+        field ?? throw new MissingFieldException(name);
+    private static AccessTools.FieldRef<T, TValue> Field<T, TValue>(FieldInfo? binding, string name) where T : class
     {
-        var field = RequiredField(typeof(T), name);
+        var field = RequiredField(binding, name);
         if (field.IsStatic || field.FieldType != typeof(TValue))
             throw new InvalidOperationException("正式工作间字段签名变化：" + typeof(T).FullName + "." + name);
         return AccessTools.FieldRefAccess<T, TValue>(field);
     }
-    private static MethodInfo RequiredMethod(Type owner, string name, Type[] arguments) =>
-        AccessTools.DeclaredMethod(owner, name, arguments) ?? throw new MissingMethodException(owner.FullName, name);
 
     internal static PlayerStoreAccess Native(this PlayerStore value) => new PlayerStoreAccess(value);
     internal readonly struct PlayerStoreAccess
     {
         private readonly PlayerStore owner;
         internal PlayerStoreAccess(PlayerStore value) { owner = value; }
-        private static readonly AccessTools.FieldRef<PlayerStore, GameGridInventory> gridInvField = Field<PlayerStore, GameGridInventory>("gridInv");
+        private static readonly AccessTools.FieldRef<PlayerStore, GameGridInventory> gridInvField = Field<PlayerStore, GameGridInventory>(AccessTools.DeclaredField(typeof(PlayerStore), "gridInv"), "gridInv");
         internal ref GameGridInventory gridInv => ref gridInvField(owner);
     }
     internal static MapUIManagerAccess Native(this MapUIManager value) => new MapUIManagerAccess(value);
@@ -73,7 +75,7 @@ internal static class NativeGameAccess
     {
         private readonly MapUIManager owner;
         internal MapUIManagerAccess(MapUIManager value) { owner = value; }
-        private static readonly AccessTools.FieldRef<MapUIManager, System.Boolean> inTransitField = Field<MapUIManager, System.Boolean>("inTransit");
+        private static readonly AccessTools.FieldRef<MapUIManager, System.Boolean> inTransitField = Field<MapUIManager, System.Boolean>(AccessTools.DeclaredField(typeof(MapUIManager), "inTransit"), "inTransit");
         internal ref System.Boolean inTransit => ref inTransitField(owner);
     }
     internal static InteractableAccess Native(this Interactable value) => new InteractableAccess(value);
@@ -81,9 +83,9 @@ internal static class NativeGameAccess
     {
         private readonly Interactable owner;
         internal InteractableAccess(Interactable value) { owner = value; }
-        private static readonly AccessTools.FieldRef<Interactable, EPOOutline.Outlinable> outlinableField = Field<Interactable, EPOOutline.Outlinable>("outlinable");
+        private static readonly AccessTools.FieldRef<Interactable, EPOOutline.Outlinable> outlinableField = Field<Interactable, EPOOutline.Outlinable>(AccessTools.DeclaredField(typeof(Interactable), "outlinable"), "outlinable");
         internal ref EPOOutline.Outlinable outlinable => ref outlinableField(owner);
-        private static readonly AccessTools.FieldRef<Interactable, System.Boolean> isPointerOverField = Field<Interactable, System.Boolean>("isPointerOver");
+        private static readonly AccessTools.FieldRef<Interactable, System.Boolean> isPointerOverField = Field<Interactable, System.Boolean>(AccessTools.DeclaredField(typeof(Interactable), "isPointerOver"), "isPointerOver");
         internal ref System.Boolean isPointerOver => ref isPointerOverField(owner);
     }
     internal static GameGridInventoryAccess Native(this GameGridInventory value) => new GameGridInventoryAccess(value);
@@ -91,9 +93,9 @@ internal static class NativeGameAccess
     {
         private readonly GameGridInventory owner;
         internal GameGridInventoryAccess(GameGridInventory value) { owner = value; }
-        private static readonly AccessTools.FieldRef<GameGridInventory, TreeNodeRender> backgroundField = Field<GameGridInventory, TreeNodeRender>("background");
+        private static readonly AccessTools.FieldRef<GameGridInventory, TreeNodeRender> backgroundField = Field<GameGridInventory, TreeNodeRender>(AccessTools.DeclaredField(typeof(GameGridInventory), "background"), "background");
         internal ref TreeNodeRender background => ref backgroundField(owner);
-        private static readonly AccessTools.FieldRef<GameGridInventory, System.Collections.Generic.List<TreeNodeRender>> highlightSquaresField = Field<GameGridInventory, System.Collections.Generic.List<TreeNodeRender>>("highlightSquares");
+        private static readonly AccessTools.FieldRef<GameGridInventory, System.Collections.Generic.List<TreeNodeRender>> highlightSquaresField = Field<GameGridInventory, System.Collections.Generic.List<TreeNodeRender>>(AccessTools.DeclaredField(typeof(GameGridInventory), "highlightSquares"), "highlightSquares");
         internal ref System.Collections.Generic.List<TreeNodeRender> highlightSquares => ref highlightSquaresField(owner);
     }
     internal static GameGridScrollableInventoryAccess Native(this GameGridScrollableInventory value) => new GameGridScrollableInventoryAccess(value);
@@ -101,9 +103,9 @@ internal static class NativeGameAccess
     {
         private readonly GameGridScrollableInventory owner;
         internal GameGridScrollableInventoryAccess(GameGridScrollableInventory value) { owner = value; }
-        private static readonly AccessTools.FieldRef<GameGridScrollableInventory, TreeNodeRender> backgroundField = Field<GameGridScrollableInventory, TreeNodeRender>("background");
+        private static readonly AccessTools.FieldRef<GameGridScrollableInventory, TreeNodeRender> backgroundField = Field<GameGridScrollableInventory, TreeNodeRender>(AccessTools.DeclaredField(typeof(GameGridScrollableInventory), "background"), "background");
         internal ref TreeNodeRender background => ref backgroundField(owner);
-        private static readonly AccessTools.FieldRef<GameGridScrollableInventory, System.Collections.Generic.List<TreeNodeRender>> highlightSquaresField = Field<GameGridScrollableInventory, System.Collections.Generic.List<TreeNodeRender>>("highlightSquares");
+        private static readonly AccessTools.FieldRef<GameGridScrollableInventory, System.Collections.Generic.List<TreeNodeRender>> highlightSquaresField = Field<GameGridScrollableInventory, System.Collections.Generic.List<TreeNodeRender>>(AccessTools.DeclaredField(typeof(GameGridScrollableInventory), "highlightSquares"), "highlightSquares");
         internal ref System.Collections.Generic.List<TreeNodeRender> highlightSquares => ref highlightSquaresField(owner);
     }
     internal static InputActionManagerAccess Native(this InputActionManager value) => new InputActionManagerAccess(value);
@@ -111,7 +113,7 @@ internal static class NativeGameAccess
     {
         private readonly InputActionManager owner;
         internal InputActionManagerAccess(InputActionManager value) { owner = value; }
-        private static readonly AccessTools.FieldRef<InputActionManager, System.Collections.Generic.ISet<UnityEngine.KeyCode>> tempKeysPressedField = Field<InputActionManager, System.Collections.Generic.ISet<UnityEngine.KeyCode>>("tempKeysPressed");
+        private static readonly AccessTools.FieldRef<InputActionManager, System.Collections.Generic.ISet<UnityEngine.KeyCode>> tempKeysPressedField = Field<InputActionManager, System.Collections.Generic.ISet<UnityEngine.KeyCode>>(AccessTools.DeclaredField(typeof(InputActionManager), "tempKeysPressed"), "tempKeysPressed");
         internal ref System.Collections.Generic.ISet<UnityEngine.KeyCode> tempKeysPressed => ref tempKeysPressedField(owner);
     }
     internal static PixelWindowAccess Native(this PixelWindow value) => new PixelWindowAccess(value);
@@ -119,7 +121,7 @@ internal static class NativeGameAccess
     {
         private readonly PixelWindow owner;
         internal PixelWindowAccess(PixelWindow value) { owner = value; }
-        private static readonly AccessTools.FieldRef<PixelWindow, TreeNodeRender> backgroundField = Field<PixelWindow, TreeNodeRender>("background");
+        private static readonly AccessTools.FieldRef<PixelWindow, TreeNodeRender> backgroundField = Field<PixelWindow, TreeNodeRender>(AccessTools.DeclaredField(typeof(PixelWindow), "background"), "background");
         internal ref TreeNodeRender background => ref backgroundField(owner);
     }
     internal static ItemMouseDragHandlerAccess Native(this ItemMouseDragHandler value) => new ItemMouseDragHandlerAccess(value);
@@ -127,23 +129,23 @@ internal static class NativeGameAccess
     {
         private readonly ItemMouseDragHandler owner;
         internal ItemMouseDragHandlerAccess(ItemMouseDragHandler value) { owner = value; }
-        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, GameItemElement> currentItemField = Field<ItemMouseDragHandler, GameItemElement>("currentItem");
+        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, GameItemElement> currentItemField = Field<ItemMouseDragHandler, GameItemElement>(AccessTools.DeclaredField(typeof(ItemMouseDragHandler), "currentItem"), "currentItem");
         internal ref GameItemElement currentItem => ref currentItemField(owner);
-        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, UnityEngine.KeyCode> lastMouseClickedKeyField = Field<ItemMouseDragHandler, UnityEngine.KeyCode>("lastMouseClickedKey");
+        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, UnityEngine.KeyCode> lastMouseClickedKeyField = Field<ItemMouseDragHandler, UnityEngine.KeyCode>(AccessTools.DeclaredField(typeof(ItemMouseDragHandler), "lastMouseClickedKey"), "lastMouseClickedKey");
         internal ref UnityEngine.KeyCode lastMouseClickedKey => ref lastMouseClickedKeyField(owner);
-        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, System.Boolean> isDraggingField = Field<ItemMouseDragHandler, System.Boolean>("isDragging");
+        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, System.Boolean> isDraggingField = Field<ItemMouseDragHandler, System.Boolean>(AccessTools.DeclaredField(typeof(ItemMouseDragHandler), "isDragging"), "isDragging");
         internal ref System.Boolean isDragging => ref isDraggingField(owner);
-        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, GameItem> lastItemField = Field<ItemMouseDragHandler, GameItem>("lastItem");
+        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, GameItem> lastItemField = Field<ItemMouseDragHandler, GameItem>(AccessTools.DeclaredField(typeof(ItemMouseDragHandler), "lastItem"), "lastItem");
         internal ref GameItem lastItem => ref lastItemField(owner);
-        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, GameInventory> lastInventoryField = Field<ItemMouseDragHandler, GameInventory>("lastInventory");
+        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, GameInventory> lastInventoryField = Field<ItemMouseDragHandler, GameInventory>(AccessTools.DeclaredField(typeof(ItemMouseDragHandler), "lastInventory"), "lastInventory");
         internal ref GameInventory lastInventory => ref lastInventoryField(owner);
-        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, SlotMarker> lastSlotField = Field<ItemMouseDragHandler, SlotMarker>("lastSlot");
+        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, SlotMarker> lastSlotField = Field<ItemMouseDragHandler, SlotMarker>(AccessTools.DeclaredField(typeof(ItemMouseDragHandler), "lastSlot"), "lastSlot");
         internal ref SlotMarker lastSlot => ref lastSlotField(owner);
-        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, HighlightManager> highlightManagerField = Field<ItemMouseDragHandler, HighlightManager>("highlightManager");
+        private static readonly AccessTools.FieldRef<ItemMouseDragHandler, HighlightManager> highlightManagerField = Field<ItemMouseDragHandler, HighlightManager>(AccessTools.DeclaredField(typeof(ItemMouseDragHandler), "highlightManager"), "highlightManager");
         internal ref HighlightManager highlightManager => ref highlightManagerField(owner);
-        private static readonly System.Action<ItemMouseDragHandler> OnEventResetCall = AccessTools.MethodDelegate<System.Action<ItemMouseDragHandler>>(RequiredMethod(typeof(ItemMouseDragHandler), "OnEventReset", Type.EmptyTypes));
+        private static readonly System.Action<ItemMouseDragHandler> OnEventResetCall = (System.Action<ItemMouseDragHandler>)(AccessTools.DeclaredMethod(typeof(ItemMouseDragHandler), "OnEventReset", Type.EmptyTypes) ?? throw new MissingMethodException("ItemMouseDragHandler.OnEventReset")).CreateDelegate(typeof(System.Action<ItemMouseDragHandler>));
         internal void OnEventReset() => OnEventResetCall(owner);
-        private static readonly System.Action<ItemMouseDragHandler> AbortDragCall = AccessTools.MethodDelegate<System.Action<ItemMouseDragHandler>>(RequiredMethod(typeof(ItemMouseDragHandler), "AbortDrag", Type.EmptyTypes));
+        private static readonly System.Action<ItemMouseDragHandler> AbortDragCall = (System.Action<ItemMouseDragHandler>)(AccessTools.DeclaredMethod(typeof(ItemMouseDragHandler), "AbortDrag", Type.EmptyTypes) ?? throw new MissingMethodException("ItemMouseDragHandler.AbortDrag")).CreateDelegate(typeof(System.Action<ItemMouseDragHandler>));
         internal void AbortDrag() => AbortDragCall(owner);
     }
     internal static ItemMultiSelectHandlerAccess Native(this ItemMultiSelectHandler value) => new ItemMultiSelectHandlerAccess(value);
@@ -151,33 +153,45 @@ internal static class NativeGameAccess
     {
         private readonly ItemMultiSelectHandler owner;
         internal ItemMultiSelectHandlerAccess(ItemMultiSelectHandler value) { owner = value; }
-        private static readonly FieldInfo stateField = RequiredField(typeof(ItemMultiSelectHandler), "state");
+        private static readonly FieldInfo stateField = RequiredField(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "state"), "state");
         internal int state => Convert.ToInt32(stateField.GetValue(owner));
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, PixelWindow> bandWindowField = Field<ItemMultiSelectHandler, PixelWindow>("bandWindow");
-        internal ref PixelWindow bandWindow => ref bandWindowField(owner);
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, GameInventory> bandInventoryField = Field<ItemMultiSelectHandler, GameInventory>("bandInventory");
+        private static readonly Func<ItemMultiSelectHandler, bool> bandReset = BindBandReset();
+        internal bool BandReset => bandReset(owner);
+        private static Func<ItemMultiSelectHandler, bool> BindBandReset()
+        {
+            var type = typeof(ItemMultiSelectHandler);
+            if (type.GetField("bandLocksOnTouch", BindingFlags.NonPublic | BindingFlags.Instance) is FieldInfo touch)
+            {
+                var locked = Field<ItemMultiSelectHandler, bool>(touch, "bandLocksOnTouch");
+                return handler => !locked(handler);
+            }
+            // REV13 resets a window reference instead of the touch lock.
+            var window = Field<ItemMultiSelectHandler, PixelWindow>(AccessTools.DeclaredField(type, "bandWindow"), "bandWindow");
+            return handler => window(handler) == null;
+        }
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, GameInventory> bandInventoryField = Field<ItemMultiSelectHandler, GameInventory>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "bandInventory"), "bandInventory");
         internal ref GameInventory bandInventory => ref bandInventoryField(owner);
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.List<GameItemElement>> selectedItemsField = Field<ItemMultiSelectHandler, System.Collections.Generic.List<GameItemElement>>("selectedItems");
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.List<GameItemElement>> selectedItemsField = Field<ItemMultiSelectHandler, System.Collections.Generic.List<GameItemElement>>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "selectedItems"), "selectedItems");
         internal ref System.Collections.Generic.List<GameItemElement> selectedItems => ref selectedItemsField(owner);
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.Dictionary<GameItemElement,UnityEngine.Vector2>> dragOffsetsField = Field<ItemMultiSelectHandler, System.Collections.Generic.Dictionary<GameItemElement,UnityEngine.Vector2>>("dragOffsets");
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.Dictionary<GameItemElement,UnityEngine.Vector2>> dragOffsetsField = Field<ItemMultiSelectHandler, System.Collections.Generic.Dictionary<GameItemElement,UnityEngine.Vector2>>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "dragOffsets"), "dragOffsets");
         internal ref System.Collections.Generic.Dictionary<GameItemElement,UnityEngine.Vector2> dragOffsets => ref dragOffsetsField(owner);
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.Dictionary<GameItemElement,GameInventory>> selectedHomesField = Field<ItemMultiSelectHandler, System.Collections.Generic.Dictionary<GameItemElement,GameInventory>>("selectedHomes");
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.Dictionary<GameItemElement,GameInventory>> selectedHomesField = Field<ItemMultiSelectHandler, System.Collections.Generic.Dictionary<GameItemElement,GameInventory>>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "selectedHomes"), "selectedHomes");
         internal ref System.Collections.Generic.Dictionary<GameItemElement,GameInventory> selectedHomes => ref selectedHomesField(owner);
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>> selectionHighlightsField = Field<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>>("selectionHighlights");
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>> selectionHighlightsField = Field<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "selectionHighlights"), "selectionHighlights");
         internal ref System.Collections.Generic.List<TreeNodeRender> selectionHighlights => ref selectionHighlightsField(owner);
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, GameInventory> hoverInventoryField = Field<ItemMultiSelectHandler, GameInventory>("hoverInventory");
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, GameInventory> hoverInventoryField = Field<ItemMultiSelectHandler, GameInventory>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "hoverInventory"), "hoverInventory");
         internal ref GameInventory hoverInventory => ref hoverInventoryField(owner);
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, GameItem> hoverItemField = Field<ItemMultiSelectHandler, GameItem>("hoverItem");
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, GameItem> hoverItemField = Field<ItemMultiSelectHandler, GameItem>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "hoverItem"), "hoverItem");
         internal ref GameItem hoverItem => ref hoverItemField(owner);
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>> hoverInventoryNodesField = Field<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>>("hoverInventoryNodes");
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>> hoverInventoryNodesField = Field<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "hoverInventoryNodes"), "hoverInventoryNodes");
         internal ref System.Collections.Generic.List<TreeNodeRender> hoverInventoryNodes => ref hoverInventoryNodesField(owner);
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>> hoverHighlightNodesField = Field<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>>("hoverHighlightNodes");
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>> hoverHighlightNodesField = Field<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "hoverHighlightNodes"), "hoverHighlightNodes");
         internal ref System.Collections.Generic.List<TreeNodeRender> hoverHighlightNodes => ref hoverHighlightNodesField(owner);
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Boolean> precisePlacementActiveField = Field<ItemMultiSelectHandler, System.Boolean>("precisePlacementActive");
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Boolean> precisePlacementActiveField = Field<ItemMultiSelectHandler, System.Boolean>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "precisePlacementActive"), "precisePlacementActive");
         internal ref System.Boolean precisePlacementActive => ref precisePlacementActiveField(owner);
-        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>> precisePreviewNodesField = Field<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>>("precisePreviewNodes");
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>> precisePreviewNodesField = Field<ItemMultiSelectHandler, System.Collections.Generic.List<TreeNodeRender>>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "precisePreviewNodes"), "precisePreviewNodes");
         internal ref System.Collections.Generic.List<TreeNodeRender> precisePreviewNodes => ref precisePreviewNodesField(owner);
-        private static readonly System.Action<ItemMultiSelectHandler> OnEventResetCall = AccessTools.MethodDelegate<System.Action<ItemMultiSelectHandler>>(RequiredMethod(typeof(ItemMultiSelectHandler), "OnEventReset", Type.EmptyTypes));
+        private static readonly System.Action<ItemMultiSelectHandler> OnEventResetCall = (System.Action<ItemMultiSelectHandler>)(AccessTools.DeclaredMethod(typeof(ItemMultiSelectHandler), "OnEventReset", Type.EmptyTypes) ?? throw new MissingMethodException("ItemMultiSelectHandler.OnEventReset")).CreateDelegate(typeof(System.Action<ItemMultiSelectHandler>));
         internal void OnEventReset() => OnEventResetCall(owner);
     }
     internal static ItemQuickTransferAltHandlerAccess Native(this ItemQuickTransferAltHandler value) => new ItemQuickTransferAltHandlerAccess(value);
@@ -185,11 +199,11 @@ internal static class NativeGameAccess
     {
         private readonly ItemQuickTransferAltHandler owner;
         internal ItemQuickTransferAltHandlerAccess(ItemQuickTransferAltHandler value) { owner = value; }
-        private static readonly AccessTools.FieldRef<ItemQuickTransferAltHandler, GameItem> currentItemField = Field<ItemQuickTransferAltHandler, GameItem>("currentItem");
+        private static readonly AccessTools.FieldRef<ItemQuickTransferAltHandler, GameItem> currentItemField = Field<ItemQuickTransferAltHandler, GameItem>(AccessTools.DeclaredField(typeof(ItemQuickTransferAltHandler), "currentItem"), "currentItem");
         internal ref GameItem currentItem => ref currentItemField(owner);
-        private static readonly AccessTools.FieldRef<ItemQuickTransferAltHandler, System.Boolean> isQuickTransferField = Field<ItemQuickTransferAltHandler, System.Boolean>("isQuickTransfer");
+        private static readonly AccessTools.FieldRef<ItemQuickTransferAltHandler, System.Boolean> isQuickTransferField = Field<ItemQuickTransferAltHandler, System.Boolean>(AccessTools.DeclaredField(typeof(ItemQuickTransferAltHandler), "isQuickTransfer"), "isQuickTransfer");
         internal ref System.Boolean isQuickTransfer => ref isQuickTransferField(owner);
-        private static readonly System.Action<ItemQuickTransferAltHandler> OnEventResetCall = AccessTools.MethodDelegate<System.Action<ItemQuickTransferAltHandler>>(RequiredMethod(typeof(ItemQuickTransferAltHandler), "OnEventReset", Type.EmptyTypes));
+        private static readonly System.Action<ItemQuickTransferAltHandler> OnEventResetCall = (System.Action<ItemQuickTransferAltHandler>)(AccessTools.DeclaredMethod(typeof(ItemQuickTransferAltHandler), "OnEventReset", Type.EmptyTypes) ?? throw new MissingMethodException("ItemQuickTransferAltHandler.OnEventReset")).CreateDelegate(typeof(System.Action<ItemQuickTransferAltHandler>));
         internal void OnEventReset() => OnEventResetCall(owner);
     }
     internal static ItemQuickTransferAltHandler1Access Native(this ItemQuickTransferAltHandler1 value) => new ItemQuickTransferAltHandler1Access(value);
@@ -197,11 +211,11 @@ internal static class NativeGameAccess
     {
         private readonly ItemQuickTransferAltHandler1 owner;
         internal ItemQuickTransferAltHandler1Access(ItemQuickTransferAltHandler1 value) { owner = value; }
-        private static readonly AccessTools.FieldRef<ItemQuickTransferAltHandler1, GameItem> currentItemField = Field<ItemQuickTransferAltHandler1, GameItem>("currentItem");
+        private static readonly AccessTools.FieldRef<ItemQuickTransferAltHandler1, GameItem> currentItemField = Field<ItemQuickTransferAltHandler1, GameItem>(AccessTools.DeclaredField(typeof(ItemQuickTransferAltHandler1), "currentItem"), "currentItem");
         internal ref GameItem currentItem => ref currentItemField(owner);
-        private static readonly AccessTools.FieldRef<ItemQuickTransferAltHandler1, System.Boolean> isQuickTransferField = Field<ItemQuickTransferAltHandler1, System.Boolean>("isQuickTransfer");
+        private static readonly AccessTools.FieldRef<ItemQuickTransferAltHandler1, System.Boolean> isQuickTransferField = Field<ItemQuickTransferAltHandler1, System.Boolean>(AccessTools.DeclaredField(typeof(ItemQuickTransferAltHandler1), "isQuickTransfer"), "isQuickTransfer");
         internal ref System.Boolean isQuickTransfer => ref isQuickTransferField(owner);
-        private static readonly System.Action<ItemQuickTransferAltHandler1> OnEventResetCall = AccessTools.MethodDelegate<System.Action<ItemQuickTransferAltHandler1>>(RequiredMethod(typeof(ItemQuickTransferAltHandler1), "OnEventReset", Type.EmptyTypes));
+        private static readonly System.Action<ItemQuickTransferAltHandler1> OnEventResetCall = (System.Action<ItemQuickTransferAltHandler1>)(AccessTools.DeclaredMethod(typeof(ItemQuickTransferAltHandler1), "OnEventReset", Type.EmptyTypes) ?? throw new MissingMethodException("ItemQuickTransferAltHandler1.OnEventReset")).CreateDelegate(typeof(System.Action<ItemQuickTransferAltHandler1>));
         internal void OnEventReset() => OnEventResetCall(owner);
     }
     internal static ItemQuickTransferHandlerAccess Native(this ItemQuickTransferHandler value) => new ItemQuickTransferHandlerAccess(value);
@@ -209,11 +223,11 @@ internal static class NativeGameAccess
     {
         private readonly ItemQuickTransferHandler owner;
         internal ItemQuickTransferHandlerAccess(ItemQuickTransferHandler value) { owner = value; }
-        private static readonly AccessTools.FieldRef<ItemQuickTransferHandler, GameItem> currentItemField = Field<ItemQuickTransferHandler, GameItem>("currentItem");
+        private static readonly AccessTools.FieldRef<ItemQuickTransferHandler, GameItem> currentItemField = Field<ItemQuickTransferHandler, GameItem>(AccessTools.DeclaredField(typeof(ItemQuickTransferHandler), "currentItem"), "currentItem");
         internal ref GameItem currentItem => ref currentItemField(owner);
-        private static readonly AccessTools.FieldRef<ItemQuickTransferHandler, System.Boolean> isQuickTransferField = Field<ItemQuickTransferHandler, System.Boolean>("isQuickTransfer");
+        private static readonly AccessTools.FieldRef<ItemQuickTransferHandler, System.Boolean> isQuickTransferField = Field<ItemQuickTransferHandler, System.Boolean>(AccessTools.DeclaredField(typeof(ItemQuickTransferHandler), "isQuickTransfer"), "isQuickTransfer");
         internal ref System.Boolean isQuickTransfer => ref isQuickTransferField(owner);
-        private static readonly System.Action<ItemQuickTransferHandler> OnEventResetCall = AccessTools.MethodDelegate<System.Action<ItemQuickTransferHandler>>(RequiredMethod(typeof(ItemQuickTransferHandler), "OnEventReset", Type.EmptyTypes));
+        private static readonly System.Action<ItemQuickTransferHandler> OnEventResetCall = (System.Action<ItemQuickTransferHandler>)(AccessTools.DeclaredMethod(typeof(ItemQuickTransferHandler), "OnEventReset", Type.EmptyTypes) ?? throw new MissingMethodException("ItemQuickTransferHandler.OnEventReset")).CreateDelegate(typeof(System.Action<ItemQuickTransferHandler>));
         internal void OnEventReset() => OnEventResetCall(owner);
     }
     internal static ItemSelectHandlerAccess Native(this ItemSelectHandler value) => new ItemSelectHandlerAccess(value);
@@ -221,15 +235,15 @@ internal static class NativeGameAccess
     {
         private readonly ItemSelectHandler owner;
         internal ItemSelectHandlerAccess(ItemSelectHandler value) { owner = value; }
-        private static readonly AccessTools.FieldRef<ItemSelectHandler, GameItem> currentItemField = Field<ItemSelectHandler, GameItem>("currentItem");
+        private static readonly AccessTools.FieldRef<ItemSelectHandler, GameItem> currentItemField = Field<ItemSelectHandler, GameItem>(AccessTools.DeclaredField(typeof(ItemSelectHandler), "currentItem"), "currentItem");
         internal ref GameItem currentItem => ref currentItemField(owner);
-        private static readonly AccessTools.FieldRef<ItemSelectHandler, HighlightManager> highlightManagerField = Field<ItemSelectHandler, HighlightManager>("highlightManager");
+        private static readonly AccessTools.FieldRef<ItemSelectHandler, HighlightManager> highlightManagerField = Field<ItemSelectHandler, HighlightManager>(AccessTools.DeclaredField(typeof(ItemSelectHandler), "highlightManager"), "highlightManager");
         internal ref HighlightManager highlightManager => ref highlightManagerField(owner);
-        private static readonly AccessTools.FieldRef<ItemSelectHandler, System.Boolean> isEquippedField = Field<ItemSelectHandler, System.Boolean>("isEquipped");
+        private static readonly AccessTools.FieldRef<ItemSelectHandler, System.Boolean> isEquippedField = Field<ItemSelectHandler, System.Boolean>(AccessTools.DeclaredField(typeof(ItemSelectHandler), "isEquipped"), "isEquipped");
         internal ref System.Boolean isEquipped => ref isEquippedField(owner);
-        private static readonly AccessTools.FieldRef<ItemSelectHandler, GameItem> lastItemField = Field<ItemSelectHandler, GameItem>("lastItem");
+        private static readonly AccessTools.FieldRef<ItemSelectHandler, GameItem> lastItemField = Field<ItemSelectHandler, GameItem>(AccessTools.DeclaredField(typeof(ItemSelectHandler), "lastItem"), "lastItem");
         internal ref GameItem lastItem => ref lastItemField(owner);
-        private static readonly System.Action<ItemSelectHandler> OnEventResetCall = AccessTools.MethodDelegate<System.Action<ItemSelectHandler>>(RequiredMethod(typeof(ItemSelectHandler), "OnEventReset", Type.EmptyTypes));
+        private static readonly System.Action<ItemSelectHandler> OnEventResetCall = (System.Action<ItemSelectHandler>)(AccessTools.DeclaredMethod(typeof(ItemSelectHandler), "OnEventReset", Type.EmptyTypes) ?? throw new MissingMethodException("ItemSelectHandler.OnEventReset")).CreateDelegate(typeof(System.Action<ItemSelectHandler>));
         internal void OnEventReset() => OnEventResetCall(owner);
     }
     internal static LetterboxManagerAccess Native(this LetterboxManager value) => new LetterboxManagerAccess(value);
@@ -237,7 +251,7 @@ internal static class NativeGameAccess
     {
         private readonly LetterboxManager owner;
         internal LetterboxManagerAccess(LetterboxManager value) { owner = value; }
-        private static readonly AccessTools.FieldRef<LetterboxManager, System.Collections.Generic.List<UnityEngine.Canvas>> convertedCanvasesField = Field<LetterboxManager, System.Collections.Generic.List<UnityEngine.Canvas>>("convertedCanvases");
+        private static readonly AccessTools.FieldRef<LetterboxManager, System.Collections.Generic.List<UnityEngine.Canvas>> convertedCanvasesField = Field<LetterboxManager, System.Collections.Generic.List<UnityEngine.Canvas>>(AccessTools.DeclaredField(typeof(LetterboxManager), "convertedCanvases"), "convertedCanvases");
         internal ref System.Collections.Generic.List<UnityEngine.Canvas> convertedCanvases => ref convertedCanvasesField(owner);
     }
     internal static TooltipContainerAccess Native(this TooltipContainer value) => new TooltipContainerAccess(value);
@@ -245,7 +259,7 @@ internal static class NativeGameAccess
     {
         private readonly TooltipContainer owner;
         internal TooltipContainerAccess(TooltipContainer value) { owner = value; }
-        private static readonly AccessTools.FieldRef<TooltipContainer, Interactable> interactableField = Field<TooltipContainer, Interactable>("interactable");
+        private static readonly AccessTools.FieldRef<TooltipContainer, Interactable> interactableField = Field<TooltipContainer, Interactable>(AccessTools.DeclaredField(typeof(TooltipContainer), "interactable"), "interactable");
         internal ref Interactable interactable => ref interactableField(owner);
     }
     internal static TooltipManagerAccess Native(this TooltipManager value) => new TooltipManagerAccess(value);
@@ -253,7 +267,7 @@ internal static class NativeGameAccess
     {
         private readonly TooltipManager owner;
         internal TooltipManagerAccess(TooltipManager value) { owner = value; }
-        private static readonly AccessTools.FieldRef<TooltipManager, UnityEngine.Component> tooltipOwnerField = Field<TooltipManager, UnityEngine.Component>("tooltipOwner");
+        private static readonly AccessTools.FieldRef<TooltipManager, UnityEngine.Component> tooltipOwnerField = Field<TooltipManager, UnityEngine.Component>(AccessTools.DeclaredField(typeof(TooltipManager), "tooltipOwner"), "tooltipOwner");
         internal ref UnityEngine.Component tooltipOwner => ref tooltipOwnerField(owner);
     }
 
@@ -263,12 +277,12 @@ internal static class NativeGameAccess
     {
         private readonly StoreClientMono owner;
         internal StoreClientMonoAccess(StoreClientMono value) { owner = value; }
-        private static readonly AccessTools.FieldRef<StoreClientMono, IdleAnimator> idle = Field<StoreClientMono, IdleAnimator>("idleAnimator");
+        private static readonly AccessTools.FieldRef<StoreClientMono, IdleAnimator> idle = Field<StoreClientMono, IdleAnimator>(AccessTools.DeclaredField(typeof(StoreClientMono), "idleAnimator"), "idleAnimator");
         internal IdleAnimator idleAnimator => idle(owner);
-        private static readonly AccessTools.FieldRef<StoreClientMono, StoreClient> decision = Field<StoreClientMono, StoreClient>("idleDecisionClient");
-        private static readonly AccessTools.FieldRef<StoreClientMono, bool> suppressed = Field<StoreClientMono, bool>("idleSuppressed");
-        private static readonly AccessTools.FieldRef<StoreClientMono, bool> shake = Field<StoreClientMono, bool>("idleShakeHorizontal");
-        private static readonly AccessTools.FieldRef<StoreClientMono, bool> walking = Field<StoreClientMono, bool>("walkingIn");
+        private static readonly AccessTools.FieldRef<StoreClientMono, StoreClient> decision = Field<StoreClientMono, StoreClient>(AccessTools.DeclaredField(typeof(StoreClientMono), "idleDecisionClient"), "idleDecisionClient");
+        private static readonly AccessTools.FieldRef<StoreClientMono, bool> suppressed = Field<StoreClientMono, bool>(AccessTools.DeclaredField(typeof(StoreClientMono), "idleSuppressed"), "idleSuppressed");
+        private static readonly AccessTools.FieldRef<StoreClientMono, bool> shake = Field<StoreClientMono, bool>(AccessTools.DeclaredField(typeof(StoreClientMono), "idleShakeHorizontal"), "idleShakeHorizontal");
+        private static readonly AccessTools.FieldRef<StoreClientMono, bool> walking = Field<StoreClientMono, bool>(AccessTools.DeclaredField(typeof(StoreClientMono), "walkingIn"), "walkingIn");
         private static readonly FieldInfo fade = AccessTools.DeclaredField(typeof(StoreClientMono), "fadeMode")
             ?? throw new MissingFieldException(typeof(StoreClientMono).FullName, "fadeMode");
         internal ref StoreClient idleDecisionClient => ref decision(owner);
@@ -282,7 +296,7 @@ internal static class NativeGameAccess
     {
         private readonly DialogUIManager owner;
         internal DialogAccess(DialogUIManager value) { owner = value; }
-        private static readonly AccessTools.FieldRef<DialogUIManager, int> epoch = Field<DialogUIManager, int>("conversationEpoch");
+        private static readonly AccessTools.FieldRef<DialogUIManager, int> epoch = Field<DialogUIManager, int>(AccessTools.DeclaredField(typeof(DialogUIManager), "conversationEpoch"), "conversationEpoch");
         internal int conversationEpoch => epoch(owner);
     }
     internal static PhoneDialogAccess NpcNative(this DialoguePhoneUIManager value) => new(value);
@@ -290,7 +304,7 @@ internal static class NativeGameAccess
     {
         private readonly DialoguePhoneUIManager owner;
         internal PhoneDialogAccess(DialoguePhoneUIManager value) { owner = value; }
-        private static readonly AccessTools.FieldRef<DialoguePhoneUIManager, int> epoch = Field<DialoguePhoneUIManager, int>("conversationEpoch");
+        private static readonly AccessTools.FieldRef<DialoguePhoneUIManager, int> epoch = Field<DialoguePhoneUIManager, int>(AccessTools.DeclaredField(typeof(DialoguePhoneUIManager), "conversationEpoch"), "conversationEpoch");
         internal int conversationEpoch => epoch(owner);
     }
     internal static PhoneAccess NpcNative(this PhoneUIManager value) => new(value);
@@ -298,8 +312,8 @@ internal static class NativeGameAccess
     {
         private readonly PhoneUIManager owner;
         internal PhoneAccess(PhoneUIManager value) { owner = value; }
-        private static readonly AccessTools.FieldRef<PhoneUIManager, long> number = Field<PhoneUIManager, long>("currentNumber");
-        private static readonly AccessTools.FieldRef<PhoneUIManager, bool> talking = Field<PhoneUIManager, bool>("isTalking");
+        private static readonly AccessTools.FieldRef<PhoneUIManager, long> number = Field<PhoneUIManager, long>(AccessTools.DeclaredField(typeof(PhoneUIManager), "currentNumber"), "currentNumber");
+        private static readonly AccessTools.FieldRef<PhoneUIManager, bool> talking = Field<PhoneUIManager, bool>(AccessTools.DeclaredField(typeof(PhoneUIManager), "isTalking"), "isTalking");
         internal long currentNumber => number(owner);
         internal bool isTalking => talking(owner);
     }

@@ -12,6 +12,7 @@ internal static class NpcStoryProgressRules
         public long Revision { get; set; }
         public double LuoxiTurnover { get; set; }
         public bool SecurityReached25 { get; set; }
+        // Keep the serialized v1 field name; this is now the 30-point core-story milestone.
         public bool SecurityReached50 { get; set; }
         // Explicit quest payments use stable, run-local operation keys. Native
         // transactions are measured once by their enclosing cash operation.
@@ -25,7 +26,7 @@ internal static class NpcStoryProgressRules
     {
         if (!Finite(reputation)) throw new InvalidOperationException("治安部声望无效。");
         if (reputation >= 25) value.SecurityReached25 = true;
-        if (reputation >= 50) value.SecurityReached50 = true;
+        if (reputation >= 30) value.SecurityReached50 = true;
     }
     internal static bool AddPayment(Document value, double amount, string? receipt)
     {

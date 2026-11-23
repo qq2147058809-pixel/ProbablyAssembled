@@ -62,7 +62,7 @@ internal static class NpcSmallStoryRules
         }
         else
         {
-            if (corePhase == "refused") return "";
+            if (!v.FinishedOnce || corePhase == "refused") return "";
             if (corePhase == "success" && Waiting("J3")) return "J3-001";
             if (Waiting("J1") && v.FinishedOnce) return "J1-001";
             if (Waiting("J2") && Seen("J1") && reached25 && d.Nodes["J2"].Status == "new") return "J2-001";

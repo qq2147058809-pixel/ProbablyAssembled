@@ -1,6 +1,7 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using UnityEngine;
@@ -24,6 +25,40 @@ internal static class NativeUiHooks
         typeof(WorkroomMultiSelectPressPatch), typeof(WorkroomMultiSelectReleasePatch), typeof(WorkroomMultiSelectMovePatch), typeof(WorkroomMultiSelectUpdatePatch),
         typeof(WorkroomUiStartupPatch), typeof(WorkroomEntryHoverClickPatch),
         typeof(WorkroomEntryTooltipPatch), typeof(WorkroomEntryTooltipShowPatch) };
+    private static readonly Dictionary<Type, MethodInfo[]> patchMethods = new()
+    {
+        [typeof(WorkroomInputPatch)] = typeof(WorkroomInputPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomStorageTextKeysPatch)] = typeof(WorkroomStorageTextKeysPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomStoreUiPatch)] = typeof(WorkroomStoreUiPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomStoreTickPatch)] = typeof(WorkroomStoreTickPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomToolPatch)] = typeof(WorkroomToolPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomDragPatch)] = typeof(WorkroomDragPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomWindowsPatch)] = typeof(WorkroomWindowsPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomLetterboxPatch)] = typeof(WorkroomLetterboxPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomArmPatch)] = typeof(WorkroomArmPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomPanelPressPatch)] = typeof(WorkroomPanelPressPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomPanelScrollPatch)] = typeof(WorkroomPanelScrollPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomStorageReleasePatch)] = typeof(WorkroomStorageReleasePatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomStorageDragPatch)] = typeof(WorkroomStorageDragPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomShopInteractablePatch)] = typeof(WorkroomShopInteractablePatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomShopUiInteractablePatch)] = typeof(WorkroomShopUiInteractablePatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomShopWindowPatch)] = typeof(WorkroomShopWindowPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomShopWindowFrontPatch)] = typeof(WorkroomShopWindowFrontPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomShopItemPressPatch)] = typeof(WorkroomShopItemPressPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomShopItemActionPatch)] = typeof(WorkroomShopItemActionPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomShopItemDragStartPatch)] = typeof(WorkroomShopItemDragStartPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomShopItemSelectPatch)] = typeof(WorkroomShopItemSelectPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomStorageGroupReleasePatch)] = typeof(WorkroomStorageGroupReleasePatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomStorageGroupDragPatch)] = typeof(WorkroomStorageGroupDragPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomMultiSelectPressPatch)] = typeof(WorkroomMultiSelectPressPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomMultiSelectReleasePatch)] = typeof(WorkroomMultiSelectReleasePatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomMultiSelectMovePatch)] = typeof(WorkroomMultiSelectMovePatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomMultiSelectUpdatePatch)] = typeof(WorkroomMultiSelectUpdatePatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomUiStartupPatch)] = typeof(WorkroomUiStartupPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomEntryHoverClickPatch)] = typeof(WorkroomEntryHoverClickPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomEntryTooltipPatch)] = typeof(WorkroomEntryTooltipPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+        [typeof(WorkroomEntryTooltipShowPatch)] = typeof(WorkroomEntryTooltipShowPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
+    };
     internal static bool Ready
     {
         get { foreach (var type in required) if (!installed.Contains(type)) return false; return true; }
@@ -39,7 +74,7 @@ internal static class NativeUiHooks
 
     private static void PatchInstalled(Type type, string owner)
     {
-        var targets = type.GetMethod("TargetMethods", BindingFlags.Static | BindingFlags.NonPublic);
+        var targets = patchMethods[type].SingleOrDefault(method => method.Name == "TargetMethods");
         IEnumerable<MethodBase> expected;
         if (targets != null) expected = (IEnumerable<MethodBase>)targets.Invoke(null, null);
         else
@@ -53,7 +88,7 @@ internal static class NativeUiHooks
                 methodName = patch.info.methodName ?? methodName;
                 arguments = patch.info.argumentTypes ?? arguments;
             }
-            expected = new[] { AccessTools.DeclaredMethod(declaringType, methodName, arguments) };
+            expected = new[] { ModReflect.Target(declaringType, methodName, arguments) };
         }
         var count = 0;
         foreach (var method in expected)
@@ -85,8 +120,7 @@ internal static class NativeUiHooks
     private static bool DeclaredPatchesInstalled(Type type, string owner, string name, Type attribute,
         IEnumerable<Patch> patches, ref int count)
     {
-        foreach (var method in type.GetMethods(BindingFlags.Static | BindingFlags.Public |
-            BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+        foreach (var method in patchMethods[type])
         {
             if (method.Name != name && !method.IsDefined(attribute, false)) continue;
             count++;

@@ -57,6 +57,12 @@ internal static class JiangbaiStoryV1Codec
             fields.Any(field => !root.TryField(field, out _))) throw new InvalidOperationException("江白剧情记录字段无效。");
         var value = WorkroomJson.Deserialize<Document>(raw, WorkroomStorageState.JsonOptions)
             ?? throw new InvalidOperationException("江白剧情记录为空。");
+        Validate(value, run, value.Slot);
+        value.Slot = slot; // Native duplicate saves bind to the selected destination.
+        return value;
+    }
+    internal static void Validate(Document value, string run, int slot)
+    {
         if (value.Version != 1 || value.Run != run || value.Slot != slot || value.Revision < 0 ||
             value.Phase is not ("new" or "accepting" or "holding" or "settling" or "success" or "refused") ||
             !double.IsFinite(value.Deducted) || value.Deducted < 0 || !double.IsFinite(value.ReputationBefore) || !double.IsFinite(value.ReputationTarget) ||
@@ -74,7 +80,6 @@ internal static class JiangbaiStoryV1Codec
             if (value.Reward.Identifier != MysteriousContactCard.Id || value.Reward.Count != 1 || value.Reward.Broken)
                 throw new InvalidOperationException("江白名片凭据无效。");
         }
-        return value;
     }
 
 }

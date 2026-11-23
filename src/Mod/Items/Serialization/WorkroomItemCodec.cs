@@ -86,13 +86,9 @@ internal static partial class WorkroomItemCodec
     internal static bool IsUnassembledSingle(Snapshot item) => item != null && item.Count == 1 && item.Nodes?.Count == 1 &&
         item.Nodes[0] is { } node && node.Composition == null && node.Machine == null && node.SlotItems?.Count == 0;
     internal static bool HasDisplayGroupShape(Snapshot item) => IsUnassembledSingle(item) &&
-        (ComponentCatalog.Find(item.Identifier) != null || WorkroomComponentTemplates.TryPart(item.Identifier, out _, out _, out _) || IsRepairMaterial(item.Identifier));
-    internal static bool CanDisplayGroup(Snapshot item)
-    {
-        if (!HasDisplayGroupShape(item)) return false;
-        try { return ItemSnapshotFacts.Get(item).Groupable; }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or FormatException or OverflowException or KeyNotFoundException or NotSupportedException) { return false; }
-    }
+        (ComponentCatalog.Find(item.Identifier) != null || WorkroomComponentTemplates.TryPart(item.Identifier, out _, out _, out _) || IsRepairMaterial(item.Identifier) ||
+         ProductionCatalog.IsDieSupply(item.Identifier));
+    internal static bool CanDisplayGroup(Snapshot item) => HasDisplayGroupShape(item);
     internal static Snapshot ComparisonSnapshot(Snapshot item) => ItemSnapshotData.ProjectNames(item, NativeItemInteraction.NormalizeName);
     internal static bool Equivalent(Snapshot a, Snapshot b) => EquivalentData(ComparisonSnapshot(a), ComparisonSnapshot(b));
     internal sealed partial class Snapshot
@@ -102,7 +98,7 @@ internal static partial class WorkroomItemCodec
         {
             get
             {
-                if (!LanguageText.IsChinese) return Name;
+                if (!LanguageText.IsChinese && Identifier != ProductionCycleMachine.ScannerId) return Name;
                 if (Name != sourceName || Identifier != nameIdentifier || displayName == null)
                 { displayName = NativeItemInteraction.NormalizeName(Identifier, Name); sourceName = Name; nameIdentifier = Identifier; }
                 return displayName;

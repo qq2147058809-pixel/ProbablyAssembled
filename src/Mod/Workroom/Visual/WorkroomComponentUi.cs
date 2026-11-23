@@ -93,6 +93,7 @@ internal sealed class WorkroomComponentUi
         }
         foreach (var window in Windows) BuildWorkbenchModes(canvas, font, window);
         Recycling = new WorkroomRecyclingUi(recycling, canvas, disassemblyWindow, font);
+        disassemblyWindow.Picker.EnableRecycling(() => mode == PartProcessingMode.Recycle);
         foreach (var candidate in Enum.GetValues(typeof(PartProcessingMode)).Cast<PartProcessingMode>())
         {
             var current = candidate;
@@ -502,6 +503,8 @@ internal sealed class WorkroomComponentUi
         if (disassemblyWindow.Open)
         {
             var recycling = mode == PartProcessingMode.Recycle;
+            disassemblyWindow.Picker.ShowAutoReturn(mode == PartProcessingMode.Repair);
+            disassemblyWindow.Picker.SetInlineRecycling(recycling);
             if (recycling && !Recycling.Open) Recycling.Show();
             if (!recycling) Recycling.Close();
             var hasTarget = uiState.At(WorkroomComponentAssembly.Disassembly) != null;

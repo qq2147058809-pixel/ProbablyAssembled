@@ -31,16 +31,21 @@ internal static class LuoxiStoryHooks
     {
         private static void Prefix(GameItem __instance)
         {
-            try {
+            {
                 var runtime=WorkroomDriver.Current?.LuoxiStory;
-                var client=PlayerStore.Instance?.currentClientInstance?.GetClientBlueprint();
-                if(runtime?.Unlocked!=true || !runtime.ValidateRaw() || !AssemblerClients.IsPhoneAssembler(client) ||
+                var client=NativeGameAccess.ExistingStore?.currentClientInstance?.GetClientBlueprint();
+                if(runtime?.Unlocked!=true || !AssemblerClients.IsPhoneAssembler(client) ||
                     GeneralHelper.IsItemOwned(__instance)) return;
                 runtime.ApplyDiscount(client!);
                 var discount=__instance.FindItemFeatureByID("discount");
                 if(discount==null) __instance.AddItemFeature(ItemFeatureList.Discount(-10));
                 else discount.SetValueModifier(-10);
-            } catch(Exception ex) { Core.Debug("洛夕折扣观察未完成："+ex.Message); }
+                // Setter/add callbacks can be patched; a purchase must never
+                // carry on with a missing or replaced discount feature.
+                var applied = __instance.FindItemFeatureByID("discount");
+                if (applied == null || applied.isDisabled || applied.GetCurrentValueMod() != -10)
+                    throw new InvalidOperationException("洛夕物品折扣回读不一致，停止计价。");
+            }
         }
     }
 }

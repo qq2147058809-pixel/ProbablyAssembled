@@ -31,9 +31,7 @@ internal sealed class GuideAttachment : ItemAttachment
     internal override void Attach(GameItem item, bool rehydrating)
     {
         item.onActivateSlotItemFunc = null;
-        if (!rehydrating)
-            try { BookHelper.InitGuide(item); }
-            catch (System.Exception error) { ItemSetup.PresentationFailed(item, error); }
+        if (!rehydrating) BookHelper.InitGuide(item);
     }
 }
 internal sealed class ShowcaseAttachment : ItemAttachment
@@ -61,8 +59,7 @@ internal sealed class PartPresentationAttachment : ItemAttachment
         var info = WorkroomComponentParts.ReadPart(item)
             ?? throw new System.InvalidOperationException("恢复的叶子部件缺少元数据。");
         WorkroomComponentParts.ValidatePart(new WorkroomItemCodec.Node { Identifier = Core.Clean(item.identifier), Part = info });
-        try { WorkroomComponentParts.UpdateText(item, definition, info.Broken, info.Intact); }
-        catch (System.Exception error) { ItemSetup.PresentationFailed(item, error); }
+        WorkroomComponentParts.UpdateText(item, definition, info.Broken, info.Intact);
     }
 }
 internal sealed class CollectionPresentationAttachment : ItemAttachment
@@ -79,29 +76,23 @@ internal sealed class CollectionPresentationAttachment : ItemAttachment
                 ?? throw new System.InvalidOperationException("收藏机器缺少已保存的组装记录。");
         }
         var canRun = machine != null && ServerRoomMachine.Assess(machine).CanRun;
-        try
+        CollectionItemDefinitions.UpdateText(item, CollectionCatalog.Find(Core.Clean(item.identifier))!);
+        if (machine != null)
         {
-            CollectionItemDefinitions.UpdateText(item, CollectionCatalog.Find(Core.Clean(item.identifier))!);
-            if (machine != null)
-            {
-                var name = LanguageText.Get("collection.doctor_machine.name");
-                item.identifierName = name; item.SetName(name);
-                var text = LanguageText.Get("serverroom.item.assembled_description", machine.Parts.Count,
-                    LanguageText.Get(canRun ? "serverroom.item.ready" : "serverroom.item.incomplete"));
-                item.shortDescription = text; item.longDescription = text;
-            }
-            CollectionItemDefinitions.ApplyArtwork(item);
+            var name = LanguageText.Get("collection.doctor_machine.name");
+            item.identifierName = name; item.SetName(name);
+            var text = LanguageText.Get("serverroom.item.assembled_description", machine.Parts.Count,
+                LanguageText.Get(canRun ? "serverroom.item.ready" : "serverroom.item.incomplete"));
+            item.shortDescription = text; item.longDescription = text;
         }
-        catch (System.Exception error) { ItemSetup.PresentationFailed(item, error); }
+        CollectionItemDefinitions.ApplyArtwork(item);
     }
 }
 internal sealed class NpcPresentationAttachment : ItemAttachment
 {
     internal override void Attach(GameItem item, bool rehydrating)
     {
-        if (rehydrating)
-            try { NpcItemDefinitions.RefreshPresentation(item); }
-            catch (System.Exception error) { ItemSetup.PresentationFailed(item, error); }
+        if (rehydrating) NpcItemDefinitions.RefreshPresentation(item);
     }
 }
 
@@ -109,8 +100,6 @@ internal sealed class SavedSpriteAttachment : ItemAttachment
 {
     internal override void Attach(GameItem item, bool rehydrating)
     {
-        if (rehydrating)
-            try { item.SetSpriteQuick(item.spriteAtlasPath, item.spritePath); }
-            catch (System.Exception error) { ItemSetup.PresentationFailed(item, error); }
+        if (rehydrating) item.SetSpriteQuick(item.spriteAtlasPath, item.spritePath);
     }
 }

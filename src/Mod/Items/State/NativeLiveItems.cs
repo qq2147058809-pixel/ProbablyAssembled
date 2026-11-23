@@ -84,6 +84,7 @@ namespace PCExpansion
             RequireOwner(store);
             if (!session.Current(store)) throw new InvalidOperationException("当前会话未通过门禁，不能发布完整状态侧车。");
             var run = store.runID; var slot = store.saveSlotId;
+            var token = session.SessionToken;
             var roots = Roots(out var native, prepareSave: true);
             var items = new JArray();
             var identities = new HashSet<int>();
@@ -101,7 +102,7 @@ namespace PCExpansion
             };
             var raw = StoredJson.Encode(next);
             RequireOwner(store);
-            if (!session.Current(store) || store.runID != run || store.saveSlotId != slot)
+            if (!ReferenceEquals(session.SessionToken, token) || !session.Current(store) || store.runID != run || store.saveSlotId != slot)
                 throw new InvalidOperationException("捕获完整状态期间会话变化，未发布侧车。");
             store.modData ??= new Dictionary<string, string>();
             store.modData[Key] = raw;
@@ -127,8 +128,10 @@ namespace PCExpansion
             if (document["Version"]?.Type != JTokenType.Integer || document["Version"]!.Value<int>() != 1 ||
                 document["NativeTarget"]?.Type != JTokenType.String || document["NativeTarget"]!.Value<string>() != NativeItemCodec.NativeTarget ||
                 document["Run"]?.Type != JTokenType.String || document["Run"]!.Value<string>() != run ||
-                document["Slot"]?.Type != JTokenType.Integer || document["Slot"]!.Value<int>() != slot || document["Items"] is not JArray items)
+                document["Slot"]?.Type != JTokenType.Integer || document["Items"] is not JArray items)
                 throw new InvalidOperationException("完整状态侧车版本、原生目标或会话/槽位不符；原文保留。");
+            // COMPAT_SAVE_1412_CLEANUP: match the retired handbook removal from the native inventory graph.
+            LegacySaveCleanup.Snapshots(items, records: false);
             var snapshots = new Dictionary<int, JObject>();
             var identities = new HashSet<int>();
             // Validate every record and the entire root set before applying any extras.
@@ -150,6 +153,8 @@ namespace PCExpansion
             if (store.runID != run || store.saveSlotId != slot || !store.modData.TryGetValue(Key, out var after) || after != raw ||
                 restoredRoots.Count != roots.Count || roots.Any(pair => !restoredRoots.TryGetValue(pair.Key, out var actual) || !ReferenceEquals(actual, pair.Value)))
                 throw new InvalidOperationException("恢复期间实际会话、原文或原物集合变化；原文保留，停止开放会话。");
+            // Apply current trade classification only after every original and its saved extras are verified.
+            foreach (var item in native.Values) ComponentNative.RemoveIneligibleContraband(item);
             return true;
         }
     }

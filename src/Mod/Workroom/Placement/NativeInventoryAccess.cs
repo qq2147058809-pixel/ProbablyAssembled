@@ -10,6 +10,13 @@ internal static class NativeInventoryAccess
     private static WorkroomStorageState State => (WorkroomDriver.Current?.Storage ?? throw new InvalidOperationException("库存拥有者尚未接入。")).State;
     internal static IEnumerable<(string Key, GameGridInventory Grid)> SceneInventories()
     {
+        foreach (var pair in SceneInventoryRoots())
+            if (pair.Grid.GetParentItem() == null) yield return pair;
+    }
+    // Custody proofs must see even a malformed/parented official root. Transfer
+    // destination discovery above intentionally keeps its narrower eligibility.
+    internal static IEnumerable<(string Key, GameGridInventory Grid)> SceneInventoryRoots()
+    {
         var e = EmporiumEntry.Instance; if (e == null) yield break;
         var seen = new HashSet<UiReference>();
         var store = PlayerStore.IsInstanceExist() ? PlayerStore.Instance : null;
@@ -21,13 +28,22 @@ internal static class NativeInventoryAccess
             ("sold", e.soldElement), ("response", e.responseInventory),
             ("response_closable", e.responseInventoryClosable), ("trash", e.trashcanInvElement),
             ("storage", store?.Native().gridInv) })
-            if (pair.Item2 != null && seen.Add(pair.Item2.ReferenceKey()) && pair.Item2.GetParentItem() == null)
+            if (pair.Item2 != null && seen.Add(pair.Item2.ReferenceKey()))
                 yield return (pair.Item1, pair.Item2);
+        // Counter extensions keep their pages in native MachineryTabs. These
+        // grids are scene inventories even when their tab is not selected.
+        foreach (var pair in new[] { (Key: "front", Window: e.frontInvWindow), (Key: "back", Window: e.backInvWindow) })
+        {
+            if (pair.Window?.childElement is not MachineryTabs tabs) continue;
+            for (var index = 0; index < tabs.count; index++)
+                if (tabs.GetTabInventory(index) is GameGridInventory grid && seen.Add(grid.ReferenceKey()))
+                    yield return (pair.Key + ".page." + index.ToString(System.Globalization.CultureInfo.InvariantCulture), grid);
+        }
     }
     // Storage is a capability, not a list of item identifiers. Native machines
     // also carry CONTAINER_TAG (some even have a single grid), so exclude their
     // purpose before traversing contents. Mod hardware inherits native templates.
-    private static bool IsStorageContainer(GameItem item) =>
+    internal static bool IsStorageContainer(GameItem item) =>
         item.IsTag("CONTAINER_TAG") && !item.IsGameItemType("MACHINE") &&
         !item.IsTag("STANDARD_MACHINE_TAG") && !item.IsTag("NESTABLE_DEVICE_TAG") &&
         !item.IsTag("CAGE_TAG") && !ComputerCase.IsCase(item) &&

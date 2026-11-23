@@ -16,17 +16,17 @@ internal sealed partial class WorkroomDriver
     private readonly List<Func<bool>> foreignTransfers = new(), storyTransfers = new();
     private readonly Func<bool>? collectionTransfer;
     private readonly Func<bool> serverTransfer;
-    private MachineRepairRuntime? repairRuntime, retainedRepair;
+    private MachineRepairRuntime? repairRuntime;
     internal readonly WorkroomStorage Storage;
     internal readonly NativeSaveRuntime SaveSession;
     internal readonly NpcCommerceRuntime NpcCommerce;
     internal readonly StoryTransferRuntime StoryTransfers;
     internal readonly NpcStoriesRuntime NpcStories;
     internal readonly LuoxiStoryRuntime LuoxiStory;
+    internal readonly LuoxiMiningIntroduction LuoxiMining;
     internal readonly JiangbaiStoryRuntime JiangbaiStory;
     internal readonly MysteriousContactRuntime MysteriousContact;
     internal readonly StartingGiftsRuntime StartingGifts;
-    internal readonly CashRepairRuntime CashRepair = new();
     internal readonly PartProcessingRuntime PartProcessing;
     internal readonly BatchRecyclingRuntime Recycling;
     internal readonly ComponentAssemblyRuntime ComponentAssembly;
@@ -37,12 +37,15 @@ internal sealed partial class WorkroomDriver
     internal readonly CollectionBusinessRuntime CollectionBusiness;
     internal readonly CollectionEffectsRuntime CollectionEffects;
     internal readonly ServerOrdersRuntime ServerOrders;
+    internal readonly ProductionSupplyRuntime ProductionSupplies;
+    internal readonly ProcurementRuntime Procurement;
+    internal ProductionRuntime Production => new(this);
     internal readonly ServerRoomRuntime ServerRoom;
     internal readonly RoomAudioRuntime RoomAudio;
     internal readonly MarketQuoteRuntime MarketQuotes;
     internal readonly ComputerManualView Manual;
     internal readonly WorkroomUiState UiState;
-    private bool running, acquiredResources, scenesSubscribed, hoverFailed, lateHoverFailed;
+    private bool running, acquiredResources, scenesSubscribed;
     private int uiBuildDepth;
 #if FORMAL_DIAGNOSTICS
     internal NativeAcceptanceCommands? Diagnostics;
@@ -62,6 +65,7 @@ internal sealed partial class WorkroomDriver
         StoryTransfers = new StoryTransferRuntime(this);
         NpcStories = new NpcStoriesRuntime(this);
         LuoxiStory = new LuoxiStoryRuntime(this);
+        LuoxiMining = new LuoxiMiningIntroduction(this);
         JiangbaiStory = new JiangbaiStoryRuntime(this);
         MysteriousContact = new MysteriousContactRuntime(this);
         StartingGifts = new StartingGiftsRuntime(this);
@@ -73,6 +77,8 @@ internal sealed partial class WorkroomDriver
         ServerRoom = new ServerRoomRuntime(this);
         CollectionEffects = new CollectionEffectsRuntime(this);
         ServerOrders = new ServerOrdersRuntime(this);
+        ProductionSupplies = new ProductionSupplyRuntime(this);
+        Procurement = new ProcurementRuntime(this);
         CollectionRoom = new CollectionRoomRuntime(new CollectionRoomAdapter(this));
         CollectionRewards = new CollectionRewardRuntime(new CollectionRewardAdapter(this));
         CollectionBusiness = new CollectionBusinessRuntime(new CollectionBusinessAdapter(this));
@@ -84,15 +90,19 @@ internal sealed partial class WorkroomDriver
         Manual = new ComputerManualView(this);
         AudioSettings = new RoomAudioSettingsUi(this);
         storeKey = new StoreEntryKey(this);
-        serverTransfer = () => ServerRoom.AssetPending || ServerOrders.Pending;
+        serverTransfer = () => ServerRoom.AssetPending || ServerOrders.Pending || ProductionSupplies.Pending || Procurement.Pending;
         RegisterForeignTransfer(serverTransfer);
         collectionTransfer = () => WorldPending;
         RegisterForeignTransfer(collectionTransfer, true);
         instance = this;
     }
+    internal Exception? SessionAdmissionFailure { get; private set; }
     internal void Enable()
     {
         if (running) return;
+        if (SessionAdmissionFailure != null && acquiredResources)
+            throw new InvalidOperationException("存档接入失败，需先显式禁用完成原资源清理。", SessionAdmissionFailure);
+        SessionAdmissionFailure = null;
         StartNpcObservers();
         acquiredResources = true;
         scenesSubscribed = true;
@@ -113,22 +123,9 @@ internal sealed partial class WorkroomDriver
 #if FORMAL_DIAGNOSTICS
         Diagnostics?.PrepareRelease();
 #endif
-        if (!RecoverProcessing() || !CollectionRewards.BeforeSessionChange()) throw new InvalidOperationException("处理或奖励原凭据未决，保留Driver所有者。");
-        if (!ServerOrders.BeforeSessionChange()) throw new InvalidOperationException("预订送货原凭据未决，保留Driver所有者。");
-        if (!ServerRoom.BeforeSessionChange()) throw new InvalidOperationException("机房资产或日结未决，保留Driver所有者。");
-        StartingGifts.PrepareRelease();
-        NpcCommerce.PrepareRelease();
-        StoryTransfers.PrepareRelease();
-        NpcStories.PrepareRelease();
-        LuoxiStory.PrepareRelease();
-        JiangbaiStory.PrepareRelease();
-        MysteriousContact.PrepareRelease();
-        Storage.PrepareRelease();
-        CollectionBusiness.PrepareRelease();
-        ServerRoom.PrepareRelease();
-        ServerOrders.PrepareRelease();
         StopProcessing();
         var cleanup = new OwnedUiCleanup();
+        cleanup.Run("driver.session", SessionLeaving);
         cleanup.Run("driver.npc-observers", StopNpcObservers);
         // The inventory reader can open before workroom resources are enabled.
         cleanup.Run("driver.manual", Manual.Release);
@@ -153,6 +150,8 @@ internal sealed partial class WorkroomDriver
             scenesSubscribed = false;
         });
         cleanup.Run("driver.world", DisableWorld);
+        cleanup.Run("driver.production-supplies", ProductionSupplies.Release);
+        cleanup.Run("driver.procurement", Procurement.Release);
         cleanup.Run("driver.server-orders", ServerOrders.Release);
         cleanup.Run("driver.server-runtime", ServerRoom.Release);
 #if FORMAL_DIAGNOSTICS
@@ -170,7 +169,6 @@ internal sealed partial class WorkroomDriver
         cleanup.Run("driver.browser-art", ServerRoomBrowserArt.Release);
         cleanup.Run("driver.rack-art", ServerRoomStatusArt.Release);
         cleanup.ThrowIfFailed();
-        if (!RecoverRepairPublication()) throw new InvalidOperationException("维修提交仍未明确，保留旧凭据。");
         StartingGifts.Release();
         NpcCommerce.Release();
         NpcStories.Release();
@@ -196,16 +194,21 @@ internal sealed partial class WorkroomDriver
         CollectionRewards.OnSceneChanged();
         try { ResetUi(); }
         finally { UiFonts.Reset(); }
-        hoverFailed = lateHoverFailed = false;
     }
     internal void Tick()
     {
         PollRecoveryInput();
         if (!SessionValid) return;
-        TickUi();
-        if (UiStatus != UiPhase.Active || hoverFailed) return;
-        try { UiElements.UpdateHover(); }
-        catch (Exception error) { hoverFailed = true; FaultUi(error, "hover"); }
+        try
+        {
+            uiFrameStage = "frame";
+            ProductionMaterialCrate.Tick(this);
+            TickUi();
+            if (UiStatus != UiPhase.Active) return;
+            uiFrameStage = "hover";
+            UiElements.UpdateHover();
+        }
+        catch (Exception error) { FaultUi(error, uiFrameStage); }
     }
     // This is outside the native InputActionManager and before session admission's early return.
     private void PollRecoveryInput()
@@ -219,65 +222,85 @@ internal sealed partial class WorkroomDriver
     internal void LateTick()
     {
         if (!SessionValid || UiStatus != UiPhase.Active) return;
-        try { storeKey.Update(); }
-        catch (Exception error) { FaultUi(error, "key-frame"); }
-        if (UiStatus != UiPhase.Active || lateHoverFailed) return;
-        try { EntryOutlineView.LateUpdate(); }
-        catch (Exception error) { lateHoverFailed = true; FaultUi(error, "entry-hover"); }
+        try
+        {
+            uiFrameStage = "key-frame";
+            storeKey.Update();
+            if (UiStatus != UiPhase.Active) return;
+            uiFrameStage = "entry-hover";
+            EntryOutlineView.LateUpdate();
+        }
+        catch (Exception error) { FaultUi(error, uiFrameStage); }
     }
     internal void SessionReady(PlayerStore store)
     {
-#if FORMAL_DIAGNOSTICS
-        Diagnostics?.Workroom.CancelQueued();
-#endif
+        SessionAdmissionFailure = null;
         var owner = this;
-        if (!RecoverProcessing() || !RecoverRepairPublication()) throw new InvalidOperationException("旧处理事务提交结果尚未确认，不能绑定新会话。");
-        owner.ResetScene();
-        owner.RetireRepairRuntime();
-        owner.Storage.SessionReady(store);
-        owner.NpcCommerce.SessionReady(store);
-        owner.NpcStories.SessionReady(store);
-        owner.LuoxiStory.SessionReady(store);
-        owner.JiangbaiStory.SessionReady(store);
-        owner.MysteriousContact.SessionReady(store);
-#if FORMAL_R04
-        owner.WorldSessionReady(store);
-        owner.BindServerRoomSession(store);
+        try
+        {
+            // A new explicit session admission may resume after a failed one.
+            // Its UI/runtime bindings must see the active driver while attaching.
+            running = true;
+            StartNpcObservers();
+#if FORMAL_DIAGNOSTICS
+            Diagnostics?.Workroom.CancelQueued();
 #endif
-        owner.StartRepairRuntime();
-        owner.UiVisit++; owner.QueueUi(store);
-        BusinessRuntime.Wake();
+            owner.ResetScene();
+            owner.RetireRepairRuntime();
+            owner.Storage.SessionReady(store);
+            owner.NpcCommerce.SessionReady(store);
+            owner.NpcStories.SessionReady(store);
+            owner.LuoxiStory.SessionReady(store);
+            owner.JiangbaiStory.SessionReady(store);
+            owner.MysteriousContact.SessionReady(store);
+#if FORMAL_R04
+            owner.WorldSessionReady(store);
+            owner.BindServerRoomSession(store);
+#endif
+            owner.StartRepairRuntime();
+            owner.UiVisit++; owner.QueueUi(store);
+            BusinessRuntime.Wake();
+            SessionAdmissionFailure = null;
+        }
+        catch (Exception error)
+        {
+            // A failed partial admission is not a live session. Retain every original
+            // business/asset receipt for explicit retirement, never restart it from a frame.
+            SessionAdmissionFailure = error;
+            StopProcessing();
+            var cleanup = new OwnedUiCleanup();
+            cleanup.Run("session.observers", StopNpcObservers);
+            cleanup.Run("session.ui", () => FaultUi(error, "session-ready"));
+            cleanup.ThrowIfFailed();
+            throw;
+        }
     }
     internal void SessionLeaving()
     {
-        var owner = this;
-        if (!RecoverProcessing() || !RecoverRepairPublication()) throw new InvalidOperationException("处理事务提交结果尚未确认，不能切换会话。");
-        if (owner.uiBuildDepth != 0) throw new InvalidOperationException("工作间界面仍在创建，不能切换会话。");
-        owner.StartingGifts.PrepareRelease();
-        owner.StoryTransfers.PrepareRelease();
-        owner.NpcStories.PrepareRelease();
-        owner.LuoxiStory.PrepareRelease();
-        owner.JiangbaiStory.PrepareRelease();
-        owner.MysteriousContact.PrepareRelease();
-        owner.Manual.SessionLeaving();
+        UiVisit++;
+        var cleanup = new OwnedUiCleanup();
+        cleanup.Run("session.business", BusinessRuntime.ChangingSession);
+        cleanup.Run("session.story-transfers", StoryTransfers.SessionLeaving);
+        cleanup.Run("session.manual", Manual.SessionLeaving);
 #if FORMAL_DIAGNOSTICS
-        Diagnostics?.Workroom.CancelQueued();
+        cleanup.Run("session.diagnostics", () => Diagnostics?.Workroom.CancelQueued());
 #endif
 #if FORMAL_R04
-        owner.WorldSessionLeaving();
-        owner.LeaveServerRoomSession();
+        cleanup.Run("session.world", WorldSessionLeaving);
+        cleanup.Run("session.server", LeaveServerRoomSession);
 #endif
-        owner.ResetScene();
-        owner.RetireRepairRuntime();
-        owner.StartingGifts.SessionLeaving();
-        owner.NpcCommerce.SessionLeaving();
-        owner.NpcStories.SessionLeaving();
-        owner.LuoxiStory.SessionLeaving();
-        owner.JiangbaiStory.SessionLeaving();
-        owner.MysteriousContact.SessionLeaving();
-        owner.UiState.SessionLeaving();
-        owner.Storage.SessionLeaving();
-        BusinessRuntime.ChangingSession();
+        cleanup.Run("session.ui", ResetScene);
+        cleanup.Run("session.repair", RetireRepairRuntime);
+        cleanup.Run("session.gifts", StartingGifts.SessionLeaving);
+        cleanup.Run("session.npc", NpcCommerce.SessionLeaving);
+        cleanup.Run("session.stories", NpcStories.SessionLeaving);
+        cleanup.Run("session.luoxi", LuoxiStory.SessionLeaving);
+        cleanup.Run("session.jiangbai", JiangbaiStory.SessionLeaving);
+        cleanup.Run("session.contact", MysteriousContact.SessionLeaving);
+        cleanup.Run("session.ui-state", UiState.SessionLeaving);
+        cleanup.Run("session.storage", Storage.SessionLeaving);
+        SessionAdmissionFailure = null;
+        cleanup.ThrowIfFailed();
     }
     private void SceneLoaded(Scene scene, LoadSceneMode mode)
     {
@@ -303,26 +326,24 @@ internal sealed partial class WorkroomDriver
     // invalidates old button tokens even when the same save slot is loaded again.
     private void StartRepairRuntime()
     {
-        if (SessionValid && RecoverRepairPublication())
-            repairRuntime = new MachineRepairRuntime(new MachineRepairAdapter(), RetainRepairRuntime);
+        if (SessionValid)
+            repairRuntime = new MachineRepairRuntime(new MachineRepairAdapter());
     }
-    private void RetainRepairRuntime(MachineRepairRuntime runtime) => retainedRepair = runtime;
     private void RetireRepairRuntime()
     {
         var runtime = repairRuntime;
         repairRuntime = null;
         if (runtime == null) return;
         runtime.Retire();
-        if (runtime.HasUnresolvedPublication) RetainRepairRuntime(runtime);
     }
 
     // The runtime remains attached to this driver across UI and scene replacement.
     // Explicit lifecycle/save/processing requests recover before querying Busy.
-    internal static bool RecoverCashRepair() => instance?.CashRepair.RecoverPending() ?? true;
 
     // Clear original NPC candidates before collection recovery asks for its storage lease.
-    internal static bool RecoverProcessing() => (instance?.NpcCommerce.BeforeSave() ?? true) && (instance?.Storage.RecoverPending() ?? true) && (instance?.Placement.RecoverPending() ?? true) && RecoverCashRepair() &&
-        (instance?.PartProcessing.RecoverPending() ?? true) && (instance?.Recycling.RecoverPending() ?? true) && (instance?.ComponentAssembly.RecoverPending() ?? true) && (instance?.MachineAssembly.RecoverPending() ?? true) && (instance?.CollectionRoom.RecoverPending() ?? true) && (instance?.CollectionRewards.RecoverPending() ?? true) && (instance?.CollectionBusiness.BeforeSave() ?? true);
+    internal static bool RecoverProcessing() => instance == null ||
+        !(instance.PartProcessing.InProgress || instance.Recycling.InProgress || instance.ComponentAssembly.InProgress ||
+          instance.MachineAssembly.InProgress || instance.Storage.Busy);
     internal static bool CollectionBusinessPending => instance?.CollectionBusiness.Pending == true;
     internal static bool CollectionRewardPending => instance?.CollectionRewards.Pending == true;
     internal static bool CollectionRoomPending => instance?.CollectionRoom.Pending == true;
@@ -336,7 +357,7 @@ internal sealed partial class WorkroomDriver
     {
         var owner = instance;
         return owner == null || !owner.Enabled || !ReferenceEquals(owner.PartProcessing, runtime) ||
-            !runtime.OwnsOperation(lease) || owner.Placement.Pending || owner.MachineAssembly.Pending || owner.ComponentAssembly.Pending || owner.Recycling.Pending || owner.CashRepair.Pending || owner.CollectionRoom.Pending || owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending ||
+            !runtime.OwnsOperation(lease) || owner.Placement.Pending || owner.MachineAssembly.Pending || owner.ComponentAssembly.Pending || owner.Recycling.Pending || owner.CollectionRoom.Pending || owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending ||
             owner.foreignTransfers.Any(pending => pending()) || owner.storyTransfers.Any(pending => pending());
     }
 
@@ -344,7 +365,7 @@ internal sealed partial class WorkroomDriver
     {
         var owner = instance;
         return owner == null || !owner.Enabled || !ReferenceEquals(owner.Recycling, runtime) ||
-            !runtime.OwnsOperation(lease) || owner.Placement.Pending || owner.MachineAssembly.Pending || owner.ComponentAssembly.Pending || owner.PartProcessing.Pending || owner.CashRepair.Pending || owner.CollectionRoom.Pending || owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending ||
+            !runtime.OwnsOperation(lease) || owner.Placement.Pending || owner.MachineAssembly.Pending || owner.ComponentAssembly.Pending || owner.PartProcessing.Pending || owner.CollectionRoom.Pending || owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending ||
             owner.foreignTransfers.Any(pending => pending()) || owner.storyTransfers.Any(pending => pending());
     }
 
@@ -352,7 +373,7 @@ internal sealed partial class WorkroomDriver
     {
         var owner = instance;
         return owner == null || !owner.Enabled || !ReferenceEquals(owner.ComponentAssembly, runtime) ||
-            !runtime.OwnsOperation(lease) || owner.Placement.Pending || owner.MachineAssembly.Pending || owner.Recycling.Pending || owner.PartProcessing.Pending || owner.CashRepair.Pending ||
+            !runtime.OwnsOperation(lease) || owner.Placement.Pending || owner.MachineAssembly.Pending || owner.Recycling.Pending || owner.PartProcessing.Pending ||
             owner.CollectionRoom.Pending || owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending || owner.foreignTransfers.Any(pending => pending()) || owner.storyTransfers.Any(pending => pending());
     }
 
@@ -361,7 +382,7 @@ internal sealed partial class WorkroomDriver
         var owner = instance;
         return owner == null || !owner.Enabled || !ReferenceEquals(owner.MachineAssembly, runtime) ||
             !runtime.OwnsOperation(lease) || owner.Placement.Pending || owner.ComponentAssembly.Pending || owner.Recycling.Pending || owner.PartProcessing.Pending ||
-            owner.CashRepair.Pending || owner.CollectionRoom.Pending || owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending ||
+            owner.CollectionRoom.Pending || owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending ||
             owner.foreignTransfers.Any(pending => pending()) || owner.storyTransfers.Any(pending => pending());
     }
 
@@ -370,7 +391,7 @@ internal sealed partial class WorkroomDriver
         var owner = instance;
         return owner == null || !owner.Enabled || !ReferenceEquals(owner.Placement, runtime) ||
             !runtime.OwnsOperation(lease) || owner.MachineAssembly.Pending || owner.ComponentAssembly.Pending ||
-            owner.Recycling.Pending || owner.PartProcessing.Pending || owner.CashRepair.Pending || owner.CollectionRoom.Pending || owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending ||
+            owner.Recycling.Pending || owner.PartProcessing.Pending || owner.CollectionRoom.Pending || owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending ||
             owner.foreignTransfers.Any(pending => pending()) || owner.storyTransfers.Any(pending => pending());
     }
 
@@ -380,25 +401,13 @@ internal sealed partial class WorkroomDriver
         return owner == null || !owner.Enabled || !ReferenceEquals(owner.CollectionRoom, runtime) ||
             !runtime.OwnsOperation(lease) || owner.Placement.Pending || owner.MachineAssembly.Pending ||
             owner.ComponentAssembly.Pending || owner.Recycling.Pending || owner.PartProcessing.Pending ||
-            owner.CashRepair.Pending || owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending || owner.foreignTransfers.Any(pending => pending()) ||
+            owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending || owner.foreignTransfers.Any(pending => pending()) ||
             owner.storyTransfers.Any(pending => pending());
     }
 
-    internal static bool RepairPublicationPending => instance?.repairRuntime?.HasUnresolvedPublication == true ||
-        instance?.retainedRepair?.HasUnresolvedPublication == true;
-
-    // Inspect the original attempt before checking Busy. No transaction is replayed
-    // and a retired command stays reachable even if a native callback retired its UI.
-    internal static bool RecoverRepairPublication()
-    {
-        var owner = instance;
-        if (owner == null) return true;
-        owner.repairRuntime?.RecoverPending();
-        if (!ReferenceEquals(owner.retainedRepair, owner.repairRuntime))
-            owner.retainedRepair?.RecoverPending();
-        if (owner.retainedRepair?.HasUnresolvedPublication == false) owner.retainedRepair = null;
-        return !RepairPublicationPending;
-    }
+    // Failed repairs do not retain commands or block another operation.
+    internal static bool RepairPublicationPending => false;
+    internal static bool RecoverRepairPublication() => true;
 
     internal static void OpenRepairPreview(string family)
     {
@@ -407,7 +416,7 @@ internal sealed partial class WorkroomDriver
 
     internal MachineRepairRuntime? OpenOwnedRepairPreview(string family)
     {
-        if (!ReferenceEquals(instance, this) || !SessionValid || !RecoverRepairPublication()) return null;
+        if (!ReferenceEquals(instance, this) || !SessionValid) return null;
         if (repairRuntime == null) StartRepairRuntime();
         repairRuntime?.OpenPreview(family);
         return repairRuntime;
@@ -416,7 +425,7 @@ internal sealed partial class WorkroomDriver
     public bool Enabled => running && entryEnabled();
     public bool SessionValid => Enabled && Storage.Ready;
     public bool SaveHooksReady => SaveSession.Enabled;
-    public bool ForeignTransfersPending => Placement.Pending || MachineAssembly.Pending || ComponentAssembly.Pending || Recycling.Pending || PartProcessing.Pending || CashRepair.Pending || CollectionRoom.Pending || CollectionRewards.Pending || CollectionBusiness.Pending || RepairPublicationPending || foreignTransfers.Any(pending => pending());
+    public bool ForeignTransfersPending => Placement.Pending || MachineAssembly.Pending || ComponentAssembly.Pending || Recycling.Pending || PartProcessing.Pending || CollectionRoom.Pending || CollectionRewards.Pending || CollectionBusiness.Pending || RepairPublicationPending || foreignTransfers.Any(pending => pending());
     public bool StoryTransferPending => storyTransfers.Any(pending => pending());
 #if FORMAL_R04
     // A server operation bypasses only its own active asset lease. Night progress
@@ -424,10 +433,10 @@ internal sealed partial class WorkroomDriver
     internal static bool ServerRoomCommandBlocked(ServerRoomRuntime server, object lease)
     {
         var owner = instance;
-        return owner == null || !owner.Enabled || !ReferenceEquals(owner.ServerRoom, server) ||
+        return owner == null || !owner.Enabled && !server.RecoveringOriginal || !ReferenceEquals(owner.ServerRoom, server) ||
             !server.OwnsOperation(lease) || owner.ServerOrders.Pending || owner.Placement.Pending ||
             owner.MachineAssembly.Pending || owner.ComponentAssembly.Pending || owner.Recycling.Pending ||
-            owner.PartProcessing.Pending || owner.CashRepair.Pending || owner.CollectionRoom.Pending ||
+            owner.PartProcessing.Pending || owner.CollectionRoom.Pending ||
             owner.CollectionRewards.Pending || owner.CollectionBusiness.Pending || RepairPublicationPending ||
             owner.foreignTransfers.Any(pending => !ReferenceEquals(pending, owner.serverTransfer) && pending()) ||
             owner.storyTransfers.Any(pending => pending());
@@ -436,9 +445,9 @@ internal sealed partial class WorkroomDriver
     internal static bool CollectionRewardCommandBlocked(CollectionRewardRuntime reward, object lease)
     {
         var runtime = instance;
-        return runtime == null || !runtime.Enabled || !ReferenceEquals(runtime.CollectionRewards, reward) || !reward.OwnsOperation(lease) ||
+        return runtime == null || !runtime.Enabled && !reward.RecoveringOriginal || !ReferenceEquals(runtime.CollectionRewards, reward) || !reward.OwnsOperation(lease) ||
             runtime.Placement.Pending || runtime.MachineAssembly.Pending || runtime.ComponentAssembly.Pending || runtime.Recycling.Pending ||
-            runtime.PartProcessing.Pending || runtime.CashRepair.Pending || runtime.CollectionRoom.Pending || RepairPublicationPending ||
+            runtime.PartProcessing.Pending || runtime.CollectionRoom.Pending || RepairPublicationPending ||
             runtime.foreignTransfers.Any(pending => pending()) ||
             runtime.storyTransfers.Any(pending => !ReferenceEquals(pending, runtime.collectionTransfer) && pending()) ||
             runtime.WorldDeliveryBlocked;
@@ -446,10 +455,10 @@ internal sealed partial class WorkroomDriver
     internal static bool CollectionBusinessCommandBlocked(CollectionBusinessRuntime business, object lease)
     {
         var runtime = instance;
-        return runtime == null || !runtime.Enabled || !ReferenceEquals(runtime.CollectionBusiness, business) ||
+        return runtime == null || !runtime.Enabled && !business.RecoveringOriginal || !ReferenceEquals(runtime.CollectionBusiness, business) ||
             !business.OwnsOperation(lease) || runtime.Placement.Pending || runtime.MachineAssembly.Pending ||
             runtime.ComponentAssembly.Pending || runtime.Recycling.Pending || runtime.PartProcessing.Pending ||
-            runtime.CashRepair.Pending || runtime.CollectionRoom.Pending || runtime.CollectionRewards.Pending ||
+            runtime.CollectionRoom.Pending || runtime.CollectionRewards.Pending ||
             RepairPublicationPending || runtime.foreignTransfers.Any(pending => pending()) ||
             runtime.storyTransfers.Any(pending => !ReferenceEquals(pending, runtime.collectionTransfer) && pending()) ||
             runtime.WorldSourceBlocked;
@@ -458,11 +467,7 @@ internal sealed partial class WorkroomDriver
     public bool CollectionShopOpen => CollectionBusiness.ShopOpen;
     internal void RegisterForeignTransfer(Func<bool> pending, bool story = false) =>
         (story ? storyTransfers : foreignTransfers).Add(pending ?? throw new ArgumentNullException(nameof(pending)));
-    internal bool BeforeSessionChange(PlayerStore owner, string method) => RecoverProcessing() && RecoverRepairPublication() && uiBuildDepth == 0 &&
-#if FORMAL_R04
-        (CanLeaveServerRoomSession() & BeforeWorldSave()) &&
-#endif
-        !ForeignTransfersPending && !StoryTransferPending && Storage.BeforeSessionChange();
+    internal bool BeforeSessionChange(PlayerStore owner, string method) => true;
     public void CloseCollectionShop()
     {
         if (!CollectionShopOpen) return;

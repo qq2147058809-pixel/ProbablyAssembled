@@ -78,6 +78,12 @@ internal static class NpcSmallStoryV1Codec
             RequireFields(json.Required(actor), "Token", "Node", "Entry", "Day", "LastStoryDay", "FinishedOnce", "TurnoverAtArrival", "StoryEnded");
         var value = WorkroomJson.Deserialize<Document>(raw, WorkroomStorageState.JsonOptions)
             ?? throw new InvalidOperationException("小剧情记录为空。");
+        Validate(value, run, value.Slot);
+        value.Slot = slot; // Native duplicate saves bind to the selected destination.
+        return value;
+    }
+    internal static void Validate(Document value, string run, int slot)
+    {
         if (value.Version != 1 || value.Run != run || string.IsNullOrEmpty(run) || value.Slot != slot || value.Revision < 0 ||
             value.Nodes == null || !NodeIds.All(value.Nodes.ContainsKey)) throw new InvalidOperationException("小剧情记录会话无效。");
         var allIdentities = new HashSet<int>();
@@ -120,7 +126,6 @@ internal static class NpcSmallStoryV1Codec
             if (n.Status == "gift_pending" && n.Gifts.Count != 2) throw new InvalidOperationException("待领材料缺少凭据。");
         }
         ValidateVisit(value.Luoxi, 'L'); ValidateVisit(value.Jiangbai, 'J');
-        return value;
     }
     private static bool Day(int day) => day == -1 || day >= 1;
     private static void ValidateVisit(Visit v, char actor)

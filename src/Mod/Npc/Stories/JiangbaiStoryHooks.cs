@@ -45,7 +45,7 @@ internal static class JiangbaiStoryHooks
         private static void Postfix()
         {
             var runtime=WorkroomDriver.Current?.JiangbaiStory; var store=PlayerStore.Instance;
-            if (store!=null) runtime?.Update(store);
+            if (store!=null) runtime?.OnArrival(store);
         }
     }
     [HarmonyPatch(typeof(DialogUIManager), "OnCurrentTextDisplayed", new Type[] { })]

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using HarmonyLib;
 namespace PCExpansion;
 
@@ -86,33 +85,11 @@ internal static class MarketEventCatalog
         return new MarketPricing.Conditions(ai, crypto, percent);
     }
 
-    // Each game/UI callback owns its diagnostic; no timed revival or session
-    // state is attached to the game's permanent blueprint factories.
-    internal static void Report(Exception error)
-    {
-        try { Core.Log?.Warning("电脑行情事件处理失败：" + error.Message); }
-        catch { }
-    }
-
-    [HarmonyPatch(typeof(StoreEventManager), nameof(StoreEventManager.QueueEvent), new Type[] { })]
-    internal static class RegistrationPatch
-    {
-        [HarmonyPriority(Priority.First)]
-        private static void Prefix(StoreEventManager __instance)
-        {
-            try { Register(__instance); }
-            catch (Exception ex) { Report(ex); }
-        }
-    }
+    internal static void Report(Exception error) => Core.Log?.Warning("电脑行情事件处理失败：" + error.Message);
 
     [HarmonyPatch(typeof(StoreEventManager), MethodType.Constructor, new Type[] { })]
     internal static class ConstructorPatch
     {
-        private static void Postfix(StoreEventManager __instance)
-        {
-            try { Register(__instance); }
-            catch (Exception ex) { Report(ex); }
-        }
+        private static void Postfix(StoreEventManager __instance) => Register(__instance);
     }
-
 }

@@ -11,7 +11,7 @@ using UnityEngine.UI;
 namespace PCExpansion;
 
 /// <summary>Owner-local, read-only item browser. Only an explicit row click transfers custody.</summary>
-internal sealed class WorkroomPickerUi
+internal sealed partial class WorkroomPickerUi
 {
     private sealed class Row
     {
@@ -26,11 +26,12 @@ internal sealed class WorkroomPickerUi
     private readonly WorkroomUiContext context;
     private static readonly string[] Keys = { "picker", "replace", "return", "close", "search", "clear", "tier_all", "tier", "only_available",
         "show_all", "state_all", "state_intact", "state_broken", "page", "empty_sources", "empty_filter", "empty_available", "available_count",
-        "source_room", "source_box", "source_shop", "auto_return_on", "auto_return_off", "missing", "missing_row", "missing_none", "select_hint", "return_hint", "instance", "configuration", "incomplete_sources" };
+        "source_room", "source_box", "source_shop", "auto_return_on", "auto_return_off", "missing", "missing_row", "missing_none", "select_hint", "return_hint", "instance", "configuration", "incomplete_sources",
+        "repair_all", "unrepairable", "bulk_recycle", "bulk_none", "bulk_added", "bulk_partial", "bulk_failed" };
     internal static string FontText => string.Join("", Keys.Select(key => Text(key, 0, 0, 0, 0))) +
         string.Join("", WorkroomQueryPresentation.Categories.Select(key => WorkroomStorage.Text("category." + key))) +
         string.Join("", new[] { "all", "dismantled", "component" }.Select(key => WorkroomStorage.Text("type." + key))) + "T0123456789↑↓✓—·GB" + WorkroomPanelSkin.FontText;
-    private static string Text(string key, params object[] args) => PlacementAdapter.Text(key, args);
+    internal static string Text(string key, params object[] args) => PlacementAdapter.Text(key, args);
     private readonly Canvas canvas;
     private readonly WorkroomAssemblyWindow owner;
     internal PlacementRuntime Placement => owner.Placement;
@@ -41,6 +42,18 @@ internal sealed class WorkroomPickerUi
     private readonly List<Row> rows = new();
     private GameObject layer = null!, popup = null!, returnButton = null!, clear = null!, categoryButton = null!, typeButton = null!, tierButton = null!, stateButton = null!, availableButton = null!;
     private GameObject? missingButton, autoReturnButton;
+    private GameObject unrepairableButton = null!;
+    private Func<bool>? recyclingMode;
+    private bool unrepairableOnly;
+    private bool inlineRecycling;
+    internal void SetInlineRecycling(bool active)
+    {
+        if (inlineRecycling == active) return;
+        inlineRecycling = active;
+        foreach (var button in sourceButtons) button.SetActive(!active);
+    }
+    private bool Recycling => target == WorkroomComponentAssembly.Disassembly && recyclingMode?.Invoke() == true;
+    internal void EnableRecycling(Func<bool> mode) => recyclingMode = mode;
     private GameObject choices = null!;
     private readonly List<GameObject> choiceButtons = new();
     private Action<int>? choose;
@@ -59,7 +72,7 @@ internal sealed class WorkroomPickerUi
     private int seenSources = -1, countedSources = -1;
     private string countedLocale = "";
     private List<PlacementCandidate> candidates = new();
-    private readonly List<(PlacementCandidate Candidate, string Reason)> visible = new();
+    private readonly List<(PlacementCandidate Candidate, string Reason, int Priority)> visible = new();
     private readonly List<(WorkroomAssemblySlotUi Slot, int Available)> missing = new();
     private bool Open => OwnedUiCleanup.IsAlive(layer) && layer.activeSelf && owner.Open;
 
@@ -103,7 +116,7 @@ internal sealed class WorkroomPickerUi
     }
     internal void SetMissingEnabled(bool enabled)
     {
-        if (missingButton != null) missingButton.GetComponent<Button>().interactable = enabled;
+        if (missingButton != null) missingButton.SetActive(enabled);
     }
     internal void EnableAutoReturn()
     {
@@ -112,6 +125,8 @@ internal sealed class WorkroomPickerUi
         WorkroomPanelSkin.Style(autoReturnButton, WorkroomPanelSkin.SkinStyle.Ghost, true);
         PaintAutoReturn();
     }
+    internal void ShowAutoReturn(bool visible) => autoReturnButton?.SetActive(visible);
+
     private void PaintAutoReturn()
     {
         if (autoReturnButton == null) return;
@@ -120,15 +135,31 @@ internal sealed class WorkroomPickerUi
         Set(autoReturnButton, Text(Placement.AutoReturn ? "auto_return_on" : "auto_return_off"));
         WorkroomPanelSkin.Selected(autoReturnButton, Placement.AutoReturn);
     }
+    private BatchServicePanel? service;
+    private int scanQuality;
+    internal void ShowService(BatchServicePanel panel)
+    {
+        service = panel;
+        target = "";
+        targetName = panel.Melting ? LanguageText.Get("production.cycle.load_metal") : LanguageText.Get("production.service.picker");
+        if (panel.BoxOnly) { category = type = tier = condition = 0; availableOnly = !panel.Scanning; query = pendingQuery = ""; if (search != null) search.SetTextWithoutNotify(""); }
+        missingMode = false;
+        page = 0;
+        OpenPopup();
+    }
+
     internal void ShowSlot(WorkroomAssemblySlotUi slot)
     {
         if (!owner.Open || !slot.Enabled || (global::ItemMouseDragHandler.current?.Native().isDragging ?? false)) return;
+        service = null;
         target = slot.Target; targetName = slot.EmptyName;
+        if (Recycling) { condition = 2; unrepairableOnly = false; }
         missingMode = false; page = 0; OpenPopup();
     }
     private void ShowMissing()
     {
         if (!owner.Open || (global::ItemMouseDragHandler.current?.Native().isDragging ?? false)) return;
+        service = null;
         missingMode = true; page = 0; OpenPopup();
     }
     private void OpenPopup()
@@ -149,7 +180,7 @@ internal sealed class WorkroomPickerUi
         UiElements.Place(blocker.gameObject, -8192, -8192, 16384, 16384);
         var dismiss = blocker.gameObject.AddComponent<Button>(); dismiss.targetGraphic = blocker;
         dismiss.transition = Selectable.Transition.None; dismiss.navigation = new Navigation { mode = Navigation.Mode.None };
-        dismiss.onClick.AddListener(NativeGameAccess.Action(context.Bind(() => CloseActive(uiState))));
+        dismiss.onClick.AddListener(NativeGameAccess.Action(context.Bind(() => { if (service == null) CloseActive(uiState); })));
         popup = WorkroomPanelSkin.Panel(layer, "Picker", 176, 46, 528, 340, new Color(.110f,.149f,.133f,1), 8);
         popup.GetComponent<Image>().raycastTarget = true;
         title = Label(popup.transform, "Title", 12, 4, 330, 24, 13);
@@ -168,8 +199,10 @@ internal sealed class WorkroomPickerUi
         typeButton = Button(popup.transform, "Type", 118, 68, 86, 26, "", () => { type = (type + 1) % 3; Filter(); }, 10);
         tierButton = Button(popup.transform, "Tier", 210, 68, 66, 26, "", () => ShowChoices(
             Enumerable.Range(0, 6).Select(value => value == 0 ? Text("tier_all") : Text("tier", value)).ToArray(), tier, value => tier = value), 10);
-        stateButton = Button(popup.transform, "State", 282, 68, 100, 26, "", () => { condition = (condition + 1) % 3; Filter(); }, 10);
+        stateButton = Button(popup.transform, "State", 282, 68, 100, 26, "", () => { condition = (condition + 1) % 3; if (condition == 1) unrepairableOnly = false; Filter(); }, 10);
         availableButton = Button(popup.transform, "Available", 388, 68, 128, 26, "", () => { availableOnly = !availableOnly; Filter(); }, 10);
+        unrepairableButton = Button(popup.transform, "Unrepairable", 118, 100, 136, 26, "", () =>
+        { unrepairableOnly = !unrepairableOnly; if (unrepairableOnly) condition = 2; Filter(); }, 10);
         for (var i = 0; i < 4; i++)
         {
             var row = new Row();
@@ -205,6 +238,7 @@ internal sealed class WorkroomPickerUi
             var index = i;
             choiceButtons.Add(Button(choicePanel.transform, "Option" + i, 6 + i % 3 * 164, 6 + i / 3 * 32, 160, 28, "", () =>
             {
+                if (serviceChoosingRegions) { ToggleServiceRegion(index); return; }
                 var selection = choose; HideChoices(); selection?.Invoke(index); Filter();
             }, 11));
         }
@@ -214,7 +248,7 @@ internal sealed class WorkroomPickerUi
     private void ShowChoices(string[] labels, int selected, Action<int> selection)
     {
         if (!Open || missingMode) return;
-        Blur(); choose = selection;
+        Blur(); serviceChoosingRegions = false; choose = selection;
         for (var i = 0; i < choiceButtons.Count; i++)
         {
             choiceButtons[i].SetActive(i < labels.Length);
@@ -223,11 +257,12 @@ internal sealed class WorkroomPickerUi
         }
         UiElements.Place(choices.transform.Find("Options").gameObject, 188, 144, 504, 12 + ((labels.Length + 2) / 3) * 32);
         choices.SetActive(true); choices.transform.SetAsLastSibling();
+        LayoutChoices(labels.Length);
     }
     private void HideChoices()
     {
         if (!ChoicesOpen) return;
-        choicesClosedFrame = Time.frameCount; choose = null; OwnedUiCleanup.Deactivate(choices);
+        choicesClosedFrame = Time.frameCount; choose = null; serviceChoosingRegions = false; OwnedUiCleanup.Deactivate(choices);
     }
     private TMP_InputField MakeSearch(Transform parent)
     {
@@ -260,13 +295,14 @@ internal sealed class WorkroomPickerUi
         var button = WorkroomPanelSkin.Button(canvas, parent, name, text, font, size, click);
         UiElements.Place(button, x, y, width, height);
         WorkroomPanelSkin.Style(button, WorkroomPanelSkin.SkinStyle.Ghost,
-            name is "Category" or "Type" or "Tier" or "State" or "Available"); return button;
+            name is "Category" or "Type" or "Tier" or "State" or "Available" or "Unrepairable"); return button;
     }
     private static void Set(GameObject button, string text) => button.GetComponentInChildren<TextMeshProUGUI>().text = text;
     private void ClearFilters()
     {
-        category = type = tier = condition = 0; availableOnly = true; query = ""; search.text = "";
-        if (uiState.PickerSources == 0)
+        category = type = tier = 0; condition = Recycling ? 2 : 0;
+        unrepairableOnly = false; availableOnly = service?.Scanning != true; query = ""; search.text = "";
+        if (service?.BoxOnly != true && uiState.PickerSources == 0)
         {
             uiState.PickerSources = PlacementSource.All; uiState.SourceRevision++; PaintSources();
             page = 0; Rebuild(true); return;
@@ -283,13 +319,15 @@ internal sealed class WorkroomPickerUi
     {
         if (!Open) return;
         if (epoch != owner.Placement.Storage.State.Epoch) { CloseActive(uiState); return; }
-        if (capture) { var result = Placement.Candidates(uiState.PickerSources); candidates = result.Items.ToList(); candidatesComplete = result.Complete; }
+        if (capture) { var result = Placement.Candidates(service?.BoxOnly == true ? PlacementSource.Box : uiState.PickerSources); candidates = result.Items.ToList(); candidatesComplete = result.Complete; }
         else if (!Placement.BeginQuery()) candidatesComplete = false;
         revision = owner.Placement.Storage.State.Revision; seenSources = uiState.SourceRevision; locale = LanguageText.LocaleCode;
+        scanQuality = service?.ScanQuality ?? 0;
         visible.Clear();
         if (missingMode) CountMissing(candidates);
         else foreach (var candidate in candidates)
         {
+            if (service?.Scanning == true && !service.ListsSample(candidate)) continue;
             var item = candidate.Item;
             if (category > 0 && WorkroomStorageCatalog.CategoryFor(item.Identifier) != WorkroomQueryPresentation.Categories[category]) continue;
             if (type > 0 && WorkroomStorageCatalog.TypeFor(item) != new[] { "all", "dismantled", "component" }[type]) continue;
@@ -297,13 +335,13 @@ internal sealed class WorkroomPickerUi
             if (condition == 1 && !WorkroomComponentAssembly.Intact(item) || condition == 2 && WorkroomComponentAssembly.Intact(item)) continue;
             if (query.Length > 0 && item.DisplayName.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
                 item.Identifier.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 && Details(candidate).IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
-            var reason = Placement.Reason(target, candidate, repairSelection);
-            if (!availableOnly || reason.Length == 0) visible.Add((candidate, reason));
+            if (Recycling && (!BatchRecyclingAdapter.Eligible(item) || unrepairableOnly && !ItemSnapshotFacts.PermanentlyUnrepairable(item))) continue;
+            var reason = service == null ? Placement.Reason(target, candidate, repairSelection) : service.Reason(candidate);
+            if (!availableOnly || reason.Length == 0) visible.Add((candidate, reason, service?.Priority(candidate) ?? 0));
         }
-        visible.Sort((a, b) => WorkroomQueryWindow.CompareAvailability(a, b,
-            static entry => entry.Reason.Length > 0, static entry => entry.Candidate.Item.DisplayName));
+        visible.Sort(CompareVisible);
         var occupied = slots.FirstOrDefault(s => s.Target == target);
-        title.text = missingMode ? WorkroomPanelSkin.Text("open_slots", missing.Count) : Text(occupied != null && uiState.At(occupied.Slot) != null ? "replace" : "picker", targetName);
+        title.text = service != null ? targetName : missingMode ? WorkroomPanelSkin.Text("open_slots", missing.Count) : Text(occupied != null && uiState.At(occupied.Slot) != null ? "replace" : "picker", targetName);
         returnButton.SetActive(!missingMode && occupied != null && uiState.At(occupied.Slot) != null);
         Set(categoryButton, WorkroomStorage.Text("category." + WorkroomQueryPresentation.Categories[category]));
         Set(typeButton, WorkroomStorage.Text("type." + new[] { "all", "dismantled", "component" }[type]));
@@ -313,10 +351,47 @@ internal sealed class WorkroomPickerUi
         WorkroomPanelSkin.Selected(tierButton, tier > 0); WorkroomPanelSkin.Selected(stateButton, condition > 0);
         Set(availableButton, Text(availableOnly ? "only_available" : "show_all")); WorkroomPanelSkin.Selected(availableButton, availableOnly);
         foreach (var control in new[] { search.gameObject, clear, categoryButton, typeButton, tierButton, stateButton, availableButton }) control.SetActive(!missingMode);
+        unrepairableButton.SetActive(Recycling && !missingMode);
+        if (Recycling)
+        {
+            Set(unrepairableButton, Text(unrepairableOnly ? "unrepairable" : "repair_all"));
+            WorkroomPanelSkin.Selected(unrepairableButton, true);
+        }
+        LayoutFilters();
         RenderRows();
     }
+    internal static int CompareVisible((PlacementCandidate Candidate, string Reason, int Priority) left,
+        (PlacementCandidate Candidate, string Reason, int Priority) right)
+    {
+        var rank = left.Priority.CompareTo(right.Priority);
+        return rank != 0 ? rank : WorkroomQueryWindow.CompareAvailability(left, right,
+            static entry => entry.Reason.Length > 0, static entry => entry.Candidate.Item.DisplayName);
+    }
+    private void LayoutFilters()
+    {
+        if (service != null) { LayoutService(); return; }
+        HideServiceControls();
+        layer.transform.Find("Dim").gameObject.SetActive(true);
+        foreach (var button in sourceButtons) button.SetActive(!inlineRecycling);
+        for (var i = 0; i < popupSources.Count; i++)
+        {
+            var button = popupSources[i];
+            button.transform.SetParent(layer.transform, false);
+            UiElements.Place(button, 18 + i * 46, 252, 42, 24);
+        }
+        UiElements.Place(popup, 176, 46, 528, Recycling && !missingMode ? 372 : 340);
+        UiElements.Place(categoryButton, 12, 68, Recycling ? 190 : 100, 26);
+        UiElements.Place(typeButton, Recycling ? 208 : 118, 68, Recycling ? 160 : 86, 26);
+        UiElements.Place(tierButton, Recycling ? 374 : 210, 68, Recycling ? 142 : 66, 26);
+        UiElements.Place(stateButton, Recycling ? 12 : 282, Recycling ? 100 : 68, 100, 26);
+        UiElements.Place(availableButton, Recycling ? 260 : 388, Recycling ? 100 : 68, 128, 26);
+        var controlsY = Recycling && !missingMode ? 342 : 310;
+        UiElements.Place(popup.transform.Find("Previous").gameObject, 12, controlsY, 46, 24);
+        UiElements.Place(popup.transform.Find("Next").gameObject, 470, controlsY, 46, 24);
+        UiElements.Place(footer.gameObject, 64, controlsY, 400, 24);
+    }
     private static int Tier(WorkroomItemCodec.Snapshot item) => item.Nodes.Count > 0 ? WorkroomComponentAssembly.Configuration(item) : ComponentCatalog.Find(item.Identifier)?.Tier ?? 0;
-    private static string Details(PlacementCandidate candidate)
+    internal static string Details(PlacementCandidate candidate)
     {
         var item = candidate.Item;
         var capacity = item.Nodes.Count > 0 ? WorkroomComponentAssembly.Capacity(item) : 0;
@@ -338,7 +413,7 @@ internal sealed class WorkroomPickerUi
             var row = rows[i]; var index = window.Offset + i;
             row.Root.SetActive(index < total); row.Candidate = null; row.Missing = null; row.Frame.SetActive(false);
             if (index >= total) continue;
-            UiElements.Place(row.Root, 12, (missingMode ? 40 : 100) + i * (missingMode ? 66 : 51), 504, missingMode ? 60 : 49);
+            UiElements.Place(row.Root, 12, (missingMode ? 40 : service != null || Recycling ? 132 : 100) + i * (missingMode ? 66 : 51), 504, missingMode ? 60 : 49);
             if (missingMode)
             {
                 var entry = missing[index]; row.Missing = entry.Slot;
@@ -359,19 +434,28 @@ internal sealed class WorkroomPickerUi
             row.Reason.gameObject.SetActive(false);
             WorkroomPanelSkin.Opacity(row.Root, entryItem.Reason.Length == 0 ? 1 : .75f);
             row.Icon.sprite = WorkroomInventoryUi.Icon(entryItem.Candidate.Item); row.Icon.gameObject.SetActive(UiElements.Alive(row.Icon.sprite));
-            if (row.Icon.gameObject.activeSelf) WorkroomItemSprite.Pose(row.Icon, entryItem.Candidate.Item.Orientation, entryItem.Candidate.Item.Flipped, new Vector2(42,41));
+            if (row.Icon.gameObject.activeSelf) WorkroomItemSprite.Pose(row.Icon, entryItem.Candidate.Item.Orientation, entryItem.Candidate.Item.Flipped, service != null ? new Vector2(32,32) : new Vector2(42,41));
             row.Name.text = entryItem.Candidate.Item.DisplayName;
             row.Detail.text = entryItem.Reason.Length == 0 ? Details(entryItem.Candidate) : entryItem.Reason;
-            row.Detail.color = entryItem.Reason.Length == 0 ? WorkroomPanelSkin.Ink : WorkroomPanelSkin.Rust;
+            row.Detail.color = entryItem.Reason.Length == 0 ? WorkroomPanelSkin.Ink :
+                service?.Scanning == true ? new Color32(255, 218, 142, 255) : WorkroomPanelSkin.Rust;
             row.Reason.text = "";
-            WorkroomPanelSkin.Selected(row.Root, false);
-            row.Frame.SetActive(entryItem.Reason.Length == 0 && target != WorkroomComponentAssembly.Disassembly);
+            if (service != null) LayoutServiceRow(row, i);
+            var selected = service?.Contains(entryItem.Candidate) == true;
+            WorkroomPanelSkin.Selected(row.Root, selected);
+            row.Frame.SetActive(service != null ? selected : entryItem.Reason.Length == 0 && target != WorkroomComponentAssembly.Disassembly);
         }
         empty.gameObject.SetActive(total == 0);
-        empty.text = !candidatesComplete ? Text("incomplete_sources") : missingMode ? Text("missing_none") : uiState.PickerSources == 0 ? Text("empty_sources") : candidates.Count == 0 ? Text("empty_available") : Text("empty_filter");
-        footer.text = Text("page", window.Page, window.Pages) + " · " +
+        empty.text = !candidatesComplete ? Text("incomplete_sources") : missingMode ? Text("missing_none") : service?.BoxOnly != true && uiState.PickerSources == 0 ? Text("empty_sources") : candidates.Count == 0 ? Text("empty_available") : Text("empty_filter");
+        if (total == 0 && candidatesComplete && service?.BoxOnly == true && !service.Melting &&
+            !candidates.Any(service.ListsSample))
+            empty.text = LanguageText.Get("production.cycle.empty_samples");
+        popup.transform.Find("Previous").gameObject.SetActive(window.Pages > 1);
+        popup.transform.Find("Next").gameObject.SetActive(window.Pages > 1);
+        footer.text = (window.Pages > 1 ? Text("page", window.Page, window.Pages) + " · " : "") +
             Text("available_count", missingMode ? missing.Sum(m => m.Available) : visible.Count(v => v.Reason.Length == 0), total);
         if (!candidatesComplete) footer.text += " · " + Text("incomplete_sources");
+        if (service != null) PaintServiceCount(window.Page, window.Pages, total);
         var text = title.text + footer.text + empty.text + string.Join("", rows.Where(r => r.Root.activeSelf).Select(r => r.Name.text + r.Detail.text + r.Reason.text));
         UiFonts.Require((text) + (text));
     }
@@ -381,6 +465,12 @@ internal sealed class WorkroomPickerUi
         if (row.Missing != null) { ShowSlot(row.Missing); return; }
         if (row.Candidate == null) return;
         if (revision != owner.Placement.Storage.State.Revision) { Rebuild(true); return; }
+        if (service != null)
+        {
+            service.Toggle(row.Candidate);
+            Rebuild(false);
+            return;
+        }
         var reason = Placement.Reason(target, row.Candidate, repairSelection);
         if (reason.Length > 0) { owner.Placement.Storage.NotifyText(reason); Rebuild(true); return; }
         if (Placement.Select(row.Candidate, target, epoch, repairSelection)) CloseActive(uiState); else Rebuild(true);
@@ -417,7 +507,8 @@ internal sealed class WorkroomPickerUi
         if (current == null || !current.Open) return;
         if (allowPress && !Composing(uiState) && Input.GetKeyDown(KeyCode.Escape)) { CloseTop(uiState); return; }
         if (current.epoch != uiState.Driver.Storage.State.Epoch) { CloseActive(uiState); return; }
-        if (current.revision != uiState.Driver.Storage.State.Revision || current.seenSources != uiState.SourceRevision || current.locale != LanguageText.LocaleCode) current.Rebuild(current.revision != uiState.Driver.Storage.State.Revision || current.seenSources != uiState.SourceRevision);
+        if (current.revision != uiState.Driver.Storage.State.Revision || current.seenSources != uiState.SourceRevision || current.locale != LanguageText.LocaleCode ||
+            current.scanQuality != (current.service?.ScanQuality ?? 0)) current.Rebuild(current.revision != uiState.Driver.Storage.State.Revision || current.seenSources != uiState.SourceRevision);
         if (Input.GetMouseButtonDown(0) && !RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(current.search.gameObject), Input.mousePosition, null)) current.Blur();
         current.search.interactable = allowPress && !current.missingMode && !current.ChoicesOpen && current.choicesClosedFrame != Time.frameCount;
         if (!current.missingMode && Input.compositionString.Length == 0)
@@ -443,7 +534,8 @@ internal sealed class WorkroomPickerUi
     internal static bool CloseActive(WorkroomUiState uiState)
     {
         var current = uiState.ActivePicker; if (current == null) return false;
-        current.Placement.ResetPreviews(); current.HideChoices(); current.Blur(); uiState.PickerPointerOwned = true; uiState.PickerNeutralFrames = 0; uiState.PickerInputFrame = Time.frameCount;
+        if (current.service == null) current.Placement.ResetPreviews();
+        current.HideChoices(); current.Blur(); uiState.PickerPointerOwned = true; uiState.PickerNeutralFrames = 0; uiState.PickerInputFrame = Time.frameCount;
         OwnedUiCleanup.Deactivate(current.layer); uiState.ActivePicker = null; return true;
     }
     internal static bool CloseTop(WorkroomUiState uiState)
@@ -473,7 +565,8 @@ internal sealed class WorkroomPickerUi
         return uiState.PickerPointerOwned;
     }
     internal static bool AllowsButton(WorkroomUiState uiState, GameObject button) => !OwnsInput(uiState) || uiState.ActivePicker != null && uiState.ActivePicker.choicesClosedFrame != Time.frameCount &&
-        button.transform.IsChildOf(uiState.ActivePicker.ChoicesOpen ? uiState.ActivePicker.choices.transform : uiState.ActivePicker.layer.transform);
+        button.transform.IsChildOf(uiState.ActivePicker.ChoicesOpen ? uiState.ActivePicker.choices.transform : uiState.ActivePicker.layer.transform) ||
+        uiState.ActivePicker != null && uiState.ActivePicker.AllowsServiceControl(button);
     internal static void Release(WorkroomUiState uiState)
     { CloseActive(uiState); uiState.Pickers.Clear(); uiState.PickerPointerOwned = false; uiState.PickerNeutralFrames = 0; uiState.PickerInputFrame = -1; }
 }

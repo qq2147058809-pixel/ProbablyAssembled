@@ -119,6 +119,7 @@ internal static class AssemblerTrading
 
     internal static bool IsAllowedFor(StoreClient? client, GameItem? item)
     {
+        if (LuoxiMiningIntroduction.IsVisit(client)) return false;
         try
         {
             if (ServerRoomHardware.IsHardware(item))
@@ -151,7 +152,8 @@ internal static class AssemblerTrading
         }
         catch (Exception ex)
         {
-            try { item?.DisableTag(AssemblerClients.PurchaseTag, false); } catch { /* An unreadable item must not keep a stale purchase tag. */ }
+            try { item.DisableTag(AssemblerClients.PurchaseTag, false); }
+            catch (Exception cleanup) { throw new AggregateException("装机佬收购资格清理失败。", ex, cleanup); }
             Core.Log?.Warning("同步装机佬收购标签失败：" + ex.Message);
             return false;
         }

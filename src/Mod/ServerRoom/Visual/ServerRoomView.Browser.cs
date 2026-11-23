@@ -39,13 +39,13 @@ internal sealed partial class ServerRoomView
     private readonly List<GameObject> reservationSolidBorders = new(), reservationEmptyBorders = new();
     private readonly List<TextMeshProUGUI> reservationNames = new(), reservationDetails = new(), coinListPrices = new(), coinListChanges = new();
     private readonly List<TextMeshProUGUI> tradeQuoteLabels = new(), tradeQuoteValues = new();
-    private TextMeshProUGUI managementHint, chartCoinTitle, chartRightHigh, chartRightLow, chartFirstDay, chartLastDay, tradeLimit;
+    private TextMeshProUGUI managementHint, chartCoinTitle, chartRightHigh, chartRightLow, chartFirstDay, chartLastDay;
     private GameObject chartEndPoint;
     private ActionWidget tradeConfirm;
     private bool browserTradeBuy = true;
     private GameObject browserFrame, browserDesktop, browserRack, browserCatalog, browserSidebar, coinMenu;
-    private TextMeshProUGUI browserAddress, browserDay, taskbarDay, overviewNote, tradeTitle, tradeAmount, tradeCash, catalogSummary, catalogNote, catalogOrdersHeading, dailyChange;
-    private ActionWidget browserBack, browserForward, browserRefresh, browserHome, browserMinimize, browserExit;
+    private TextMeshProUGUI browserAddress, browserDay, taskbarDay, overviewNote, overviewRightTitle, tradeTitle, tradeAmount, tradeCash, catalogSummary, catalogNote, catalogOrdersHeading, dailyChange;
+    private ActionWidget browserBack, browserForward, browserRefresh, browserHome, browserMinimize;
     private ActionWidget taskbarExit, bulkCoin, bulkApply;
     private string catalogKind = "machines", coinMenuRecord = "";
     private bool browserMinimized, bulkMenuOpen;
@@ -238,6 +238,27 @@ internal sealed partial class ServerRoomView
             var line = BrowserBox(parent, name + "Trend", x + 3, y + 12, 15, 2, color);
             UiElements.Rect(line).localEulerAngles = new Vector3(0, 0, 33);
         }
+        else if (site == 3)
+        {
+            WebBorder(parent, name, x, y + 3, 16, 12, color, 0);
+            BrowserBox(parent, name + "Lid", x, y + 7, 16, 1, color);
+            BrowserBox(parent, name + "Latch", x + 7, y + 7, 3, 3, color);
+        }
+        else if (site == 5)
+        {
+            WebBorder(parent, name, x + 2, y, 13, 16, color, 0);
+            BrowserBox(parent, name + "Title", x + 5, y + 4, 7, 1, color);
+            BrowserBox(parent, name + "Text", x + 5, y + 9, 5, 1, color);
+        }
+        else if (site == 4)
+        {
+            WebBorder(parent, name, x + 3, y + 3, 10, 10, color, 0);
+            for (var pin = 4; pin < 13; pin += 4)
+            {
+                BrowserBox(parent, name + "Top" + pin, x + pin, y, 1, 3, color);
+                BrowserBox(parent, name + "Bottom" + pin, x + pin, y + 13, 1, 3, color);
+            }
+        }
         else
         {
             WebBorder(parent, name, x + 1, y + 2, 14, 13, color, 0);
@@ -258,9 +279,9 @@ internal sealed partial class ServerRoomView
         UiElements.Rect(slash).localEulerAngles = new Vector3(0, 0, 18);
         WebLabel(browserDesktop.transform, "Station", "PC expansion", 720, 278, 330, 44, 30, true, false, BrowserTone.DesktopInk);
         WebLabel(browserDesktop.transform, "StationCaption", Web("workstation"), 722, 327, 320, 26, 16, true, false, BrowserTone.DesktopInk);
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < ServerRoomBrowserNavigation.SiteCount; i++)
         {
-            var shortcut = Widget(browserDesktop.transform, "Shortcut" + i, 18, 22 + i * 112, 150, 92);
+            var shortcut = Widget(browserDesktop.transform, "Shortcut" + i, 18, 10 + i * 98, 150, 92);
             SetBrowserTone(shortcut.Label, BrowserTone.TaskInk); shortcut.Label.fontSize = 15;
             UiElements.Place(shortcut.Label.gameObject, 0, 48, 150, 38);
             WebGlyph(shortcut.Root.transform, "Icon", 65, 17, i, BrowserTone.ShortcutInk);
@@ -271,19 +292,17 @@ internal sealed partial class ServerRoomView
         var parent = browserFrame.transform;
         tabs = WebBox(parent, "BrowserTabs", 0, 0, BrowserWidth, 36, BrowserTone.Tabs, true, false,
             RenderingGeometry.WindowRadius, RenderingGeometry.Corners.Top);
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < ServerRoomBrowserNavigation.SiteCount; i++)
         {
-            var tab = Widget(tabs.transform, "Website" + i, 8 + i * 222, 4, 216, 32);
+            var tab = Widget(tabs.transform, "Website" + i, 8 + i * 202, 4, 198, 32);
             UiSurfaceAssets.Fill(tab.Root.GetComponent<Image>(), RenderingGeometry.ControlRadius, RenderingGeometry.Corners.Top);
             tab.Label.fontSize = 14;
-            UiElements.Place(tab.Label.gameObject, 34, 0, 175, 32);
+            UiElements.Place(tab.Label.gameObject, 34, 0, 158, 32);
             WebGlyph(tab.Root.transform, "Favicon", 10, 8, i, WebInk);
             browserSites.Add(tab);
         }
-        browserMinimize = Widget(tabs.transform, "Minimize", 1032, 0, 42, 36);
-        browserExit = Widget(tabs.transform, "Close", 1074, 0, 46, 36);
-        UiSurfaceAssets.Fill(browserMinimize.Root.GetComponent<Image>(), RenderingGeometry.ControlRadius, RenderingGeometry.Corners.None);
-        UiSurfaceAssets.Fill(browserExit.Root.GetComponent<Image>(), RenderingGeometry.WindowRadius, RenderingGeometry.Corners.TopRight);
+        browserMinimize = Widget(tabs.transform, "Minimize", 1074, 0, 46, 36);
+        UiSurfaceAssets.Fill(browserMinimize.Root.GetComponent<Image>(), RenderingGeometry.WindowRadius, RenderingGeometry.Corners.TopRight);
         WebBox(parent, "Toolbar", 0, 36, BrowserWidth, 40, WebPaper);
         WebBorder(parent, "ToolbarBottom", 0, 75, BrowserWidth, 1);
         browserBack = Widget(parent, "Back", 8, 41, 32, 29);
@@ -304,20 +323,21 @@ internal sealed partial class ServerRoomView
         DrawBrowserBusiness(parent);
         DrawBrowserRack(parent);
         DrawBrowserCatalog(parent);
+        DrawProductionBrowser(parent);
         WebBox(parent, "StatusBar", 0, 588, BrowserWidth, 18, BrowserTone.Subtle);
         BrowserBox(parent, "StatusDivider", 0, 588, BrowserWidth, 1, WebLine);
         noticeLabel = WebLabel(parent, "BrowserStatus", "", 12, 589, 1096, 16, 12, true, false, WebMuted);
         WebBox(frame, "Taskbar", 0, 606, BrowserWidth, 34, BrowserTone.Taskbar, true, true,
             RenderingGeometry.WindowRadius, RenderingGeometry.Corners.Bottom);
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < ServerRoomBrowserNavigation.SiteCount; i++)
         {
-            var task = Widget(frame, "TaskWebsite" + i, 6 + i * 46, 607, 42, 32);
+            var task = Widget(frame, "TaskWebsite" + i, 108 + i * 46, 607, 42, 32);
             task.Label.gameObject.SetActive(false);
             WebGlyph(task.Root.transform, "Icon", 13, 8, i, BrowserTone.TaskInk);
             taskbarSites.Add(task);
         }
-        WebLabel(frame, "TaskStation", Web("workstation"), 164, 610, 700, 25, 12, true, false, BrowserTone.TaskMuted);
-        taskbarExit = Widget(frame, "TaskExit", 866, 608, 130, 29);
+        WebLabel(frame, "TaskStation", Web("workstation"), 398, 610, 520, 25, 12, true, false, BrowserTone.TaskMuted);
+        taskbarExit = Widget(frame, "TaskExit", 6, 608, 98, 29);
         taskbarDay = WebLabel(frame, "TaskDay", "", 1008, 610, 100, 25, 12, false, false, BrowserTone.TaskInk);
         DrawBrowserConfirmation(frame);
         // Keep the fixed theme control above the confirmation shield, so appearance
@@ -389,7 +409,8 @@ internal sealed partial class ServerRoomView
         {
             var x = 16 + cabinet * 472;
             BrowserCard(parent, "Cabinet" + cabinet, x, 160, 458, 252);
-            BrowserText(parent, "CabinetTitle" + cabinet, Web(cabinet == 0 ? "cabinet_left" : "cabinet_right"), x + 12, 165, 432, 26, 13, strong: true);
+            var title = BrowserText(parent, "CabinetTitle" + cabinet, Web(cabinet == 0 ? "cabinet_left" : "cabinet_right"), x + 12, 165, 432, 26, 13, strong: true);
+            if (cabinet == 1) overviewRightTitle = title;
             BrowserBox(parent, "CabinetHeadingLine" + cabinet, x + 12, 193, 434, 1, WebLine);
         }
         for (var i = 0; i < 10; i++)
@@ -506,8 +527,7 @@ internal sealed partial class ServerRoomView
             tradeQuoteLabels.Add(BrowserText(parent, "QuoteLabel" + i, "", 880, 158 + i * 28, 124, 25, 11.5f, WebMuted));
             tradeQuoteValues.Add(BrowserText(parent, "QuoteValue" + i, "", 1006, 158 + i * 28, 102, 25, 12, strong: i == 3, right: true));
         }
-        tradeCash = BrowserText(parent, "Cash", "", 880, 279, 228, 20, 11, WebMuted, right: true);
-        tradeLimit = BrowserText(parent, "SellLimit", "", 880, 300, 228, 19, 10.5f, WebMuted, right: true);
+        tradeCash = BrowserText(parent, "Cash", "", 880, 275, 228, 44, 11, WebMuted, wrap: true, right: true);
         tradeConfirm = Widget(parent, "ConfirmDirection", 880, 325, 228, 34);
         tradeConfirm.Label.fontSize = 13;
         tradeAll = Widget(parent, "SellAll", 880, 365, 228, 28); tradeAll.Label.fontSize = 11.5f;
@@ -520,24 +540,31 @@ internal sealed partial class ServerRoomView
 
     private TMP_InputField MakeBrowserQuantity(Transform parent)
     {
-        var background = BrowserBox(parent, "Quantity", 880, 98, 228, 36, WebBack, true).GetComponent<Image>();
+        var input = MakeQuantityField(parent, 880, 98, 228, 36, 16, M3("quantity_hint"));
+        input.text = "0.1";
+        var changed = BindView(TradeInputChanged);
+        input.onValueChanged.AddListener(new UnityAction<string>(_ => changed()));
+        return input;
+    }
+
+    private TMP_InputField MakeQuantityField(Transform parent, int x, int y, int width, int height, int size, string hint)
+    {
+        var background = BrowserBox(parent, "Quantity", x, y, width, height, WebBack, true).GetComponent<Image>();
         UiSurfaceAssets.Fill(background);
-        WebBorder(background.transform, "InputBorder", 0, 0, 228, 36);
+        WebBorder(background.transform, "InputBorder", 0, 0, width, height);
         var viewport = UiElements.New("TextViewport", background.transform);
-        UiElements.Place(viewport, 10, 0, 208, 36); viewport.AddComponent<RectMask2D>();
-        var text = BrowserText(viewport.transform, "Text", "", 0, 0, 208, 36, 16, right: true);
-        var placeholder = BrowserText(viewport.transform, "Placeholder", M3("quantity_hint"), 0, 0, 208, 36, 12, WebMuted);
+        UiElements.Place(viewport, 5, 0, width - 10, height); viewport.AddComponent<RectMask2D>();
+        var text = BrowserText(viewport.transform, "Text", "", 0, 0, width - 10, height, size, right: true);
+        var placeholder = BrowserText(viewport.transform, "Placeholder", hint, 0, 0, width - 10, height, 12, WebMuted);
         var input = background.gameObject.AddComponent<TMP_InputField>();
         input.targetGraphic = background; input.textViewport = UiElements.Rect(viewport);
         input.textComponent = text; input.placeholder = placeholder; input.fontAsset = font;
-        input.pointSize = 16; input.lineType = TMP_InputField.LineType.SingleLine;
+        input.pointSize = size; input.lineType = TMP_InputField.LineType.SingleLine;
         input.contentType = TMP_InputField.ContentType.Standard; input.characterLimit = 21;
         input.richText = false; input.restoreOriginalTextOnEscape = false;
         input.navigation = new Navigation { mode = Navigation.Mode.None }; input.transition = Selectable.Transition.ColorTint;
         input.customCaretColor = true; input.caretColor = ServerRoomBrowserTheme.ColorFor(WebInk);
-        RegisterBrowserSelectable(input); input.selectionColor = ServerRoomBrowserTheme.Selection; input.text = "0.1";
-        var changed = BindView(TradeInputChanged);
-        input.onValueChanged.AddListener(new UnityAction<string>(_ => changed()));
+        RegisterBrowserSelectable(input); input.selectionColor = ServerRoomBrowserTheme.Selection;
         return input;
     }
 
@@ -617,9 +644,12 @@ internal sealed partial class ServerRoomView
     {
         browserCatalog = WebBox(parent, "HardwareWebsite", 0, 124, 1120, 464, BrowserTone.CatalogBack);
         var root = browserCatalog.transform;
-        catalogCategories.Add(Widget(root, "Machines", 316, 12, 172, 32));
-        catalogCategories.Add(Widget(root, "Components", 500, 12, 120, 32));
-        catalogSummary = BrowserText(root, "Summary", "", 636, 12, 460, 32, 11, WebMuted, right: true);
+        catalogCategories.Add(Widget(root, "Machines", 24, 12, 172, 32));
+        catalogCategories.Add(Widget(root, "Components", 208, 12, 120, 32));
+        catalogCategories.Add(Widget(root, "Equipment", 340, 12, 120, 32));
+        catalogCategories.Add(Widget(root, "DirectedT5", 472, 12, 120, 32));
+        catalogEmpty = BrowserText(root, "EmptyComponents", "", 48, 100, 640, 120, 16, WebMuted, wrap: true);
+        catalogSummary = BrowserText(root, "Summary", "", 600, 12, 496, 32, 11, WebMuted, right: true);
         foreach (var tab in catalogCategories) tab.Label.fontSize = 12.5f;
         for (var i = 0; i < 10; i++)
         {

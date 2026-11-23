@@ -76,31 +76,40 @@ internal static partial class WorkroomMachineAssembly
     }
     internal static int ConfigurationTier(MachineInfo info) => MachineAssessment.ConfigurationTier(Flatten(info)
         .Select(part => new MachinePartFacts(KindForTag(part.TypeTag), part.Tier, part.Broken)));
-    internal static List<CaseEconomy.PartRecord> Flatten(MachineInfo info)
+    internal static List<CaseEconomy.PartRecord> Flatten(MachineInfo info) => FlattenCore(info, false);
+    internal static List<CaseEconomy.PartRecord> FlattenSale(MachineInfo info) => FlattenCore(info, true);
+    private static List<CaseEconomy.PartRecord> FlattenCore(MachineInfo info, bool sale)
     {
 #if FORMAL_R04
         if (ServerRoomMachine.IsKind(info.Kind)) return ServerRoomMachine.Flatten(info);
 #endif
         var result = new List<CaseEconomy.PartRecord>();
-        if (info.Kind == Motherboard) Add(info.Body, result, false);
-        foreach (var part in info.Parts) Add(part.Item, result, true);
+        if (info.Kind == Motherboard) Add(info.Body, result, false, sale);
+        foreach (var part in info.Parts) Add(part.Item, result, true, sale);
         return result;
     }
-    private static void Add(WorkroomItemCodec.Snapshot item, List<CaseEconomy.PartRecord> result, bool nested)
+    private static void Add(WorkroomItemCodec.Snapshot item, List<CaseEconomy.PartRecord> result, bool nested, bool sale)
     {
-        if (nested && item.Nodes[0].Machine is { } machine) { result.AddRange(Flatten(machine)); return; }
+        if (nested && item.Nodes[0].Machine is { } machine) { result.AddRange(FlattenCore(machine, sale)); return; }
         if (CollectionHardwareProfiles.TryComponent(item.Identifier, out var profile))
         {
             result.Add(new CaseEconomy.PartRecord(profile.Kind == "gpu" ? ComponentCatalog.GpuTag : ComponentCatalog.CpuTag,
-                profile.Tier, SnapshotBroken(item), item.Value)); return;
+                profile.Tier, SnapshotBroken(item), sale ? SaleValue(item) : item.Value)); return;
         }
         var spec = ComponentCatalog.Find(item.Identifier) ?? throw new InvalidOperationException("内部物品类别无效。");
         result.Add(new CaseEconomy.PartRecord(spec.Owner.Tag, item.Nodes[0].Composition is { } parts ? WorkroomComponentParts.EffectiveTier(parts) : spec.Tier,
-            SnapshotBroken(item), item.Value));
+            SnapshotBroken(item), sale ? SaleValue(item) : item.Value));
     }
     internal static long Value(MachineInfo info) =>
         ServerRoomMachine.IsKind(info.Kind) ? ServerRoomMachine.Value(info)
         : MachineAssembly.Value(info.Body.Value, info.Parts.Select(part => part.Item.Value));
+    internal static long SaleValue(MachineInfo info) =>
+        ServerRoomMachine.IsKind(info.Kind) ? Value(info) :
+        MachineAssembly.Value(info.Body.Value, info.Parts.Select(part => SaleValue(part.Item)));
+    internal static long SaleValue(WorkroomItemCodec.Snapshot item) =>
+        item.Nodes[0].Machine is { } machine ? SaleValue(machine) :
+        item.Nodes[0].Composition is { } parts && parts[0].Nodes[0].Part?.Family == "gpu"
+            ? ComponentAssembly.GraphicsQuote(ComponentFacts.Parts(parts)) : item.Value;
     private static bool SnapshotBroken(WorkroomItemCodec.Snapshot item) => ItemSnapshotFacts.SnapshotBroken(item) || ComponentCatalog.Find(item.Identifier)?.Broken == true ||
         item.Nodes[0].Composition?.Any(SnapshotBroken) == true || item.Nodes[0].Machine is { } machine && Broken(machine);
     internal static bool Broken(MachineInfo info) =>
@@ -117,12 +126,8 @@ internal static partial class WorkroomMachineAssembly
     }
     private static Assessment AssessCore(MachineInfo info, bool allowEmpty)
     {
-        try
-        {
-            ValidateInfoCore(info, info.Body.Identifier, info.Body.Nodes[0].UniqueId, allowEmpty);
-            return AssessValidated(info);
-        }
-        catch { return new(DetectionStatus.Invalid); }
+        ValidateInfoCore(info, info.Body.Identifier, info.Body.Nodes[0].UniqueId, allowEmpty);
+        return AssessValidated(info);
     }
     private static Assessment AssessValidated(MachineInfo info)
     {
@@ -182,14 +187,19 @@ internal static partial class WorkroomMachineAssembly
         }
 #endif
         var assessment = AssessValidated(info);
+        MachineBenchmarkRecord.PersistNative(item, info);
         var broken = Broken(info); var spec = ComponentCatalog.Find(item.identifier)!;
         if (broken) item.EnableTag(ComponentCatalog.BrokenTag, false); else item.DisableTag(ComponentCatalog.BrokenTag, false);
         // Internal faults are not sealed loot crates or broken native machines.
         item.DisableTag("BROKEN_MACHINE", false); item.DisableTag(CaseUnboxing.LockedTagName, false);
         item.EnableTag("IGNORE_CHILD_VALUE", false); item.lateUnitValue = 0;
         var name = ComponentItemText.Name(spec) + Text("assembled_name"); item.identifierName = name; item.SetName(name);
-        var desc = ComponentItemText.Description(spec) + "\n" + Text("contents_info", info.Parts.Count, ConfigurationTier(info)) + "\n" +
+        var desc = ComponentItemText.Description(spec) + "\n" + Text("contents_info", info.Parts.Count,
+            LanguageText.Get("workroom.machine.tier_display", ConfigurationTier(info))) + "\n" +
             DetectionText(assessment);
+        var purchaseDescription = ComputerPurchaseDescription.Describe(info, assessment);
+        if (purchaseDescription.Length != 0) desc += "\n" + purchaseDescription;
+        if (info.Kind == Case) desc += "\n" + MachineBenchmark.Describe(info, assessment);
         item.shortDescription = desc; item.longDescription = desc;
         if (info.Kind == Case) CaseEconomy.EvaluateCase(item, new WorkroomMachineFacts.Facts(info, assessment));
         else

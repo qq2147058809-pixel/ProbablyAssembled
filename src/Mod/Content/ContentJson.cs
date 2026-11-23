@@ -24,21 +24,23 @@ internal static class ContentJson
         using var input = new StringReader(json);
         using var reader = new JsonTextReader(input) { DateParseHandling = DateParseHandling.None, MaxDepth = 64 };
         var value = JToken.ReadFrom(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-        if (reader.Read()) throw new InvalidOperationException("JSON含尾部内容。");
+        if (reader.Read()) throw new FormatException("JSON含尾部内容。");
         return Object(value);
     }
 
     internal static JObject Object(JToken? value) => value as JObject ??
-        throw new InvalidOperationException("配置字段必须为对象。");
+        throw new FormatException("配置字段必须为对象。");
     internal static string String(JToken? value) => value?.Type == JTokenType.String
-        ? value.Value<string>()! : throw new InvalidOperationException("配置字段必须为字符串。");
+        ? value.Value<string>()! : throw new FormatException("配置字段必须为字符串。");
     internal static string? NullableString(JToken? value) => value?.Type == JTokenType.Null ? null : String(value);
     internal static bool Boolean(JToken? value) => value?.Type == JTokenType.Boolean
-        ? value.Value<bool>() : throw new InvalidOperationException("配置字段必须为布尔值。");
+        ? value.Value<bool>() : throw new FormatException("配置字段必须为布尔值。");
     internal static int Integer(JToken? value)
     {
-        if (value?.Type != JTokenType.Integer) throw new InvalidOperationException("配置字段必须为整数。");
-        return value.Value<int>();
+        if (value?.Type != JTokenType.Integer) throw new FormatException("配置字段必须为整数。");
+        if (!int.TryParse(value.ToString(Formatting.None), System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out var number)) throw new FormatException("配置整数字段越界。");
+        return number;
     }
     internal static Dictionary<string, string> StringMap(JObject value)
     {
@@ -49,7 +51,7 @@ internal static class ContentJson
     internal static void Fields(JObject value, params string[] names)
     {
         if (!new HashSet<string>(value.Properties().Select(field => field.Name), StringComparer.Ordinal).SetEquals(names))
-            throw new InvalidOperationException("剧情配置字段不完整或含未知字段。");
+            throw new FormatException("剧情配置字段不完整或含未知字段。");
     }
 
     private sealed class Syntax
@@ -164,6 +166,6 @@ internal static class ContentJson
             at++; return true;
         }
         private void Require(char expected) { if (!Take(expected)) Fail(); }
-        private static void Fail() => throw new InvalidOperationException("配置不是有效的严格JSON。");
+        private static void Fail() => throw new FormatException("配置不是有效的严格JSON。");
     }
 }

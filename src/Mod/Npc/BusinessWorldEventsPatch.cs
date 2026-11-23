@@ -34,22 +34,21 @@ internal static class BusinessWorldEventsPatch
         if (__originalMethod.Name != "TryCallNextClient" && __originalMethod.Name != "GetNextClient" &&
             __originalMethod.Name != "HideClient" && __originalMethod.Name != "OnClientStartLeaving" &&
             __originalMethod.Name != "QueueClientLeaveAnimation") return;
-        try
+        if (__originalMethod.Name == "GetNextClient")
         {
-            if (__originalMethod.Name == "GetNextClient")
+            PlayerStore? store = null;
+            try { store = WorkroomNativeContext.ExistingStore(); }
+            catch (Exception error) { Core.Log?.Warning("读取来客排序场景失败：" + error); }
+            if (store?.storeClientManager?.clientStack?.Count > 1)
             {
-                var store = WorkroomNativeContext.ExistingStore();
-                if (store?.storeClientManager?.clientStack?.Count > 1)
-                {
-                    // Ordering must be fixed before the native dequeue, not
-                    // by a delayed callback after a different visitor arrives.
-                    WorkroomDriver.Current?.ServerOrders.PrioritizeQueued(store);
-                    WorkroomDriver.Current?.JiangbaiStory.Prioritize(store);
-                }
+                try { WorkroomDriver.Current?.ServerOrders.PrioritizeQueued(store); }
+                catch (Exception error) { Core.Log?.Warning("预订队列排序失败：" + error); }
+                try { WorkroomDriver.Current?.JiangbaiStory.Prioritize(store); }
+                catch (Exception error) { Core.Log?.Warning("江白队列排序失败：" + error); }
             }
-            __state = Observe();
         }
-        catch (Exception ex) { try { Core.Debug("来客事件快照暂未就绪：" + ex.Message); } catch { } }
+        try { __state = Observe(); }
+        catch (Exception error) { Core.Log?.Warning("来客事件前读取队列失败：" + error); }
     }
 
     private static IEnumerable<MethodBase> TargetMethods()
@@ -75,32 +74,25 @@ internal static class BusinessWorldEventsPatch
             yield return AccessTools.DeclaredMethod(typeof(StoreClientMono), name, Type.EmptyTypes) ?? throw new MissingMethodException(name);
         yield return AccessTools.DeclaredMethod(typeof(StoreClientManager), "AddNextClient", new[] { typeof(StoreClient) }) ?? throw new MissingMethodException("AddNextClient");
         foreach (var name in new[] { "HideClient", "OnClientStartLeaving", "QueueClientLeaveAnimation" })
-            yield return AccessTools.DeclaredMethod(typeof(StoreUIManager), name,
+            yield return ModReflect.Target(typeof(StoreUIManager), name,
                 name == "HideClient" ? Type.EmptyTypes : new[] { typeof(bool) }) ?? throw new MissingMethodException(name);
     }
 
     private static Exception? Finalizer(Exception? __exception, Observation? __state, MethodBase __originalMethod)
     {
-        var cleanupFailed = false;
         if (__originalMethod.Name == "OnShutterOpened")
             try { var store = WorkroomNativeContext.ExistingStore(); if (store != null) WorkroomDriver.Current?.CollectionBusiness.OnOpenDay(store); }
-            catch (Exception ex) { try { Core.Log?.Warning("收藏商人排队未完成：" + ex.Message); } catch { } }
+            catch (Exception error) { Core.Log?.Warning("收藏开店安排失败：" + error); }
         if (__originalMethod.Name is "HideClient" or "OnClientStartLeaving" or "QueueClientLeaveAnimation" or "DismissCurrentClient")
             try { WorkroomDriver.Current?.CollectionBusiness.ClientEnded(); }
-            catch (Exception ex)
-            {
-                cleanupFailed = true;
-                // Lifecycle cleanup must not replace a native exception or
-                // prevent the remaining business modules from observing it.
-                try { Core.Log?.Warning("收藏商人离场清理未完成：" + ex.Message); } catch { }
-            }
-        // A native operation can change state before throwing. The normal
-        // module validators decide what actually committed on the next wake.
-        if (!cleanupFailed && __state.HasValue)
-            try { if (__state.Value.Same(Observe())) return __exception; }
-            catch { /* Changed/unknown native ownership needs a later observation. */ }
-        try { BusinessRuntime.Wake(); }
-        catch (Exception ex) { try { Core.Log?.Warning("来客事件观察未完成：" + ex.Message); } catch { } }
+            catch (Exception error) { Core.Log?.Warning("来客结束观察失败：" + error); }
+        var changed = true;
+        if (__state.HasValue)
+            try { changed = !__state.Value.Same(Observe()); }
+            catch (Exception error) { Core.Log?.Warning("来客事件后读取队列失败：" + error); }
+        if (changed || __exception != null)
+            try { BusinessRuntime.Wake(); }
+            catch (Exception error) { Core.Log?.Warning("来客变化通知失败：" + error); }
         return __exception;
     }
 }

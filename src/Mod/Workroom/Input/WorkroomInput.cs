@@ -24,9 +24,22 @@ internal sealed partial class WorkroomUiState
         if (!Input.GetKey(KeyCode.E) || !Input.GetMouseButtonDown(0)) return;
         try
         {
+            if (BatchServiceWorkroomHost.HasOpenWindow(Driver) && !Driver.BlocksSharedInput && !Driver.OwnsPanelMouse && GestureReady())
+            {
+                var item = RenderHandler.RaycastElement<GameItemElement>(Input.mousePosition, null);
+                var hit = UiPointer.Target();
+                var sameSurface = item != null && (hit == null || item.rectTransform != null &&
+                    (hit.transform.IsChildOf(item.rectTransform) || item.rectTransform.IsChildOf(hit.transform)));
+                if (sameSurface && BatchServiceWorkroomHost.TryUnloadItem(Driver, item!, () =>
+                    { checkedFrame = Time.frameCount; consumed = true; MarkConsumed(); })) return;
+            }
             if (Driver.ShopEntryVisible) HandleShopPress();
         }
-        catch (Exception ex) { Core.Log?.Warning("[工作间快捷入口] " + ex); }
+        catch (Exception ex)
+        {
+            Core.Log?.Warning("[工作间快捷入口] " + ex);
+            OperationNotices.Feedback(() => OperationNotices.Show(LanguageText.Get("workroom.shortcut_failed")));
+        }
     }
 
     internal bool TryQuickReturn(string id, long epoch)
@@ -61,6 +74,7 @@ internal sealed partial class WorkroomUiState
     internal bool AllowNativePress(System.Collections.Generic.ISet<KeyCode> keys)
     {
         if (!Input.GetKey(KeyCode.E)) return true;
+        if (checkedFrame == Time.frameCount && consumed) return false;
         if (keys == null || !Input.GetMouseButtonDown(0) ||
             !keys.As<System.Collections.Generic.ICollection<KeyCode>>().Contains(KeyCode.Mouse0)) return true;
         return HandleShopPress();
@@ -85,7 +99,9 @@ internal sealed partial class WorkroomUiState
                     selected.GetComponentInParent<InputField>() != null)) return true;
             }
             var item = RenderHandler.RaycastElement<GameItemElement>(Input.mousePosition, null);
-            if (item == null || !NativeInventoryAccess.CanTransfer(item)) return true;
+            if (item == null) return true;
+            var handbook = HandbookIds.IsNew(item.identifier);
+            if (!handbook && !NativeInventoryAccess.CanTransfer(item)) return true;
             var hit = UiPointer.Target();
             // Native inventory artwork can itself be a UI raycast target. Only
             // an unrelated foreground surface blocks this item gesture.
@@ -96,13 +112,14 @@ internal sealed partial class WorkroomUiState
             // Native release/reset handlers still run and E alone retains its original meaning.
             consumed = true;
             MarkConsumed();
-            driver.Placement.TransferToRoom(item, Driver.Storage.State.Epoch);
+            if (handbook) driver.Storage.NotifyHandbook();
+            else driver.Placement.TransferToRoom(item, driver.Storage.State.Epoch);
             driver.NotifyStorage();
         }
         catch (Exception ex)
         {
             Core.Log?.Warning("[工作间快捷转移] " + ex);
-            if (consumed) Driver.Storage.Notify("failed");
+            OperationNotices.Feedback(() => OperationNotices.Show(LanguageText.Get("workroom.shortcut_failed")));
         }
         return !consumed;
     }
@@ -130,7 +147,7 @@ internal static class WorkroomShopItemPressPatch
         foreach (var type in new[] { typeof(ItemMouseDragHandler), typeof(ItemMouseDoubleClickHandler),
             typeof(ItemSelectHandler), typeof(ItemQuickTransferHandler),
             typeof(ItemQuickTransferAltHandler), typeof(ItemQuickTransferAltHandler1) })
-            yield return AccessTools.DeclaredMethod(type, "OnEventPress", arguments) ??
+            yield return ModReflect.Target(type, "OnEventPress", arguments) ??
                 throw new MissingMethodException(type.FullName, "OnEventPress");
     }
     private static bool Prefix(System.Collections.Generic.ISet<KeyCode> __0) {

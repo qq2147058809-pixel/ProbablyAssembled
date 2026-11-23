@@ -15,7 +15,9 @@ internal sealed partial class ServerOrdersRuntime
     internal const string ItemVisitPrefix = "PCREPAIR_SERVER_ORDER_SOURCE_";
     private const string AttemptPrefix = "PCREPAIR_SERVER_ORDER_ATTEMPT_";
     private const string NoRoomPrefix = "PCREPAIR_SERVER_ORDER_NO_ROOM_";
+    private const string StockFailedPrefix = "PCREPAIR_SERVER_ORDER_STOCK_FAILED_";
     internal const string StockTag = "PCREPAIR_SERVER_ORDER_STOCK";
+    internal const string BPricingStockTag = "PCREPAIR_SERVER_ORDER_B_PRICE";
 
     private sealed class QueueTicket
     {
@@ -43,7 +45,7 @@ internal sealed partial class ServerOrdersRuntime
 
     internal NativePurchaseCall? BeginPurchaseCall(PlayerStore store, bool cashPrecedesCallback)
     {
-        if (!Owns(store)) return null;
+        if (!adapter.Enabled || !Owns(store) || ProductionSupplyVisitors.IsSupplier(adapter.Visitor(store))) return null;
         var call = new NativePurchaseCall(this, bound!, purchaseCall, cashPrecedesCallback);
         purchaseCall = call;
         return call;
@@ -58,6 +60,30 @@ internal sealed partial class ServerOrdersRuntime
         // return witness. It does not undo native payment/ownership.
         call.Completed = call.Returned && adapter.IsCurrent(call.Context);
         purchaseCall = call.Parent;
+        if (!call.Completed)
+        {
+            // A proven unpaid/unowned single buy needs no further observation.
+            // Keep ambiguous early-Owned or already-paid facts only to prevent
+            // a later inventory scan from inventing a completed purchase.
+            foreach (var pair in purchases.ToArray())
+            {
+                var observation = pair.Value;
+                if (ReferenceEquals(observation.Call, call) && !call.CashPrecedesCallback &&
+                    adapter.IsCurrent(observation.Context) && observation.Item.ReferenceKey() == observation.Reference &&
+                    observation.Item.uniqueId == observation.NativeId && !GeneralHelper.IsItemOwned(observation.Item) &&
+                    adapter.UnpurchasedVisible(observation.Item, pair.Key, observation.Visit))
+                    purchases.Remove(pair.Key);
+            }
+            return;
+        }
+        // Native desk multi-buy immediately starts the next purchase. Finish
+        // this normal return now without using save as a recovery trigger.
+        if (purchaseCall == null)
+        {
+            executing = true;
+            try { RequireDocument(); ReconcileOwned(); }
+            finally { executing = false; }
+        }
         if (adapter.IsCurrent(call.Context)) WorldChanged(call.Context.Owner);
     }
 
@@ -78,15 +104,15 @@ internal sealed partial class ServerOrdersRuntime
 
     internal void OnShutterOpened(PlayerStore store)
     {
-        if (!Owns(store)) return;
+        if (!adapter.Enabled || !Owns(store)) return;
         openedContext = bound; openedDay = adapter.Day;
         // The real native postfix is already after daily queue construction.
         // Do not delay its initial priority behind a new scheduler tick.
-        try { Observe(); } catch (Exception failure) { adapter.Report("shutter", failure); }
+        Observe();
     }
     internal void PrioritizeQueued(PlayerStore store)
     {
-        if (!Owns(store)) return;
+        if (!adapter.Enabled || !Owns(store)) return;
         var stack = adapter.Queue(store);
         if (stack == null) return;
         for (var index = 0; index < stack.Count; index++)
@@ -176,7 +202,7 @@ internal sealed partial class ServerOrdersRuntime
 
     internal void Stock(PlayerStore store, StoreClient visitor)
     {
-        if (executing || purchaseCall != null || !Owns(store) || document == null || error != null ||
+        if (!adapter.Enabled || executing || purchaseCall != null || !Owns(store) || document == null || error != null ||
             !adapter.Arrived(store) || !IsDelivery(visitor) || !adapter.ServerEnabled) return;
         executing = true;
         try
@@ -212,7 +238,7 @@ internal sealed partial class ServerOrdersRuntime
             try
             {
                 adapter.Stock(context.Owner, visitor, order.Id, visit,
-                    ServerOrderCatalog.Identifier(order.Kind, order.Tier), value => room = value);
+                    ServerOrderCatalog.Identifier(order.Kind, order.Tier), order.Directed, value => room = value);
                 adapter.RequireCurrent(context);
                 if (adapter.Probe(order.Id, visit) != NpcStockState.Present)
                     throw new InvalidOperationException("预订货物上柜结果尚未确认。");
@@ -225,12 +251,20 @@ internal sealed partial class ServerOrdersRuntime
                 if (adapter.IsCurrent(context) && room == false && !adapter.StockPending &&
                     adapter.Probe(order.Id, visit) == NpcStockState.Empty)
                     visitor.AddTag(NoRoomPrefix + order.Id);
-                else adapter.Report("stock", failure);
+                else
+                {
+                    visitor.AddTag(StockFailedPrefix + order.Id);
+                    adapter.Report("stock", failure);
+                }
             }
         }
     }
-    internal ServerOrderDisplay.GreetingStatus Greeting(PlayerStore store, StoreClient visitor)
+    internal ServerOrderDisplay.GreetingStatus Greeting(PlayerStore store, StoreClient visitor) =>
+        DescribeGreeting(store, visitor, out _);
+
+    private ServerOrderDisplay.GreetingStatus DescribeGreeting(PlayerStore store, StoreClient visitor, out List<ServerOrderRules.Order>? failedOrders)
     {
+        failedOrders = null;
         if (!Owns(store) || document == null || error != null || !adapter.Arrived(store) || !IsDelivery(visitor))
             return ServerOrderDisplay.GreetingStatus.Failed;
         var visit = Visit(visitor);
@@ -238,27 +272,34 @@ internal sealed partial class ServerOrdersRuntime
         var requests = Requests(visitor);
         if (requests.Count == 0) return ServerOrderDisplay.GreetingStatus.Failed;
         var full = !adapter.StockPending;
+        var offered = false;
         foreach (var id in requests)
         {
             if (document.Purchased.Any(item => item.OrderId == id && item.VisitId == visit))
-                return ServerOrderDisplay.GreetingStatus.Offered;
+            { offered = true; continue; }
             var order = document.Orders.FirstOrDefault(item => item.Id == id && item.VisitId == visit);
             if (order == null) { full = false; continue; }
-            if (order.Placed) return ServerOrderDisplay.GreetingStatus.Offered;
-            if (!visitor.IsTag(NoRoomPrefix + id)) full = false;
+            if (order.Placed) { offered = true; continue; }
+            if (visitor.IsTag(NoRoomPrefix + id)) continue;
+            full = false;
+            if (visitor.IsTag(StockFailedPrefix + id))
+                (failedOrders ??= new List<ServerOrderRules.Order>()).Add(order);
         }
+        if (offered) return ServerOrderDisplay.GreetingStatus.Offered;
         return full ? ServerOrderDisplay.GreetingStatus.CounterFull : ServerOrderDisplay.GreetingStatus.Failed;
     }
 
     internal void ObservePurchase(PlayerStore store, GameItem item)
     {
-        if (!Owns(store) || document == null || error != null || item == null) return;
+        if (!adapter.Enabled && purchaseCall == null || !Owns(store) || document == null || error != null || item == null) return;
         var order = document.Orders.SingleOrDefault(value => item.IsTag(ItemOrderPrefix + value.Id));
         if (order == null || order.VisitId == "") return;
         if (!item.IsTag(ItemVisitPrefix + order.VisitId) ||
             Core.Clean(item.identifier) != ServerOrderCatalog.Identifier(order.Kind, order.Tier))
             throw new InvalidOperationException("成交观察与原预订型号或来访不一致。");
-        if (!purchases.ContainsKey(order.Id)) purchases.Add(order.Id, new PurchaseObservation(bound!, item, order.VisitId, purchaseCall));
+        if (!purchases.TryGetValue(order.Id, out var previous) || purchaseCall != null &&
+            !ReferenceEquals(previous.Call, purchaseCall) && previous.Call?.Completed != true)
+            purchases[order.Id] = new PurchaseObservation(bound!, item, order.VisitId, purchaseCall);
         // The outer call owns completion. A later event observes the same original
         // item; an interrupted native purchase is never replayed here.
         WorldChanged(store);
@@ -278,8 +319,8 @@ internal sealed partial class ServerOrdersRuntime
         {
             purchases.TryGetValue(order.Id, out var observation);
             // The original method may have set Owned before failing or before
-            // completing its parent cash/inventory operations. Keep that exact
-            // observation instead of interpreting the early flag as a sale.
+            // completing its parent cash/inventory operations. This fact is not
+            // pending work; it only prevents interpreting the early flag as a sale.
             if (observation?.Call != null && !observation.Call.Completed)
             {
                 // BuyItem calls OnItemBought before deducting cash; a failure

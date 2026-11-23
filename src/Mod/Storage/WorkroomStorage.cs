@@ -19,14 +19,13 @@ internal sealed partial class WorkroomStorage
     internal WorkroomStorage(WorkroomDriver driver)
     { this.driver = driver; State = new WorkroomStorageState(this); }
     internal bool Bound => active != null;
-    internal bool SessionMatches(PlayerStore store) => ReferenceEquals(active, store) &&
-        ReferenceEquals(NativeGameAccess.ExistingStore, store) && driver.SaveSession.Current(store);
-    internal bool Ready => active != null && SessionMatches(active) && State.Ready;
+    internal bool SessionMatches(PlayerStore store) => ReferenceEquals(active, store) && driver.SaveSession.Current(store);
+    internal bool Ready => State.Ready;
     internal bool Pending => busy || batch != null || nativePlacement != null || batchCustody != null || CandidateCleanupPending || writer.Pending;
 
     internal void BeginLoad()
     {
-        if (Bound || Pending) throw new InvalidOperationException("原储物会话尚未退役，不能替换写入者。");
+        active = null;
         writer = new PCExpansion.FormalR02.FormalStorage();
         State.Unbind();
     }
@@ -40,16 +39,17 @@ internal sealed partial class WorkroomStorage
         active = store;
         State.Bind(store);
     }
-    internal void PrepareRelease()
-    {
-        if (!BeforeSessionChange()) throw new InvalidOperationException("原储物凭据未决，不能退役。");
-    }
+    internal void PrepareRelease() => SessionLeaving();
     internal void SessionLeaving()
     {
-        PrepareRelease();
-        if (active == null) return;
-        active = null;
-        State.Unbind();
+        try { BatchServiceWorkroomHost.CloseAll(driver); CancelBatch(); }
+        finally
+        {
+            // Revoke the old batch/session before any later callback can run.
+            batch = null; nativePlacement = null; batchCustody = null;
+            failedCandidates.Clear(); active = null; busy = false;
+            State.Unbind();
+        }
     }
     internal void Release() => SessionLeaving();
     internal void WorldChanged(PlayerStore store)
@@ -58,10 +58,11 @@ internal sealed partial class WorkroomStorage
         if (batch != null && !busy && !BatchInputValid(batch)) CancelBatch();
         RecoverPending();
     }
-    internal string? StoreNative(GameItem item)
+    internal string? StoreNative(GameItem item) => AcquireNative(item, notifyStored: true);
+    internal string? AcquireNative(GameItem item, bool notifyStored)
     {
         var identity = item.uniqueId;
-        if (!RecoverPending() || !driver.Placement.StoreNative(item)) return null;
+        if (!RecoverPending() || !driver.Placement.AcquireNative(item, notifyStored)) return null;
         return State.Items.Single(record => record.Item.Nodes[0].UniqueId == identity).Id;
     }
     internal bool DeliverNative(string id) => RecoverPending() && driver.Placement.ReturnToShop(id, State.Epoch);
@@ -70,7 +71,7 @@ internal sealed partial class WorkroomStorage
     private long lastSlowLog;
     internal bool Busy => IsBusy(null);
     private bool IsBusy(StoreBatch? owner, object? storyLease = null) => busy || batchCustody != null || (batch != null && !ReferenceEquals(batch, owner)) ||
-        driver.CashRepair.Pending || WorkroomDriver.RepairPublicationPending ||
+        WorkroomDriver.RepairPublicationPending ||
         (storyLease == null ? driver.ForeignTransfersPending || driver.StoryTransferPending :
             driver.StoryCustodyCommandBlocked(driver.StoryTransfers, storyLease));
     internal static string Text(string name, params object[] args) => LanguageText.Get("workroom.storage." + name, args);
@@ -80,6 +81,8 @@ internal sealed partial class WorkroomStorage
     internal void Notify(string name) => NotifyFrom(driver.RoomAudio, name);
     internal void NotifyFrom(RoomAudioRuntime? audio, string name)
     { Message = Text(name); MessageUntil = NativeGameAccess.Clock + 5000; audio?.Notice(name); }
+
+    internal void NotifyHandbook() => NotifyText(LanguageText.Get("workroom.storage.read_handbook_in_shop"));
 
     internal void NotifyText(string text)
     { Message = text; MessageUntil = NativeGameAccess.Clock + 5000; }
@@ -161,13 +164,17 @@ internal sealed partial class WorkroomStorage
         return null;
     }
 
+    internal static bool AcceptsBoxItem(string identifier) =>
+        !BatchServiceWorkroomHost.IsMachine(identifier) && AcceptsIdentifier(identifier);
+
     // Admission only. Existing records remain readable and withdrawable.
     internal static bool AcceptsIdentifier(string? identifier) => identifier != null &&
-        (CollectionCatalog.Find(identifier) != null || ComponentCatalog.Find(identifier) != null ||
+        (BatchServiceWorkroomHost.AcceptsIdentifier(identifier) || CollectionCatalog.Find(identifier) != null || ComponentCatalog.Find(identifier) != null ||
 #if FORMAL_R04
-        ServerRoomMachine.TryDefinition(identifier, out _) ||
+        identifier == ProductionMaterialCrate.Id || ProductionCatalog.IsDieSupply(identifier) || ServerRoomMachine.TryDefinition(identifier, out _) ||
 #endif
         WorkroomComponentTemplates.TryPart(identifier, out _, out _, out _) ||
+        ElectronicsStorageAdmission.Accepts(identifier) || ProductionCycleMachine.IsTurboTool(identifier) ||
         identifier is "common_electronic" or "wire" or "nuts_metal" or "printer_plastic" or
             "scrap_metal" or "metal_ingot");
 
@@ -203,7 +210,7 @@ internal sealed partial class WorkroomStorage
             count = item.unitCount;
             if (count <= 0) return Refuse("refused");
             if (count != 1) return Refuse("single_only");
-            if (!AcceptsIdentifier(item.identifier)) return Refuse("unsupported_item");
+            if (!AcceptsBoxItem(item.identifier)) return Refuse("unsupported_item");
             stage = "ownership";
             // Call the same native check used by GetAllOwnedItems. Do not
             // convert a native exception into a misleading "not owned" result.
@@ -282,7 +289,7 @@ internal sealed partial class WorkroomStorage
     private bool Store(GameItem item, HashSet<UiReference>? storySources = null,
         WorkroomStorageState.Origin? origin = null, StoreBatch? transfer = null, bool announce = true)
     {
-        if (!CheckStore(item, storySources, transfer) || !CollectionSaveAdmission.BeforeSave()) return false;
+        if (!CheckStore(item, storySources, transfer) || !CollectionSaveAdmission.BeforeStore(item)) return false;
         var stored = false;
         var ran = Run(() =>
         {
@@ -290,7 +297,7 @@ internal sealed partial class WorkroomStorage
             var epoch = State.Epoch; var revision = State.Revision;
             var snapshot = WorkroomItemCodec.Capture(item, out var nodes);
             if (!State.Ready || State.Epoch != epoch || State.Revision != revision || !Contains(source, item) ||
-                !GeneralHelper.IsItemOwned(item) || !AcceptsIdentifier(item.identifier) || source!.IsRemoveLocked() ||
+                !GeneralHelper.IsItemOwned(item) || !AcceptsBoxItem(item.identifier) || source!.IsRemoveLocked() ||
                 (storySources == null ? !Sources().Any(root => root.ReferenceKey() == source.ReferenceKey()) :
                     !IsStorySource(source, item, storySources)) ||
                 storySources == null && !WorkroomNativeContext.InventoryTransferAllowed())
@@ -339,7 +346,7 @@ internal sealed partial class WorkroomStorage
         {
             Run(() =>
             {
-                var room = State.RoomItems.Where(item => item.Item.Count == 1 && AcceptsIdentifier(item.Item.Identifier)).ToArray();
+                var room = State.RoomItems.Where(item => item.Item.Count == 1 && AcceptsBoxItem(item.Item.Identifier)).ToArray();
                 skipped = State.RoomItems.Count - room.Length;
                 var ids = room.Select(item => item.Id).ToArray();
                 var selected = new HashSet<string>(ids, StringComparer.Ordinal);
@@ -518,7 +525,7 @@ internal sealed partial class WorkroomStorage
         {
             if (ReferenceEquals(batch, current))
             {
-                if (!current.Cancelling) batch = null;
+                if (!current.Cancelling) { batch = null; EndCommand(); }
                 if (State.Ready && State.Epoch == current.Epoch)
                 {
                     if (current.Drops != null) NotifyGroupResult(current.Audio, "shop", current.Moved, current.Skipped, current.Failed);
@@ -548,7 +555,7 @@ internal sealed partial class WorkroomStorage
             var source = current.Source ?? current.Drops![index].Home;
             var drop = current.Drops?[index];
             if (!Contains(source, item) || drop != null && !drop.Unchanged) { current.Failed++; continue; }
-            if (!AcceptsIdentifier(item.identifier) || !GeneralHelper.IsItemOwned(item)) { current.Skipped++; continue; }
+            if (!AcceptsBoxItem(item.identifier) || !GeneralHelper.IsItemOwned(item)) { current.Skipped++; continue; }
             // Store's busy guard is intentional. Leave the chunk lock before
             // calling that path; do not weaken it for reentrant native callbacks.
             if (CollectionProtection.Contains(item)) break;
@@ -666,7 +673,7 @@ internal sealed partial class WorkroomStorage
         if (Busy) return false;
         busy = true;
         try { action(); return true; }
-        finally { busy = false;  }
+        finally { EndCommand(); }
     }
 
     // Only the runtime's current attempt ticket may cross its own barrier.
@@ -676,7 +683,7 @@ internal sealed partial class WorkroomStorage
         if (busy || batch != null || WorkroomDriver.PlacementCommandBlocked(runtime, lease)) return false;
         busy = true;
         try { action(); return true; }
-        finally { busy = false;  }
+        finally { EndCommand(); }
     }
 
     internal bool TryRunPartCommand(PartProcessingRuntime runtime, object lease, Action action)
@@ -684,7 +691,7 @@ internal sealed partial class WorkroomStorage
         if (busy || batch != null || WorkroomDriver.PartCommandBlocked(runtime, lease)) return false;
         busy = true;
         try { action(); return true; }
-        finally { busy = false;  }
+        finally { EndCommand(); }
     }
 
     internal bool TryRunRecyclingCommand(BatchRecyclingRuntime runtime, object lease, Action action)
@@ -692,7 +699,7 @@ internal sealed partial class WorkroomStorage
         if (busy || batch != null || WorkroomDriver.RecyclingCommandBlocked(runtime, lease)) return false;
         busy = true;
         try { action(); return true; }
-        finally { busy = false;  }
+        finally { EndCommand(); }
     }
 
     internal bool TryRunAssemblyCommand(ComponentAssemblyRuntime runtime, object lease, Action action)
@@ -700,7 +707,7 @@ internal sealed partial class WorkroomStorage
         if (busy || batch != null || WorkroomDriver.AssemblyCommandBlocked(runtime, lease)) return false;
         busy = true;
         try { action(); return true; }
-        finally { busy = false;  }
+        finally { EndCommand(); }
     }
 
     internal bool TryRunMachineCommand(MachineAssemblyRuntime runtime, object lease, Action action)
@@ -708,7 +715,7 @@ internal sealed partial class WorkroomStorage
         if (busy || batch != null || WorkroomDriver.MachineCommandBlocked(runtime, lease)) return false;
         busy = true;
         try { action(); return true; }
-        finally { busy = false;  }
+        finally { EndCommand(); }
     }
 
     internal bool TryRunCollectionRoomCommand(CollectionRoomRuntime runtime, object lease, Action action)
@@ -716,7 +723,7 @@ internal sealed partial class WorkroomStorage
         if (busy || batch != null || HasMaintenanceExceptSave || WorkroomDriver.CollectionRoomCommandBlocked(runtime, lease)) return false;
         busy = true;
         try { action(); return true; }
-        finally { busy = false;  }
+        finally { EndCommand(); }
     }
 
     private bool Run(Action action, StoreBatch? transfer, object? storyLease = null)
@@ -732,34 +739,46 @@ internal sealed partial class WorkroomStorage
     {
         if (busy || batch != null || batchCustody != null || State.PendingRecords.Count != 0 ||
             CandidateCleanupPending && !runtime.RecoveringCleanup ||
-            !State.Ready || !State.SameOwner() || WorkroomDriver.CollectionRewardCommandBlocked(runtime, lease)) return false;
+            !State.Ready || WorkroomDriver.CollectionRewardCommandBlocked(runtime, lease)) return false;
         busy = true;
         try { advance(); return true; }
-        finally { busy = false;  }
+        finally { EndCommand(); }
     }
 
     // The server owner acquires its nonce before any native quote or recovery.
     // Only that exact operation may pass its own foreign-transfer barrier.
     internal bool TryRunServerRoom(ServerRoomRuntime runtime, object lease, Action action)
     {
-        if (busy || batch != null || HasMaintenanceExceptSave || !State.Ready || !State.SameOwner() ||
+        if (busy || batch != null || HasMaintenanceExceptSave || !State.Ready ||
             WorkroomDriver.ServerRoomCommandBlocked(runtime, lease)) return false;
         busy = true;
         try { action(); return true; }
-        finally { busy = false;  }
+        finally { EndCommand(); }
     }
 
     // One source operation owns this lease from its first native quote/factory
     // through publication. Its exact nonce may cross only its own source barrier.
     internal bool TryRunCollectionBusiness(CollectionBusinessRuntime runtime, object lease, Action action)
     {
-        if (busy || batch != null || HasMaintenanceExceptSave || !State.Ready || !State.SameOwner() ||
+        if (busy || batch != null || HasMaintenanceExceptSave || !State.Ready ||
             WorkroomDriver.CollectionBusinessCommandBlocked(runtime, lease)) return false;
         busy = true;
         try { action(); return true; }
-        finally { busy = false;  }
+        finally { EndCommand(); }
     }
 #endif
+
+    private void EndCommand()
+    {
+        busy = false;
+        if (batch != null || nativePlacement == null && batchCustody == null && !CandidateCleanupPending) return;
+        try { RecoverPending(); }
+        catch (Exception error)
+        {
+            Core.Log?.Error("结束失败物品交接时无法更新储物记录：" + error);
+            Notify("failed");
+        }
+    }
 
     private bool RunCore(Action action, RoomAudioRuntime? audio)
     {
@@ -768,10 +787,10 @@ internal sealed partial class WorkroomStorage
         busy = true;
         try { action(); return true; }
         catch (Exception ex)
-        { Core.Log?.Error("工作间储物操作保留未完成记录：" + ex); NotifyFrom(audio, "failed"); return false; }
+        { Core.Log?.Error("工作间储物操作失败，本次交接结束：" + ex); NotifyFrom(audio, "failed"); return false; }
         finally
         {
-            busy = false;
+            EndCommand();
 
             if (timer.ElapsedMilliseconds >= 12 && NativeGameAccess.Clock - lastSlowLog >= 5000)
             {

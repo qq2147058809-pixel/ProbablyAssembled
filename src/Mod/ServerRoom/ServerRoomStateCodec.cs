@@ -26,8 +26,9 @@ internal static class ServerRoomStateCodec
         CheckRaw(parsed);
         var value = FormalServerRoomJson.Decode<Document>(parsed);
         ServerRoomState.Validate(value);
-        if (value.Run != run || value.Slot != slot)
+        if (value.Run != run)
             throw new InvalidOperationException("机房记录不属于当前 run 或档槽。");
+        value.Slot = slot; // Preserve business history, rebind only the native save slot.
         return value;
     }
 
@@ -56,19 +57,13 @@ internal static class ServerRoomStateCodec
         }
         if (type.IsPrimitive || type == typeof(decimal) || type == typeof(string)) return;
         if (value is not JObject) throw new InvalidOperationException("机房记录缺少对象。");
-        var required = type.GetProperties().ToDictionary(property => property.Name, StringComparer.Ordinal);
+        var required = FormalServerRoomJson.Properties(type).ToDictionary(property => property.Name, StringComparer.Ordinal);
         var fields = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in ((JObject)value).Properties())
         {
             if (!fields.Add(field.Name) || !required.TryGetValue(field.Name, out var property))
                 throw new InvalidOperationException("机房字段重复或不支持：" + field.Name);
             CheckShape(field.Value, property.PropertyType);
-        }
-        // Only the paired, newly introduced collection fields may be absent in an existing 2.6 lease.
-        if (type == typeof(Lease) && !fields.Contains(nameof(Lease.CollectionSource)) &&
-            !fields.Contains(nameof(Lease.CollectionMultiplier)))
-        {
-            required.Remove(nameof(Lease.CollectionSource)); required.Remove(nameof(Lease.CollectionMultiplier));
         }
         if (fields.Count != required.Count) throw new InvalidOperationException("机房记录缺少必需字段。");
     }

@@ -139,16 +139,21 @@ namespace PCExpansion
             CapacityGB = Int(raw, "CapacityGB"), Specification = Text(raw, "Specification"), Intact = Long(raw, "Intact"),
             Current = Long(raw, "Current"), Broken = Bool(raw, "Broken"), Extra = Extra(raw, PartFields)
         };
-        private static WorkroomMachineAssembly.MachineInfo MachineFrom(JObject raw) => new WorkroomMachineAssembly.MachineInfo
+        private static WorkroomMachineAssembly.MachineInfo MachineFrom(JObject raw)
         {
-            Version = Int(raw, "Version"), Kind = Text(raw, "Kind"), Body = SnapshotFrom(Object(raw["Body"])),
-            Parts = Array(raw["Parts"]).Select(token =>
+            var result = new WorkroomMachineAssembly.MachineInfo
             {
-                var part = Object(token);
-                return new WorkroomMachineAssembly.Installed { Kind = Text(part, "Kind"), Index = Int(part, "Index"),
-                    Item = SnapshotFrom(Object(part["Item"])), Extra = Extra(part, "Kind", "Index", "Item") };
-            }).ToList(), Extra = Extra(raw, MachineFields)
-        };
+                Version = Int(raw, "Version"), Kind = Text(raw, "Kind"), Body = SnapshotFrom(Object(raw["Body"])),
+                Parts = Array(raw["Parts"]).Select(token =>
+                {
+                    var part = Object(token);
+                    return new WorkroomMachineAssembly.Installed { Kind = Text(part, "Kind"), Index = Int(part, "Index"),
+                        Item = SnapshotFrom(Object(part["Item"])), Extra = Extra(part, "Kind", "Index", "Item") };
+                }).ToList(), Extra = Extra(raw, MachineFields)
+            };
+            MachineBenchmarkRecord.ValidateStored(result);
+            return result;
+        }
         internal static JObject SnapshotToken(Snapshot value) => EncodeSnapshot(value);
         internal static JObject EncodeSnapshot(Snapshot value) => Merge(value.Extra,
             Pair("Version", value.Version), Pair("NativeTarget", value.NativeTarget), Pair("Payload", StoredJson.ParseObject(value.Payload)),
@@ -174,9 +179,9 @@ namespace PCExpansion
         internal static JObject PartToken(WorkroomComponentParts.PartInfo value) => Merge(value.Extra,
             Pair("Version", value.Version), Pair("Family", value.Family), Pair("Kind", value.Kind), Pair("Tier", value.Tier),
             Pair("CapacityGB", value.CapacityGB), Pair("Specification", value.Specification), Pair("Intact", value.Intact), Pair("Current", value.Current), Pair("Broken", value.Broken));
-        internal static JObject MachineToken(WorkroomMachineAssembly.MachineInfo value) => Merge(value.Extra,
+        internal static JObject MachineToken(WorkroomMachineAssembly.MachineInfo value) => MachineBenchmarkRecord.Include(value, Merge(value.Extra,
             Pair("Version", value.Version), Pair("Kind", value.Kind), Pair("Body", SnapshotToken(value.Body)),
-            Pair("Parts", new JArray(value.Parts.Select(part => Merge(part.Extra, Pair("Kind", part.Kind), Pair("Index", part.Index), Pair("Item", SnapshotToken(part.Item)))))));
+            Pair("Parts", new JArray(value.Parts.Select(part => Merge(part.Extra, Pair("Kind", part.Kind), Pair("Index", part.Index), Pair("Item", SnapshotToken(part.Item))))))));
         internal static JToken ToToken(object? value)
         {
             if (value == null) return JValue.CreateNull();

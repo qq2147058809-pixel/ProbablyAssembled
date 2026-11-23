@@ -26,7 +26,7 @@ internal static class JiangbaiStoryRules
     internal static double AcceptanceTarget(double reputation)
     {
         RequireFinite(reputation);
-        return Math.Min(reputation,-90d);
+        return Math.Min(reputation,-60d);
     }
     internal static void BeginAccept(State s, int day, double before)
     {
@@ -51,7 +51,7 @@ internal static class JiangbaiStoryRules
     internal static string VisitKind(State s,int day,bool eligible)
     {
         if (s.Phase is not ("new" or "holding")) return "";
-        if (s.Phase=="new" && s.LastVisitDay<1 && s.Visit.Length==0 && !eligible) return "";
+        if (s.Phase=="new" && (day < 20 || s.LastVisitDay<1 && s.Visit.Length==0 && !eligible)) return "";
         if (s.Phase=="holding" && day<s.DueDay) return "";
         return s.Phase=="new" ? "offer" : "farewell";
     }

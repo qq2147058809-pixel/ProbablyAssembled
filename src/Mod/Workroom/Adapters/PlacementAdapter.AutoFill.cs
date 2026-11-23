@@ -13,8 +13,7 @@ internal sealed partial class PlacementAdapter
             State.Epoch != plan.Epoch || State.Revision != plan.Revision ||
             plan.Added.Any(placement => !ReferenceEquals(State.Find(placement.Record.Id), placement.Record))) return false;
         if (!runtime.Publish(plan.Prepared)) return false;
-        try { driver.Storage.NotifyText(AutoFillPlanner.Text("applied", plan.Added.Count)); }
-        catch (Exception error) { runtime.Report("feedback", error); }
+        OperationNotices.Feedback(() => driver.Storage.NotifyText(AutoFillPlanner.Text("applied", plan.Added.Count)));
         return true;
     }
 }

@@ -32,7 +32,7 @@ internal static class CollectionShopsState
     {
         if (value.Version != 1 || value.Purchases == null || value.Visit == null || value.VisitDay < -1 ||
             value.Visit.Length == 0 && (value.VisitDay != -1 || value.Queued) ||
-            value.Visit.Length != 0 && (!Guid.TryParseExact(value.Visit, "N", out var visit) || visit == Guid.Empty || !CollectionShopRules.VisitDue(value.VisitDay)))
+            value.Visit.Length != 0 && (!Guid.TryParseExact(value.Visit, "N", out var visit) || visit == Guid.Empty || (value.VisitDay != 45 && !CollectionShopRules.VisitDue(value.VisitDay))))
             throw new InvalidOperationException("收藏商店来访凭据无效。");
         var slugs = new HashSet<string>(StringComparer.Ordinal);
         var receipts = new HashSet<string>(StringComparer.Ordinal);

@@ -40,14 +40,20 @@ internal static class ServerRoomTradeMath
     }
     internal static long ParseUnits(string input)
     {
-        if (input == null) throw new InvalidOperationException("请输入交易数量。");
+        if (!TryParseUnits(input, out var units, out var reason)) throw new InvalidOperationException(reason);
+        return units;
+    }
+    internal static bool TryParseUnits(string? input, out long units, out string reason)
+    {
+        units = 0;
+        reason = "数量须为正数，最多四位小数（0.0001枚步长）。";
+        if (input == null) { reason = "请输入交易数量。"; return false; }
         var text = input.Trim(); var dot = text.IndexOf('.');
         if (text.Length == 0 || text.Length > 24 || text.Any(c => c != '.' && (c < '0' || c > '9')) ||
             dot == 0 || dot >= 0 && (dot != text.LastIndexOf('.') || text.Length - dot is < 2 or > 5) ||
             !decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quantity) ||
-            quantity <= 0 || quantity > long.MaxValue / 1000000m)
-            throw new InvalidOperationException("数量须为正数，最多四位小数（0.0001枚步长）。");
-        return checked((long)(quantity * 1000000m));
+            quantity <= 0 || quantity > long.MaxValue / 1000000m) return false;
+        units = (long)(quantity * 1000000m); reason = ""; return true;
     }
     internal static TradeQuote Preview(ServerRoomState.Document source, int index, long units, bool buy,
         CollectionBenefits.Snapshot? benefits = null, long collectionRevision = -1)

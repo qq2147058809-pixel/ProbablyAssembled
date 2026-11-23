@@ -4,6 +4,26 @@ namespace PCExpansion;
 
 internal sealed partial class PlacementAdapter
 {
+    internal bool InstallEquipment(PlacementRuntime runtime, GameItem machine, WorkroomStorageState.Record record, long epoch)
+    {
+        if (!Available(epoch) || !driver.CanUseBatchService(machine) || !NativeInventoryAccess.CanTransfer(machine) ||
+            !ReferenceEquals(State.Find(record.Id), record)) return false;
+        var candidate = WorkroomItemCodec.Restore(record.Item);
+        var delivered = false;
+        try
+        {
+            var bay = ProductionCycleDashboard.EquipmentBay(machine, candidate.Root);
+            var marker = bay.TryFindOneValidInventorySlot(candidate.Root);
+            if (marker != null && marker.IsValid() && marker.targetItem == null)
+                delivered = driver.Storage.DeliverPlacement(runtime, record, candidate, marker, machineTarget: machine);
+            return delivered;
+        }
+        finally
+        {
+            if (!delivered && !candidate.Cleaned && !driver.Storage.PlacementOwnsCandidate(candidate))
+                WorkroomItemCodec.Destroy(candidate);
+        }
+    }
     internal bool ReturnToShop(PlacementRuntime runtime, string id, long epoch)
     {
         if (!WorkroomNativeContext.InventoryTransferAllowed() || !Available(epoch)) return false;

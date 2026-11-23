@@ -136,6 +136,9 @@ internal static class ComponentCatalog
         spec.Tier >= 5 || (spec.Tier == 4 &&
             (spec.Owner.Tag == GpuTag || spec.Owner.Tag == CpuTag));
 
+    internal static bool IsHighContrabandEligible(Item spec) =>
+        spec.Tier == 5 && (spec.Owner.Tag == CpuTag || spec.Owner.Tag == GpuTag);
+
     internal static bool IsDedicatedMachine(string? identifier)
     {
         if (identifier == null) return false;

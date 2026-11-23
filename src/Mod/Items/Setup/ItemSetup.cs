@@ -13,7 +13,8 @@ internal static class ItemSetup
     {
         var result = new Dictionary<string, ItemDefinition>(StringComparer.Ordinal);
         void Add(IEnumerable<ItemDefinition> group) { foreach (var definition in group) result.Add(definition.Id, definition); }
-        Add(ComponentItemDefinitions.All()); Add(HardwareItemDefinitions.All());
+        Add(ComponentItemDefinitions.All()); Add(HardwareItemDefinitions.All()); Add(BatchServiceMachine.Definitions());
+        Add(ProductionSupplyItems.Definitions()); Add(ProductionCycleMachine.Definitions());
         Add(CollectionItemDefinitions.All()); Add(NpcItemDefinitions.All());
         return result;
     }
@@ -44,8 +45,6 @@ internal static class ItemSetup
         var definition = Require(Core.Clean(item.identifier));
         foreach (var attachment in definition.Attachments) attachment.Attach(item, true);
     }
-    internal static void PresentationFailed(GameItem item, Exception error) =>
-        Core.Log?.Warning("物品显示刷新未完成，原物保留且不重放业务：" + item.identifier + "；" + error);
     internal static IDisposable EnterRehydration() { restoring++; return new RestoreScope(); }
     private sealed class RestoreScope : IDisposable
     {

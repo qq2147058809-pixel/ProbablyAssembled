@@ -60,9 +60,13 @@ internal static class AutoFillSolver
     private sealed class Budget
     {
         internal int Remaining = 180000;
-        internal void Step() { if (--Remaining < 0) throw new SearchLimit(); }
+        internal bool Limit;
+        internal bool Step()
+        {
+            if (Remaining > 0) { Remaining--; return true; }
+            Limit = true; return false;
+        }
     }
-    private sealed class SearchLimit : Exception { }
     internal static bool Allowed(Item item, Options o) => item.Minimum == 0 || item.Minimum >= o.Minimum && item.Maximum <= o.Maximum;
     private static Choice? Join(Choice a, Choice b, bool machine)
     {
@@ -90,7 +94,7 @@ internal static class AutoFillSolver
         var key = State(c, o, ramComponent, psuComponent, vramDone, ramDone, diskDone);
         if (!table.TryGetValue(key, out var old) || Better(c, old, o, ramComponent, psuComponent)) table[key] = c;
     }
-    private static List<Choice> SelectGroup(Group group, Options o, bool machine, bool ramComponent, bool psuComponent, Budget budget)
+    private static List<Choice> SelectGroup(Group group, Options o, bool machine, bool ramComponent, bool psuComponent, Budget budget, Action<Choice>? complete)
     {
         Choice? start = new();
         foreach (var item in group.Fixed)
@@ -103,6 +107,7 @@ internal static class AutoFillSolver
         if (free < 0) return new();
         var levels = Enumerable.Range(0, free + 1).Select(_ => new Dictionary<Key, Choice>()).ToArray();
         Keep(levels[0], start!, o, ramComponent, psuComponent);
+        if (group.Fixed.Count >= group.Required) complete?.Invoke(start!);
         // Only equivalent facts can be collapsed; retain enough real identities for all slots.
         var items = group.Available.Where(i => Allowed(i, o)).GroupBy(i =>
             (i.Minimum, i.Maximum, i.RamTier, i.Vram, i.Ram, i.Disk, i.Watts))
@@ -112,9 +117,15 @@ internal static class AutoFillSolver
         for (var count = free - 1; count >= 0; count--)
         foreach (var previous in levels[count].Values)
         {
-            budget.Step();
+            if (!budget.Step()) return new();
             var candidate = Join(previous, Unit(item, true), machine);
-            if (candidate != null) Keep(levels[count + 1], candidate, o, ramComponent, psuComponent);
+            if (candidate != null)
+            {
+                // Only a whole required layer can be a single-group complete plan.
+                // Do not mutate Missing after this candidate enters a keyed level.
+                if (group.Fixed.Count + count + 1 >= group.Required) complete?.Invoke(candidate);
+                Keep(levels[count + 1], candidate, o, ramComponent, psuComponent);
+            }
         }
         var result = new List<Choice>();
         for (var count = 0; count <= free; count++)
@@ -170,39 +181,50 @@ internal static class AutoFillSolver
         if (options.Minimum < 1 || options.Maximum > 5 || options.Minimum > options.Maximum ||
             options.Vram < 0 || options.Ram < 0 || options.Disk < 0) throw new ArgumentException("Invalid auto-fill options");
         var budget = new Budget();
-        try
+        Choice? complete = null;
+        void RememberComplete(Choice candidate)
         {
-            var prepared = groups.Select(g => SelectGroup(g, options, machine, ramComponent, psuComponent, budget)).ToArray();
-            Choice? Search(bool fullOnly)
-            {
-                var states = new Dictionary<Key, Choice>(); Keep(states, new(), options, ramComponent, psuComponent);
-                for (var index = 0; index < groups.Count; index++)
-                {
-                    var choices = prepared[index].Where(c => !fullOnly || c.Missing == 0).ToArray();
-                    var remaining = groups.Skip(index + 1).SelectMany(g => g.Fixed.Concat(g.Available)).ToArray();
-                    var vramDone = !remaining.Any(i => i.Vram > 0); var ramDone = !remaining.Any(i => i.Ram > 0);
-                    var diskDone = !remaining.Any(i => i.Disk > 0);
-                    var next = new Dictionary<Key, Choice>();
-                    foreach (var previous in states.Values)
-                    foreach (var choice in choices)
-                    {
-                        budget.Step();
-                        var merged = Join(previous, choice, machine);
-                        if (merged != null && (!(ramComponent || psuComponent) || Tier(merged, ramComponent, psuComponent) <= options.Maximum))
-                            Keep(next, merged, options, ramComponent, psuComponent, vramDone, ramDone, diskDone);
-                    }
-                    states = next;
-                    if (states.Count == 0) return null;
-                }
-                Choice? winner = null;
-                foreach (var c in states.Values)
-                    if (winner == null || Better(c, winner, options, ramComponent, psuComponent)) winner = c;
-                return winner;
-            }
-            var best = Search(true);
-            if (best == null || !Complete(best, options, ramComponent, psuComponent)) best = Search(false);
-            return new Result { Choice = best, Complete = best != null && Complete(best, options, ramComponent, psuComponent) };
+            if (Complete(candidate, options, ramComponent, psuComponent) &&
+                (complete == null || Better(candidate, complete, options, ramComponent, psuComponent))) complete = candidate;
         }
-        catch (SearchLimit) { return new Result { Limit = true }; }
+        var prepared = new List<Choice>[groups.Count];
+        for (var index = 0; index < groups.Count; index++)
+        {
+            prepared[index] = SelectGroup(groups[index], options, machine, ramComponent, psuComponent, budget,
+                groups.Count == 1 ? RememberComplete : null);
+            // A group is a whole plan only for the single-group problem above.
+            if (budget.Limit) return new Result { Limit = true, Choice = complete, Complete = complete != null };
+        }
+        Choice? Search(bool fullOnly)
+        {
+            var states = new Dictionary<Key, Choice>(); Keep(states, new(), options, ramComponent, psuComponent);
+            for (var index = 0; index < groups.Count; index++)
+            {
+                var choices = prepared[index].Where(c => !fullOnly || c.Missing == 0).ToArray();
+                var remaining = groups.Skip(index + 1).SelectMany(g => g.Fixed.Concat(g.Available)).ToArray();
+                var vramDone = !remaining.Any(i => i.Vram > 0); var ramDone = !remaining.Any(i => i.Ram > 0);
+                var diskDone = !remaining.Any(i => i.Disk > 0);
+                var next = new Dictionary<Key, Choice>();
+                foreach (var previous in states.Values)
+                foreach (var choice in choices)
+                {
+                    if (!budget.Step()) return null;
+                    var merged = Join(previous, choice, machine);
+                    if (merged == null || (ramComponent || psuComponent) && Tier(merged, ramComponent, psuComponent) > options.Maximum) continue;
+                    if (index == groups.Count - 1) RememberComplete(merged);
+                    Keep(next, merged, options, ramComponent, psuComponent, vramDone, ramDone, diskDone);
+                }
+                states = next;
+                if (states.Count == 0) return null;
+            }
+            Choice? winner = null;
+            foreach (var c in states.Values)
+                if (winner == null || Better(c, winner, options, ramComponent, psuComponent)) winner = c;
+            return winner;
+        }
+        var best = Search(true);
+        if (!budget.Limit && (best == null || !Complete(best, options, ramComponent, psuComponent))) best = Search(false);
+        if (budget.Limit) best = complete;
+        return new Result { Choice = best, Complete = best != null && Complete(best, options, ramComponent, psuComponent), Limit = budget.Limit };
     }
 }

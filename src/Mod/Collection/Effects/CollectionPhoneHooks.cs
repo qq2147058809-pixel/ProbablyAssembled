@@ -31,8 +31,7 @@ internal static class CollectionPhoneHooks
         {
             var owner = Find(__0)?.Owner;
             if (owner == null) return;
-            try { owner.Begin(__instance, __0); }
-            catch (Exception error) { Report(error); }
+            owner.Begin(__instance, __0);
         }
     }
 
@@ -59,11 +58,11 @@ internal static class CollectionPhoneHooks
         {
             if (__state != null)
                 try { __state.StopFinished(__instance, __runOriginal, __exception); }
-                catch (Exception error) { Report(error); }
+                catch (Exception error) { return __exception == null ? error : new AggregateException(__exception, error); }
             return __exception;
         }
     }
 
     private static void Report(Exception error)
-    { try { Core.Log?.Warning("0512电话回调失败：" + error.Message); } catch { } }
+    { Core.Log?.Warning("0512电话回调失败：" + error.Message); }
 }

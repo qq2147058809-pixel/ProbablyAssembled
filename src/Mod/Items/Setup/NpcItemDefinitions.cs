@@ -14,14 +14,16 @@ internal static class NpcItemDefinitions
 
     private static readonly ItemAttachment[] documents = { new NpcPresentationAttachment() };
     private static readonly ItemAttachment[] guide = { new GuideAttachment(), new NpcPresentationAttachment() };
-    private static readonly ItemAttachment[] sign = { new ShowcaseAttachment(), new NpcPresentationAttachment() };
+    internal static readonly OwnedShopItemAttachment ComputerSignOwnership = new(ComputerSignId);
+    private static readonly ItemAttachment[] sign = { new ShowcaseAttachment(), new NpcPresentationAttachment(), ComputerSignOwnership };
     private static readonly ItemAttachment[] box = { new SeizureContainerAttachment(), new NpcPresentationAttachment() };
     internal static IEnumerable<ItemDefinition> All()
     {
         yield return new ItemDefinition(NpcItemDefinitions.ContactCardId, "handnote", (item, _) => InitializeDocument(item, NpcItemDefinitions.ContactCardId, 50, 2, 1), documents);
         yield return new ItemDefinition(MysteriousContactCard.Id, "handnote", (item, _) => InitializeDocument(item, MysteriousContactCard.Id, 50, 1, 2), documents);
         yield return new ItemDefinition(NpcItemDefinitions.ComputerSignId, "sign_food", (item, _) => InitializeSign(item), sign);
-        yield return new ItemDefinition(ComputerManual.Id, "water_guide", (item, _) => InitializeGuide(item), guide, nativeNew: false);
+        foreach (var id in HandbookIds.NewEditions)
+            yield return new ItemDefinition(id, "water_guide", (item, _) => InitializeGuide(item, id), guide, nativeNew: false);
         yield return new ItemDefinition(SeizureBoxes.LargeId, "common_electronic", (item, _) => InitializeBox(item, true), box);
         yield return new ItemDefinition(SeizureBoxes.SmallId, "common_electronic", (item, _) => InitializeBox(item, false), box);
     }
@@ -32,9 +34,9 @@ internal static class NpcItemDefinitions
         item.RemoveAllGameItemType(); item.SetGameItemType("DOCUMENT");
         RefreshPresentation(item);
     }
-    private static void InitializeGuide(GameItem item)
+    private static void InitializeGuide(GameItem item, string id)
     {
-        InitializeDocument(item, ComputerManual.Id, 25, 2, 3);
+        InitializeDocument(item, id, 25, 2, 3);
         item.EnableTag("IMPORTANT_TAG", false); item.EnableTag("GUIDE_PAPER_TAG", false);
     }
     private static void InitializeSign(GameItem item)
@@ -68,9 +70,15 @@ internal static class NpcItemDefinitions
             case NpcItemDefinitions.ComputerSignId:
                 name = LanguageText.Get("text.224f4a634028"); description = LanguageText.Get("text.01fc8dc622e5");
                 flavor = LanguageText.Get("text.2fe62616a758"); sprite = NpcItemDefinitions.ComputerSignSpriteKey; break;
-            case ComputerManual.Id:
-                name = LanguageText.Get("manual.item.name"); description = LanguageText.Get("manual.item.description");
-                flavor = string.Empty; sprite = ComputerManual.SpriteKey; break;
+            case HandbookIds.Assembly:
+                name = LanguageText.Get("handbook.a.name"); description = LanguageText.Get("handbook.a.description");
+                flavor = string.Empty; sprite = id; break;
+            case HandbookIds.Server:
+                name = LanguageText.Get("handbook.b.name"); description = LanguageText.Get("handbook.b.description");
+                flavor = string.Empty; sprite = id; break;
+            case HandbookIds.Machine:
+                name = LanguageText.Get("handbook.c.name"); description = LanguageText.Get("handbook.c.description");
+                flavor = string.Empty; sprite = id; break;
             case SeizureBoxes.LargeId:
             case SeizureBoxes.SmallId:
                 var large = id == SeizureBoxes.LargeId;

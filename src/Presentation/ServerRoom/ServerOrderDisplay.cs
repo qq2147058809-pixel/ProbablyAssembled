@@ -41,15 +41,18 @@ internal static class ServerOrderDisplay
         internal int HighestTier { get; }
         internal bool Enabled { get; }
         internal bool ComponentUnlocked { get; }
+        internal bool DirectedUnlocked { get; }
         internal int Today { get; }
         internal int CatalogDay { get; }
         internal IReadOnlyList<Order> Orders { get; }
         internal IReadOnlyList<Model> Catalog { get; }
         internal Snapshot(bool ready, string? error, long revision, int limit, int highestTier,
-            bool enabled, bool componentUnlocked, int today, int catalogDay, IEnumerable<Order> orders, IEnumerable<Model> catalog)
+            bool enabled, bool componentUnlocked, bool directedUnlocked, int today, int catalogDay,
+            IEnumerable<Order> orders, IEnumerable<Model> catalog)
         {
             Ready = ready; Error = error; Revision = revision; Limit = limit; HighestTier = highestTier;
-            Enabled = enabled; ComponentUnlocked = componentUnlocked; Today = today; CatalogDay = catalogDay;
+            Enabled = enabled; ComponentUnlocked = componentUnlocked; DirectedUnlocked = directedUnlocked;
+            Today = today; CatalogDay = catalogDay;
             Orders = Array.AsReadOnly(orders.ToArray()); Catalog = Array.AsReadOnly(catalog.ToArray());
         }
         internal bool CanChoose(bool unlocked, bool available, bool hasReplacement) =>

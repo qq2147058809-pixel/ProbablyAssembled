@@ -261,14 +261,28 @@ internal static class ServerRoomEconomy
         { a.MaintenanceCash = MaintenanceFee(item.Tier); a.MaintenanceMaterials = MaintenanceMaterials(item.Tier); });
         return CheckedChange(next, -MaintenanceFee(item.Tier));
     }
+    internal static string LeaseRefusal(ServerRoomState.Document source, MachineFact machine, int days, int currentDay,
+        CollectionBenefits.Snapshot? benefits = null)
+    {
+        if (!source.Enabled) return "机房尚未启用。";
+        if (days is not (3 or 5 or 7)) return "租期仅允许三、五、七日。";
+        if (currentDay < 0 || source.Market.QuoteDay != currentDay || source.Network.Day != currentDay ||
+            source.LastSettledDay != null && source.LastSettledDay != currentDay) return "租约报价日期已变化。";
+        if (machine.Kind != "server" || !machine.CanRun || source.Leases.Any(l => l.RecordId == machine.RecordId))
+            return "服务器不可运行或仍在出租中。";
+        if (!Fits(source, source.Leases.Sum(l => l.Watts) + machine.Watts, benefits)) return "供电或散热不足以承诺新租约。";
+        var multiplier = (benefits?.NewContractGrossBonusPercent ?? 0) == 5 ? 1.05m : 1m;
+        var net = ServerRoomLeaseContract.Gross(machine.EffectiveCompute, days, multiplier) -
+            ServerRoomMiningModel.ElectricityCost(machine.Watts, source.Network.ElectricityFactor) * days;
+        return net < 1m ? "租约净收入不足1。" : "";
+    }
+
     internal static LeaseQuote QuoteLease(ServerRoomState.Document source, MachineFact machine, int days, int currentDay,
         CollectionBenefits.Snapshot? benefits = null, string collectionSource = "")
     {
-        RequireEnabled(source); RequireFact(source, machine); RequireCurrentDay(source, currentDay);
-        if (machine.Kind != "server" || !machine.CanRun || source.Leases.Any(l => l.RecordId == machine.RecordId))
-            throw new InvalidOperationException("服务器不可运行或仍在出租中。");
-        if (!Fits(source, source.Leases.Sum(l => l.Watts) + machine.Watts, benefits))
-            throw new InvalidOperationException("供电或散热不足以承诺新租约。");
+        RequireFact(source, machine);
+        var refusal = LeaseRefusal(source, machine, days, currentDay, benefits);
+        if (refusal.Length != 0) throw new InvalidOperationException(refusal);
         if ((benefits?.NewContractGrossBonusPercent ?? 0) == 5 ? !Guid.TryParseExact(collectionSource, "N", out _) : collectionSource != "")
             throw new InvalidOperationException("租约收藏加成来源不一致。");
         var quote = new LeaseQuote(machine, days, currentDay, source.Network.ElectricityFactor, collectionSource);
@@ -337,7 +351,9 @@ internal static class ServerRoomEconomy
                 fact.Watts != lease.Watts || lease.StartedDay > fromDay || lease.DueDay - fromDay != lease.RemainingDays)
                 throw new InvalidOperationException("出租期间机器配置或租约日期变化。");
         }
-        var plan = Plan(source, machines, availableCash, true, benefits);
+        var plan = PlanCore(source, facts, Math.Max(0, availableCash), true, 0,
+            source.Maintenance.ToDictionary(m => m.UniqueId, m => m.Health), source.Network.ElectricityFactor,
+            benefits ?? CollectionBenefits.Empty);
         var next = ServerRoomState.Advance(source); var fresh = new long[5];
         // Publish all dates together before adding next-day cash entries.
         next.Market = CloneMarket(marketAfter); next.LastSettledDay = toDay;
@@ -414,10 +430,10 @@ internal static class ServerRoomEconomy
                 long lo = 1, hi = quantity;
                 while (lo < hi)
                 {
-                    var mid = lo + (hi - lo) / 2; var enough = false;
-                    try { enough = ServerRoomTradeMath.Preview(next, index, mid, false, frozen).CashDelta >= required; }
-                    catch (InvalidOperationException) { }
-                    if (enough) hi = mid; else lo = mid + 1;
+                    var mid = lo + (hi - lo) / 2;
+                    var proceeds = ServerRoomTradeProtocol.SellCandidateCash(next.Market.Prices[index],
+                        ServerRoomTradeMath.Depth(index), mid, coin.DailyNetMicro, ServerRoomTradeMath.FeeRate(frozen));
+                    if (proceeds >= required) hi = mid; else lo = mid + 1;
                 }
                 quantity = lo; quote = ServerRoomTradeMath.Preview(next, index, quantity, false, frozen);
             }

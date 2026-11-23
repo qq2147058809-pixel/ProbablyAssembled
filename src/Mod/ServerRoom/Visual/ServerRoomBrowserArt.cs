@@ -77,25 +77,8 @@ internal static class ServerRoomBrowserArt
             }
             pixels[(size - 1 - y) * size + x] = new Color(1, 1, 1, alpha);
         }
-        var texture = textures[index] = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        try
-        {
-            texture.name = "PCExpansion.WebIcon." + icon;
-            texture.filterMode = FilterMode.Bilinear; texture.wrapMode = TextureWrapMode.Clamp;
-            texture.SetPixels(pixels); texture.Apply(false, true);
-            icons[index] = Sprite.Create(texture, new Rect(0, 0, size, size), new Vector2(.5f, .5f),
-                100, 0, SpriteMeshType.FullRect, Vector4.zero);
-            icons[index]!.name = texture.name;
-            UnityEngine.Object.DontDestroyOnLoad(texture); UnityEngine.Object.DontDestroyOnLoad(icons[index]);
-            return icons[index]!;
-        }
-        catch (Exception creationFailure)
-        {
-            try { ReleaseAt(index); }
-            catch (Exception cleanupFailure)
-            { throw new AggregateException("机房图标创建失败，原资源仍待清理。", creationFailure, cleanupFailure); }
-            throw;
-        }
+        return ServerRoomIconAssets.Create(pixels, size, "PCExpansion.WebIcon." + icon, FilterMode.Bilinear,
+            icons, textures, index, () => ReleaseAt(index));
     }
 
 
@@ -126,5 +109,31 @@ internal static class ServerRoomBrowserArt
             textures[index] = null;
         });
         cleanup.ThrowIfFailed();
+    }
+}
+
+// Both bounded icon caches retain partially created native references until
+// cleanup succeeds. Creation/cleanup failure is propagated, never hidden.
+internal static class ServerRoomIconAssets
+{
+    internal static Sprite Create(Color[] pixels, int size, string name, FilterMode filter,
+        Sprite?[] sprites, Texture2D?[] textures, int index, Action release)
+    {
+        var texture = textures[index] = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        try
+        {
+            texture.name = name; texture.filterMode = filter; texture.wrapMode = TextureWrapMode.Clamp;
+            texture.SetPixels(pixels); texture.Apply(false, true);
+            var sprite = sprites[index] = Sprite.Create(texture, new Rect(0, 0, size, size), new Vector2(.5f, .5f),
+                100, 0, SpriteMeshType.FullRect, Vector4.zero);
+            sprite.name = name;
+            UnityEngine.Object.DontDestroyOnLoad(texture); UnityEngine.Object.DontDestroyOnLoad(sprite);
+            return sprite;
+        }
+        catch
+        {
+            release();
+            throw;
+        }
     }
 }

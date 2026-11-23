@@ -29,10 +29,9 @@ internal sealed class ModEnvironment
     private ModHost? host;
     private GameObject? hostRoot;
     private IModPreferenceGroup? audioPreferences;
-    private bool initialized, cleanupPending, language, perks, driverStarted, hooks, audioLabels, audioAssets, hostReleased;
-    private CommandData? statusCommand;
-    private string? lastBarrierMessage;
+    private bool initialized, cleanupPending, language, perks, driverStarted, hooks, audioLabels, audioAssets, hostReleased, waterLocale;
 #if FORMAL_DIAGNOSTICS
+    private CommandData? statusCommand;
     private NativeAcceptanceCommands? diagnostics;
 #endif
     internal bool CleanupPending => cleanupPending;
@@ -60,7 +59,7 @@ internal sealed class ModEnvironment
         ModRuntime.Configure(new NativeLog(log), new NativePreferences(config), new ModPaths(folder, Path.GetDirectoryName(config.FilePath)!));
         NativeGameAccess.ValidateBindings();
         ValidateWorkroomPatches();
-        StoryContent.Initialize(ModRuntime.Paths.Stories, message => Core.Log?.Warning(message));
+        StoryContent.Initialize();
         var preferences = ModRuntime.Preferences.CreateCategory("PCExpansion", LanguageText.Get("preferences.category"));
         ModRuntime.DebugLogging = preferences.CreateEntry("DebugLogging", false,
             LanguageText.Get("preferences.debug.name"), LanguageText.Get("preferences.debug.description"));
@@ -80,9 +79,10 @@ internal sealed class ModEnvironment
         audioAssets = true;
         driver.RoomAudio.Attach();
         driver.SaveSession.Activate();
+        audioLabels = true; LanguageText.LanguageChanged += RefreshPreferenceLabels;
+        waterLocale = true; WaterDisplayLocaleSync.Attach();
         language = true; LanguageText.SetOwnerEnabled(true);
         perks = true; StartingPerks.Register();
-        audioLabels = true; LanguageText.LanguageChanged += RefreshPreferenceLabels;
         driverStarted = true; driver.Enable();
         hooks = true;
         ModHook.OnModItemDirectoryInit += Register;
@@ -91,35 +91,15 @@ internal sealed class ModEnvironment
         ModHook.OnGameLoadedLate += LoadedLate;
 #if FORMAL_DIAGNOSTICS
         diagnostics!.Enable();
-#endif
         statusCommand = new LambdaCommandData((Func<string>)Status, "pce-r04-status", "只读显示完整内部候选接入状态。");
         if (!QuantumConsoleProcessor.TryAddCommand(statusCommand))
         { statusCommand = null; throw new InvalidOperationException("正式状态命令已占用。"); }
+#endif
         host.StartProcessing();
         Log("正式入口及保存事务校验已启用。");
     }
 
-    internal bool TransactionsReady()
-    {
-        if (!WorkroomDriver.RecoverProcessing() || !WorkroomDriver.RecoverRepairPublication() || driver?.StartingGifts.Pending == true) return false;
-        try
-        {
-#if FORMAL_DIAGNOSTICS
-            diagnostics?.Recover();
-            if (diagnostics?.Pending == true) return false;
-#endif
-            return !driver!.Storage.Pending
-#if FORMAL_DIAGNOSTICS
-                && diagnostics?.CashPending != true
-#endif
-                ;
-        }
-        catch (Exception error)
-        {
-            if (lastBarrierMessage != error.Message) { lastBarrierMessage = error.Message; Log("保存/切档屏障保留：" + error.Message); }
-            return false;
-        }
-    }
+    internal bool TransactionsReady() => driver?.Storage.Busy != true;
 
 
     // Called after preflight accepts retirement, or after a failed initialization/enable.
@@ -129,8 +109,6 @@ internal sealed class ModEnvironment
 #if FORMAL_DIAGNOSTICS
         diagnostics?.PrepareRelease();
 #endif
-        if (!WorkroomDriver.RecoverProcessing() || driver?.CollectionRewards.BeforeSessionChange() == false || driver?.Storage.BeforeSessionChange() == false)
-            throw new InvalidOperationException("处理或奖励事务原凭据未决，不能释放有效环境。");
         cleanupPending = true;
         host?.StopProcessing();
         // Driver.Release ends its original source context while admission is
@@ -149,16 +127,20 @@ internal sealed class ModEnvironment
         });
 #if FORMAL_DIAGNOSTICS
         cleanup.Run("environment.diagnostics", () => diagnostics?.Release());
-#endif
         cleanup.Run("environment.status", () => { if (statusCommand != null) { QuantumConsoleProcessor.TryRemoveCommand(statusCommand); statusCommand = null; } });
+#endif
         cleanup.Run("environment.perks", () => { if (perks) { StartingPerks.Unregister(); perks = false; } });
         cleanup.Run("environment.language-event", () => { if (audioLabels) { LanguageText.LanguageChanged -= RefreshPreferenceLabels; audioLabels = false; } });
         cleanup.Run("environment.audio-assets", () => { if (audioAssets) { driver!.RoomAudio.Release(); audioAssets = false; } });
+        cleanup.Run("environment.water-locale", () => { if (waterLocale) { WaterDisplayLocaleSync.Detach(); waterLocale = false; } });
         cleanup.Run("environment.language", () => { if (language) { LanguageText.SetOwnerEnabled(false); language = false; } });
         cleanup.Run("environment.catalog", catalog.Unregister);
         cleanup.Run("environment.font", font.Restore);
         cleanup.Run("environment.host-coroutines", () => { if (host != null && !hostReleased) { host.Release(); hostReleased = true; } });
         cleanup.ThrowIfFailed();
+        // Retained UI may still use borrowed fallback fonts after a failed
+        // cleanup. Retire our additions only once every view has released.
+        UiFonts.Release();
         // Never destroy the root while a view/input owner still needs explicit cleanup.
         if (hostRoot != null) { ModHost.DestroyRoot(hostRoot); hostRoot = null; host = null; }
         driver?.SaveSession.Deactivate();
@@ -168,6 +150,9 @@ internal sealed class ModEnvironment
 
     private void RefreshPreferenceLabels()
     {
+        audioPreferences!.DisplayName = LanguageText.Get("preferences.category");
+        ModRuntime.DebugLogging!.DisplayName = LanguageText.Get("preferences.debug.name");
+        ModRuntime.DebugLogging.Description = LanguageText.Get("preferences.debug.description");
         driver!.RoomAudio.RefreshLabels();
         ServerRoomBrowserTheme.RefreshLabels();
     }
@@ -190,24 +175,25 @@ internal sealed class ModEnvironment
     }
     private void LoadedLate()
     {
-        try
-        {
-            var owner = driver!.SaveSession.RequireCurrent();
-            driver.SessionReady(owner);
+        var owner = driver!.SaveSession.RequireCurrent();
+        try { driver.SessionReady(owner); }
+        catch (Exception error) { driver.SaveSession.Failed("模组会话接入", error); }
 #if FORMAL_DIAGNOSTICS
-            diagnostics?.OnLoaded(owner);
+        diagnostics?.OnLoaded(owner);
 #endif
-            Log("工作间已绑定实际存档会话；原物保管保持。");
-        }
-        catch (Exception error) { Log("加载后接入停止；原文保留：" + error); }
+        Log("工作间已绑定实际存档会话；原物保管保持。");
     }
+#if FORMAL_DIAGNOSTICS
     private string Status()
     {
         font.Apply();
-        var text = "正式启用=" + entryEnabled() + "；工厂=" + catalog.Ready + "/" + catalog.Count + "；" + driver!.SaveSession.Status +
-            "；工作间=" + (driver?.Storage.Ready == true) + "；机房=" + (driver?.ServerRoom.Ready == true) + "；收藏=" + (WorkroomDriver.Current?.CollectionEffects.Current.Ready == true);
+        var owner = driver!;
+        var active = owner.Enabled && owner.SessionAdmissionFailure == null;
+        var text = "正式启用=" + entryEnabled() + "；工厂=" + catalog.Ready + "/" + catalog.Count + "；" + owner.SaveSession.Status +
+            "；工作间=" + (active && owner.Storage.Ready) + "；机房=" + (active && owner.ServerRoom.Ready) + "；收藏=" + (active && owner.CollectionEffects.Current.Ready);
         Log(text); return text;
     }
+#endif
     private void Log(string message) => log.Log("[PCExpansion] " + message);
     private static void ValidateWorkroomPatches()
     {

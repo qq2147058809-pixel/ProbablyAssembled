@@ -84,6 +84,26 @@ namespace PCExpansion
             return BoundWriter.PrepareExternalPublication(plan, epoch, backendRevision, storage);
         }
 
+        internal void RegisterCollectionsForSave(CollectionLedger.Document collection, long epoch, long revision)
+        {
+            var proof = PrepareExternalCollectionReplacement(Items, collection, epoch, revision);
+            bool CurrentPublication() => proof.AppliedAfter && SameOwner() && Epoch == proof.Epoch &&
+                ReferenceEquals(writer, proof.Writer) && proof.Writer.Revision == proof.WriterRevision &&
+                backendRevision == proof.WriterRevision && ReferenceEquals(document, proof.AfterDocument) &&
+                proof.Writer.IsManagedView(proof.AfterDocument);
+            try
+            {
+                storage.ApplyExternalPublication(proof);
+                if (CurrentPublication()) BusinessRuntime.Wake();
+            }
+            catch (Exception error) when (CurrentPublication())
+            {
+                Core.Log?.Warning("收藏首次登记已发布，保存时通知失败：" + error);
+                return;
+            }
+            if (!CurrentPublication()) throw new InvalidOperationException("收藏登记通知期间会话或储物记录变化。");
+        }
+
         // Completion is admitted by the actual Storage receipt, never by a
         // caller-supplied "ignore pending" flag. Other reservations stay sealed.
         internal FormalStoragePublication PreparePlacementCompletion(
@@ -154,8 +174,7 @@ namespace PCExpansion.FormalR02
         internal CashRepairOutcome InspectForwardPublication(PCExpansion.FormalStoragePublication proof)
         {
             if (!ReferenceEquals(proof.Writer, this) || !ReferenceEquals(proof.Owner, owner) ||
-                !ReferenceEquals(PCExpansion.NativeGameAccess.ExistingStore, owner) ||
-                !(NativeSaveHooks.Active?.Current(proof.Owner) == true) || run != proof.Run || slot != proof.Slot ||
+                run != proof.Run || slot != proof.Slot ||
                 proof.Owner.runID != proof.Run || proof.Owner.saveSlotId != proof.Slot)
                 return CashRepairOutcome.Unknown;
             if (ReferenceEquals(managedView, proof.AfterDocument)) return CashRepairOutcome.Committed;

@@ -14,9 +14,10 @@ internal static class ServerRoomDisplay
     internal static string AveragePrice(decimal cost, long microUnits)
     {
         if (microUnits == 0) return "0";
-        try { return PriceNumber(cost / (microUnits / 1000000m)); }
-        catch (OverflowException)
-        { return ((double)cost / (microUnits / 1000000d)).ToString("0.##E+0", CultureInfo.InvariantCulture); }
+        var units = microUnits / 1000000m;
+        return Math.Abs(cost) > 1000000000m * Math.Abs(units)
+            ? ((double)cost / (microUnits / 1000000d)).ToString("0.##E+0", CultureInfo.InvariantCulture)
+            : PriceNumber(cost / units);
     }
     internal static string Quantity(long units) => (units / 1000000m).ToString("0.######", CultureInfo.InvariantCulture);
 

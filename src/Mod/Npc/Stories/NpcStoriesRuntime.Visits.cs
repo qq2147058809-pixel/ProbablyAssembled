@@ -4,13 +4,6 @@ namespace PCExpansion;
 internal sealed partial class NpcStoriesRuntime
 {
     private const string VisitPrefix = "PCEXPANSION_SMALL_VISIT_";
-    private sealed class Binding
-    {
-        internal StoreClient Client = null!;
-        internal string Token = "";
-        internal bool Luoxi;
-    }
-    private Binding? binding;
     private sealed class Playback
     {
         internal StoreClient Client = null!;
@@ -27,7 +20,7 @@ internal sealed partial class NpcStoriesRuntime
     {
         luoxi = AssemblerClients.IsPhoneAssembler(client);
         return client != null && (luoxi || SecurityMerchantClients.IsMerchant(client)) &&
-            !LuoxiStoryRuntime.IsStory(client) && !JiangbaiStoryRuntime.IsStory(client) && !ServerOrdersRuntime.IsDelivery(client);
+            !LuoxiMiningIntroduction.IsVisit(client) && !LuoxiStoryRuntime.IsStory(client) && !JiangbaiStoryRuntime.IsStory(client) && !ServerOrdersRuntime.IsDelivery(client);
     }
     private NpcSmallStoryV1Codec.Visit Visit(NpcSmallStoryV1Codec.Document d, bool luoxi) => luoxi ? d.Luoxi : d.Jiangbai;
     private string[] Tags(StoreClient client)
@@ -42,9 +35,7 @@ internal sealed partial class NpcStoriesRuntime
 
     private void ObserveVisits(PlayerStore store)
     {
-        if (!Bind(store) || !ValidateRaw()) return;
-        ResolveBinding();
-        if (binding != null) return;
+        if (!Bind(store)) return;
         FinishDeparted(store,true); FinishDeparted(store,false);
         var current=store.isClientArrived ? store.currentClientInstance?.GetClientBlueprint() : null;
         if (IsOrdinary(current,out var luoxi)) Observe(store,current!,luoxi);
@@ -75,32 +66,12 @@ internal sealed partial class NpcStoriesRuntime
         }
         if (tags.Length != 0) throw new InvalidOperationException("小剧情访客存在未匹配的访问标签。");
         var token = Guid.NewGuid().ToString("N");
-        // A tag is only an identity marker, never a command. Publish its receipt first.
-        binding = new Binding { Client = client, Token = token, Luoxi = luoxi };
-        try { Change(next =>
+        Change(next =>
         {
             var visit = Visit(next, luoxi); visit.Token = token; visit.Day = day;
-            visit.TurnoverAtArrival = LuoxiTurnover;
+            visit.TurnoverAtArrival = progress!.LuoxiTurnover;
             visit.Node = visit.Entry = ""; visit.StoryEnded = false;
-        }); }
-        finally { ResolveBinding(); }
-        if (binding != null) throw new InvalidOperationException("小剧情访问标签等待确认。");
-    }
-    private void ResolveBinding()
-    {
-        var pending = binding;
-        if (pending == null || !Ready) return;
-        var v = Visit(Data, pending.Luoxi);
-        if (v.Token.Length == 0) { binding = null; return; } // Publication did not apply; no native tag was changed.
-        if (v.Token != pending.Token || owner?.currentClientInstance?.GetClientBlueprint()?.ReferenceKey() != pending.Client.ReferenceKey())
-            throw new InvalidOperationException("小剧情访问绑定期间访客变化，保留凭据。");
-        var tags = Tags(pending.Client);
-        if (tags.Length == 0)
-        {
-            try { pending.Client.AddTag(VisitPrefix + pending.Token); }
-            catch { if (!ExactVisit(pending.Client, pending.Token)) throw; }
-        }
-        if (!ExactVisit(pending.Client, pending.Token)) throw new InvalidOperationException("小剧情访客标签冲突。");
-        binding = null;
+        });
+        client.AddTag(VisitPrefix + token);
     }
 }

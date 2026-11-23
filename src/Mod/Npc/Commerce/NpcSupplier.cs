@@ -53,11 +53,6 @@ internal static class NpcSupplier
     internal static void EnsureRegistered()
     {
         var registry = StoreClientListDict.storeClientDict;
-        if (registry == null)
-        {
-            registry = new System.Collections.Generic.Dictionary<string, System.Func<StoreClient>>();
-            StoreClientListDict.storeClientDict = registry;
-        }
         registry[SellerId] = SellerFactory;
         registry[ThiefId] = ThiefFactory;
     }

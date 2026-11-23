@@ -26,11 +26,8 @@ internal static class UiElements
     }
     private static readonly List<HoverGroup> hovers = new();
 
-    internal static bool Alive(UnityEngine.Object value)
-    {
-        try { return !ReferenceEquals(value, null) && NativeGameAccess.IsAlive(value); }
-        catch { return false; }
-    }
+    internal static bool Alive(UnityEngine.Object value) =>
+        !ReferenceEquals(value, null) && NativeGameAccess.IsAlive(value);
 
     internal static T Add<T>(GameObject go) where T : Component
     {

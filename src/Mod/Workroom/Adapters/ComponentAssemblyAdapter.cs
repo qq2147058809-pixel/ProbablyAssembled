@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using PCExpansion.Logic.Workroom;
 using PCExpansion.Presentation.Workroom;
@@ -10,7 +11,7 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
 {
     private readonly WorkroomDriver driver;
     internal ComponentAssemblyAdapter(WorkroomDriver driver) { this.driver = driver; }
-    public bool RecoverOthers() => driver.CashRepair.RecoverPending() && driver.PartProcessing.RecoverPending() && driver.Recycling.RecoverPending() && driver.MachineAssembly.RecoverPending();
+    public bool RecoverOthers() => driver.PartProcessing.RecoverPending() && driver.Recycling.RecoverPending() && driver.MachineAssembly.RecoverPending();
     public ComponentAssemblyContext? ReadContext(ComponentAssemblyMode mode, string family, long epoch)
     {
         var state = driver.Storage.State;
@@ -20,11 +21,11 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
         return new ComponentAssemblyContext(owner, owner.runID, owner.saveSlotId, epoch, state.Revision, mode, family, LanguageText.LocaleCode);
     }
     private bool SessionCurrent(ComponentAssemblyContext context) =>
-        ReferenceEquals(WorkroomDriver.Current, driver) && driver.Enabled &&
+        ReferenceEquals(WorkroomDriver.Current, driver) &&
         ReferenceEquals(NativeGameAccess.ExistingStore, context.Owner) && context.Owner is PlayerStore owner &&
         owner.runID == context.Run && owner.saveSlotId == context.Slot &&
         driver.Storage.SessionMatches(owner) && driver.Storage.State.Epoch == context.Epoch;
-    public bool IsCurrent(ComponentAssemblyContext context) => SessionCurrent(context) && driver.Storage.State.Ready &&
+    public bool IsCurrent(ComponentAssemblyContext context) => driver.Enabled && SessionCurrent(context) && driver.Storage.State.Ready &&
         driver.Storage.State.Revision == context.Revision && LanguageText.LocaleCode == context.Locale && !driver.Storage.CandidateCleanupPending;
 
     private sealed class Facts : IComponentAssemblyFacts
@@ -46,7 +47,7 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
         if (context.Mode == ComponentAssemblyMode.Split)
         {
             var record = driver.Storage.State.FindSlot(WorkroomComponentAssembly.Disassembly);
-            records = record == null ? Array.Empty<WorkroomStorageState.Record>() : new[] { CloneSource(record) };
+            records = record == null ? Array.Empty<WorkroomStorageState.Record>() : new[] { record };
             source = records.FirstOrDefault()?.Item;
             if (source != null)
             {
@@ -60,7 +61,7 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
             var family = WorkroomComponentTemplates.All.FirstOrDefault(value => value.Key == key);
             records = family == null ? Array.Empty<WorkroomStorageState.Record>() :
                 WorkroomComponentAssembly.Slots(family, true).Select(WorkroomComponentAssembly.At)
-                    .Where(record => record != null).Select(record => CloneSource(record!)).ToArray();
+                    .Where(record => record != null).Select(record => record!).ToArray();
         }
         var existing = source?.Nodes.Count == 1 ? source.Nodes[0].Composition : null;
         var parts = context.Mode == ComponentAssemblyMode.Split ?
@@ -69,9 +70,16 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
         long residual = 0, baseline = 0;
         if (source != null && whole && broken && existing == null)
         {
-            var family = WorkroomComponentTemplates.All.Single(value => value.Key == key);
-            residual = ComponentCatalog.Find(WorkroomComponentTemplates.WholeId(family, tier, true))!.Value;
-            baseline = key == "psu" ? HardwareEconomyPrices.Component(family.Stem, tier) : WorkroomComponentTemplates.BaseValue(family, tier);
+            // 1.3.3's six standard whole prices (including the special PSU defaults) all
+            // had an exact 5:1 intact/residual ratio. Saved premium values used that ratio too.
+            residual = 1;
+            baseline = 5;
+            if (source.Nodes.Count == 1 && source.Nodes[0].State.TryGetValue(ComponentItemDefinitions.SplitBudgetTag, out var budget) &&
+                budget["valueEnabled"].BoolValue())
+            {
+                baseline = long.Parse(budget["internalValueString"].ToString(), CultureInfo.InvariantCulture);
+                residual = Math.Max(1, source.Value);
+            }
         }
         var node = source?.Nodes.Count == 1 ? source.Nodes[0] : null;
         var input = new ComponentAssemblyInput(context.Mode, key, source != null, whole,
@@ -81,12 +89,6 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
         var facts = new Facts(context, input, records);
         return SourcesCurrent(facts) ? facts : null;
     }
-    private static WorkroomStorageState.Record CloneSource(WorkroomStorageState.Record record)
-    {
-        var result = ItemSnapshotData.Copy(record);
-        WorkroomItemCodec.Validate(result.Item);
-        return result;
-    }
     private bool SourcesCurrent(Facts facts)
     {
         if (!IsCurrent(facts.Context)) return false;
@@ -94,14 +96,14 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
         {
             var actual = driver.Storage.State.FindSlot(WorkroomComponentAssembly.Disassembly);
             return facts.Sources.Length == 0 ? actual == null :
-                actual != null && ItemSnapshotData.Same(facts.Sources[0], actual);
+                actual != null && ReferenceEquals(facts.Sources[0], actual);
         }
         var family = WorkroomComponentTemplates.All.FirstOrDefault(value => value.Key == facts.Context.Family);
         if (family == null) return facts.Sources.Length == 0;
         var actuals = WorkroomComponentAssembly.Slots(family, true).Select(WorkroomComponentAssembly.At)
             .Where(record => record != null).Select(record => record!).ToArray();
         return actuals.Length == facts.Sources.Length && facts.Sources.Select((expected, index) =>
-            ItemSnapshotData.Same(expected, actuals[index])).All(same => same);
+            ReferenceEquals(expected, actuals[index])).All(same => same);
     }
     private static List<WorkroomStorageState.Record> Remainders(Facts facts)
     {
@@ -155,10 +157,12 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
                 var hasCore = inputs.Any(part => family.Key == "ram" ? part.Kind == "memory" : family.PerformanceKind(part.Kind));
                 var tier = hasCore ? ComponentAssembly.EffectiveTier(inputs) : 0;
                 var configuration = tier == 0 ? "—" : tier.ToString();
+                var quote = family.Key == "gpu" && plan.Allowed
+                    ? ComponentAssembly.GraphicsQuote(inputs) : ComponentAssembly.Value(inputs);
                 summary = family.Key == "psu" ? WorkroomComponentTemplates.Text("assembly_power_summary", inputs.Count,
-                    family.Kinds.Sum(family.MinCount), ComponentAssembly.Value(inputs), configuration) :
+                    family.Kinds.Sum(family.MinCount), quote, configuration) :
                     WorkroomPanelSkin.Text("component_summary", inputs.Count, family.Kinds.Sum(family.MinCount),
-                        ComponentAssembly.Value(inputs), configuration);
+                        quote, configuration);
                 capacity = WorkroomComponentParts.CapacityText(value.Sources.Select(record => record.Item));
                 header = WorkroomPanelSkin.Text("summary");
             }
@@ -224,14 +228,13 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
             if (proof == null) return RepairPublicationState.NotCommitted;
             if (!adapter.SessionCurrent(facts.Context)) return RepairPublicationState.Unknown;
             var state = adapter.driver.Storage.InspectForwardPublication(proof);
-            if (!adapter.SessionCurrent(facts.Context)) return RepairPublicationState.Unknown;
             return state == CashRepairOutcome.Committed ? RepairPublicationState.Committed :
                 state == CashRepairOutcome.NotCommitted ? RepairPublicationState.NotCommitted : RepairPublicationState.Unknown;
         }
     }
     private static GameItem CreatePart(PlannedComponentPart part) =>
         ItemSetup.CreateNew(part.Definition.Identifier + (part.Broken ? "_broken" : ""), new PartValues(part.Intact));
-    private static WorkroomItemCodec.Snapshot CreateSplitPart(PlannedComponentPart part, WorkroomItemCodec.Snapshot origin)
+    internal static WorkroomItemCodec.Snapshot CreateSplitPart(PlannedComponentPart part, WorkroomItemCodec.Snapshot origin)
     {
         var native = CreatePart(part);
         var candidate = new WorkroomItemCodec.Candidate { Root = native, Nodes = new List<GameItem> { native } };

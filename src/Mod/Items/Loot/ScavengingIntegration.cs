@@ -11,47 +11,64 @@ internal static class ScavengingIntegration
     private const string JunkTableId = "junkTable";
     private const string BrokenComputerTableId = "pcrepairmod.broken_computer_parts";
     private const float JunkWeightReduction = 0.10f;
+    private enum LootAdmission { Blocked, NativeOnly, Registered }
     private static bool lootPoolRegistered;
+    private static bool registrationInProgress;
+    private static bool journalWriteAttempted;
+    private static bool initialReplayFaulted;
+    private static bool actionInProgress;
     private static float originalJunkTableWeight = float.NaN;
 #if FORMAL_DIAGNOSTICS
     private static int scavengingActions;
     private static int scavengingRolls;
     private static int computerRolls;
 #endif
-    private static void RegisterBrokenComputerLoot()
+    private static LootAdmission RegisterBrokenComputerLoot()
     {
-        if (lootPoolRegistered) return;
+        if (registrationInProgress) return LootAdmission.Blocked;
+        if (lootPoolRegistered) return LootAdmission.Registered;
 
-        var stage = "等待原版拾荒组";
+        var stage = "重建登记前的原版拾荒表";
+        var initialPoolRebuilt = false;
+        var nativePoolComplete = false;
+        registrationInProgress = true;
         try
         {
+            NativeLootRegistry.Rebuild();
+            initialPoolRebuilt = true;
+            stage = "等待原版拾荒组";
             // Wait until the native dumping-ground group exists. The action hook
             // retries later if vanilla initializes its tables after this callback.
-            var initialGroups = NativeLootRegistry.Groups;
-            if (!initialGroups.ContainsKey(DumpingGroundGroupId))
+            if (!NativeLootRegistry.Groups.TryGetValue(DumpingGroundGroupId, out var initialGroup) || initialGroup == null)
             {
 #if FORMAL_DIAGNOSTICS
                 Core.Debug("原版拾荒组尚未加载，等玩家触发拾荒时重试注册。");
 #endif
-                return;
+                return LootAdmission.Blocked;
             }
 
+            if (!initialReplayFaulted && !journalWriteAttempted)
+            {
+                stage = "核对登记前的原版拾荒表";
+                nativePoolComplete = HasCompleteNativePool(initialGroup, NativeLootRegistry.Tables);
+            }
+
+            stage = "读取原版垃圾表权重";
             if (float.IsNaN(originalJunkTableWeight))
             {
-                if (!initialGroups.TryGetValue(DumpingGroundGroupId, out var initialGroup) || initialGroup == null)
-                    throw new InvalidOperationException("原版拾荒组尚未加载。");
-
+                var baselineJunkWeight = float.NaN;
                 foreach (var entry in initialGroup)
                 {
                     if (entry != null && Core.Clean(entry.id) == JunkTableId)
                     {
-                        originalJunkTableWeight = entry.weight;
+                        baselineJunkWeight = entry.weight;
                         break;
                     }
                 }
 
-                if (!double.IsFinite(originalJunkTableWeight) || originalJunkTableWeight <= 0)
+                if (!float.IsFinite(baselineJunkWeight) || baselineJunkWeight <= 0)
                     throw new InvalidOperationException("原版垃圾表 junkTable 不存在或权重无效。");
+                originalJunkTableWeight = baselineJunkWeight;
             }
 
             var computerGroupWeight = originalJunkTableWeight * JunkWeightReduction;
@@ -69,13 +86,15 @@ internal static class ScavengingIntegration
                 expectedIds.Add(item.Id);
             }
 
-            if (expectedIds.Count == 0) return;
+            if (expectedIds.Count == 0)
+                throw new InvalidOperationException("破损电脑目录没有可登记的拾荒条目。");
             stage = "注册自定义物品表";
-            var entryEnumerable = entries;
             // The native journal persists across vanilla reloads. Register only
             // creates a missing table; repeated registrations do not replace it.
             // Seed it first, then refill it so every journal replay ends complete.
-            LootRegistry.RegisterTable(ModId, BrokenComputerTableId, entryEnumerable);
+            // A throwing registration may already have appended to the journal.
+            journalWriteAttempted = true;
+            LootRegistry.RegisterTable(ModId, BrokenComputerTableId, (IEnumerable<LootEntry>)entries);
             LootRegistry.ClearTable(ModId, BrokenComputerTableId);
             foreach (var entry in entries)
                 LootRegistry.AddEntry(ModId, BrokenComputerTableId, entry.id, entry.weight);
@@ -137,11 +156,34 @@ internal static class ScavengingIntegration
                           " 种破损电脑物品（T1/T2 配件、仅 T1 机箱），有效电脑池抽中概率=" +
                           (computerWeight / totalWeight * 100).ToString("F1") + "%；垃圾表权重已降低 10%，腾出权重全部转入电脑物品表。");
 #endif
+            return LootAdmission.Registered;
         }
         catch (Exception ex)
         {
-            Core.Log?.Error("接入原版拾荒掉落池失败（阶段：" + stage + "）：" + ex);
+            lootPoolRegistered = false;
+            // Native replay clears its dirty flag before applying the journal.
+            // A later no-op rebuild is not proof that a failed replay recovered.
+            initialReplayFaulted |= !initialPoolRebuilt;
+            var nativeOnly = nativePoolComplete && !journalWriteAttempted;
+            var disposition = nativeOnly ? "原池完整，可按原版及收藏准入继续" : "本次拾荒不开始";
+            Core.Log?.Error("接入原版拾荒掉落池失败（" + stage + "，" + disposition + "）：" + ex);
+            return nativeOnly ? LootAdmission.NativeOnly : LootAdmission.Blocked;
         }
+        finally { registrationInProgress = false; }
+    }
+
+    private static bool HasCompleteNativePool(List<LootEntry> group, Dictionary<string, List<LootEntry>> tables)
+    {
+        foreach (var entry in group)
+        {
+            if (entry == null || !float.IsFinite(entry.weight) || entry.id == BrokenComputerTableId) return false;
+            if (entry.weight <= 0) continue;
+            if (string.IsNullOrEmpty(entry.id) || !tables.TryGetValue(entry.id, out var table) || table == null) return false;
+            foreach (var item in table)
+                if (item == null || !float.IsFinite(item.weight)) return false;
+        }
+        // Empty tables and nonpositive weights are valid native empty rolls.
+        return true;
     }
 
     // Register when the vanilla tables are ready; retry before the player invokes
@@ -152,7 +194,8 @@ internal static class ScavengingIntegration
         private static void Postfix()
         {
             lootPoolRegistered = false;
-            RegisterBrokenComputerLoot();
+            initialReplayFaulted = false;
+            if (!actionInProgress) RegisterBrokenComputerLoot();
         }
     }
 
@@ -161,6 +204,7 @@ internal static class ScavengingIntegration
     {
         private struct TimingState
         {
+            internal bool OwnsAction;
             internal CollectionBusinessRuntime.ScavengeScope? Receipt;
             internal PerformanceTrace.Scope Whole, Native;
         }
@@ -168,26 +212,19 @@ internal static class ScavengingIntegration
         {
             __state = new TimingState { Whole = PerformanceTrace.Begin(PerformanceTrace.Part.Scavenge, true) };
             using var before = PerformanceTrace.Begin(PerformanceTrace.Part.ScavengeBefore);
+            if (actionInProgress || registrationInProgress) return false;
+            __state.OwnsAction = actionInProgress = true;
+            if (RegisterBrokenComputerLoot() == LootAdmission.Blocked) return false;
             var business = WorkroomDriver.Current?.CollectionBusiness;
             if (business != null)
             {
                 __state.Receipt = business.BeginScavenge();
                 if (__state.Receipt == null) return false;
             }
-            try
-            {
 #if FORMAL_DIAGNOSTICS
-                scavengingActions++;
+            scavengingActions++;
+            Core.Debug("[拾荒入口] 原版街区拾荒已触发，第 " + scavengingActions + " 次；电脑掉落表已注册=" + lootPoolRegistered + "。");
 #endif
-                RegisterBrokenComputerLoot();
-#if FORMAL_DIAGNOSTICS
-                Core.Debug("[拾荒入口] 原版街区拾荒已触发，第 " + scavengingActions + " 次；电脑掉落表已注册=" + lootPoolRegistered + "。");
-#endif
-            }
-            catch (Exception ex)
-            {
-                Core.Log?.Error("原版街区拾荒入口诊断失败：" + ex);
-            }
             __state.Native = PerformanceTrace.Begin(PerformanceTrace.Part.ScavengeNative);
             return true;
         }
@@ -200,7 +237,11 @@ internal static class ScavengingIntegration
                 if (__state.Receipt is { } receipt) receipt.Runtime.EndScavenge(receipt, __exception);
                 return __exception;
             }
-            finally { __state.Whole.Dispose(); }
+            finally
+            {
+                if (__state.OwnsAction) actionInProgress = false;
+                __state.Whole.Dispose();
+            }
         }
     }
 
@@ -229,7 +270,9 @@ internal static class ScavengingIntegration
     {
         private static void Prefix(string __0)
         {
-            if (Core.Clean(__0) == DumpingGroundGroupId) RegisterBrokenComputerLoot();
+            // The action already selected the pool. A native-only draw must
+            // not retry registration while it is consuming that pool.
+            if (!actionInProgress && Core.Clean(__0) == DumpingGroundGroupId) RegisterBrokenComputerLoot();
         }
 
         private static void Postfix(string __0, GameItem __result)

@@ -89,15 +89,5 @@ internal static class CaseUnboxing
             plan.TotalValue + "/" + CaseEconomy.CratePrice(tier) + "（仅基础估值）。");
     }
 
-    internal static void Notify(string message)
-    {
-        try
-        {
-            OperationNotices.Show(message);
-        }
-        catch (Exception ex)
-        {
-            Core.Debug("Notify 失败：" + ex.Message);
-        }
-    }
+    internal static void Notify(string message) => OperationNotices.Show(message);
 }

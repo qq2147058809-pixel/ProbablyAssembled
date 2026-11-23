@@ -12,9 +12,9 @@ internal static class NativeLootRegistry
     {
         internal static readonly Dictionary<string, List<LootEntry>> Tables = Read("tables");
         internal static readonly Dictionary<string, List<LootEntry>> Groups = Read("groups");
-        internal static readonly Action Rebuild = AccessTools.MethodDelegate<Action>(
+        internal static readonly Action Rebuild = (Action)(
             AccessTools.DeclaredMethod(typeof(LootRegistry), "RebuildIfDirty", Type.EmptyTypes)
-                ?? throw new MissingMethodException("LootRegistry.RebuildIfDirty"));
+                ?? throw new MissingMethodException("LootRegistry.RebuildIfDirty")).CreateDelegate(typeof(Action));
         static Live() { }
     }
 

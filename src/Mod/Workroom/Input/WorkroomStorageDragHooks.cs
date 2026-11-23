@@ -67,22 +67,25 @@ internal static class WorkroomStorageDragPatch
 {
     [ThreadStatic] private static UiReference handling;
 
-    private static bool Prefix(ItemMouseDragHandler __instance, out WorkroomDriver? __state)
+    private static bool Prefix(ItemMouseDragHandler __instance, out (WorkroomDriver? Invalid, BatchServiceDashboard? Service, GameItemElement? Item) __state)
     {
         var ui = WorkroomDriver.Current;
-        if (ui?.Enabled != true) { __state = null; return true; }
-        __state = null;
+        if (ui?.Enabled != true) { __state = default; return true; }
+        __state = default;
         if (handling == __instance.ReferenceKey()) return false;
         var item = __instance.Native().currentItem;
         if (!__instance.Native().isDragging || item == null) return true;
-        var target = ui.HitShopStorage(Input.mousePosition);
+        var release = WorkroomStorageReleasePatch.Handler == __instance.ReferenceKey() && Input.GetKeyUp(__instance.Native().lastMouseClickedKey);
+        var turbo = ProductionCycleMachine.IsTurboTool(item.identifier);
+        var production = ProductionCycleDashboard.DropTarget(ui, Input.mousePosition, out var service, openBody: release, turbo: turbo);
+        var target = service != null || production != null || ui.HitShopStorage(Input.mousePosition);
         if (!target && !ui.HitShopStorageWindow(Input.mousePosition)) return true;
         ClearTarget(__instance);
         if (!target)
         {
             // Native EndDrag restores the item before we report the rejected
             // title/filter-area drop. Never interrupt its restoration tail.
-            __state = WorkroomStorageReleasePatch.Handler == __instance.ReferenceKey() &&
+            __state.Invalid = WorkroomStorageReleasePatch.Handler == __instance.ReferenceKey() &&
                 Input.GetKeyUp(__instance.Native().lastMouseClickedKey) ? ui : null;
             return true;
         }
@@ -91,14 +94,56 @@ internal static class WorkroomStorageDragPatch
             !Input.GetKeyUp(__instance.Native().lastMouseClickedKey)) return true;
 
         ui.UiState.MarkConsumed();
+        if (HandbookIds.IsNew(item.identifier))
+        {
+            ui.Storage.NotifyHandbook();
+            ui.NotifyStorage();
+            return true; // Let native EndDrag restore the book to its original slot.
+        }
+        var machine = service?.Machine ?? production?.Machine;
+        if (machine != null && ProductionCycleDashboard.IsEquipment(item.identifier))
+        {
+            var bay = ProductionCycleDashboard.EquipmentBay(machine, item);
+            var slot = bay.TryFindOneValidInventorySlot(item);
+            if (slot == null || !slot.IsValid() || slot.targetItem != null) ui.Storage.Notify("invalid_position");
+            else
+            {
+                __instance.Native().lastSlot = slot;
+                __instance.Native().lastInventory = bay;
+            }
+            return true;
+        }
+        if (turbo && service != null)
+        {
+            ui.Storage.Notify("invalid_position");
+            return true;
+        }
+        if (service != null)
+        {
+            // EndDrag restores the native pose before the queue captures its source.
+            __state.Service = service;
+            __state.Item = item;
+            return true;
+        }
         var source = item.parentInventory;
         var count = item.unitCount;
+        var previousMessage = ui.Storage.Message;
+        var previousMessageUntil = ui.Storage.MessageUntil;
         var original = true;
         var previousHandling = handling;
         handling = __instance.ReferenceKey();
         try
         {
-            if (ui.Placement.StoreNative(item)) original = false;
+            if (production != null)
+            {
+                if (turbo)
+                {
+                    if (NativeInventoryAccess.CanTransfer(item)) ProductionCycleMachine.UseTurbo(ui, production.Machine, item);
+                    else ui.Storage.Notify("invalid_position");
+                }
+                else original = !production.DropNative(item);
+            }
+            else original = !ui.Placement.StoreNative(item);
             // A callback can mutate before throwing. Only a proven unchanged
             // source may use native EndDrag's no-target restoration tail.
             if (original)
@@ -107,9 +152,17 @@ internal static class WorkroomStorageDragPatch
         catch (Exception ex)
         {
             Core.Log?.Error("储物拖放异常，回读来源并停止落位：" + ex);
-            ui.Storage.Notify("failed");
             try { original = !item.IsDestroyed() && item.unitCount == count && WorkroomStorage.Contains(source, item); }
-            catch { original = false; }
+            catch (Exception checkError)
+            {
+                original = false;
+                Core.Log?.Error("储物拖放无法复核原物归属，结束本次拖放：" + checkError);
+            }
+            OperationNotices.Feedback(() =>
+            {
+                ui.Storage.Notify("failed");
+                production?.ReportKeptInput(item.uniqueId);
+            });
         }
         finally
         {
@@ -120,14 +173,17 @@ internal static class WorkroomStorageDragPatch
             }
             finally { handling = previousHandling; }
         }
-        ui.NotifyStorage();
+        if (ui.Storage.MessageUntil != previousMessageUntil || ui.Storage.Message != previousMessage)
+            ui.NotifyStorage();
         return original;
     }
 
-    private static void Postfix(WorkroomDriver? __state)
+    private static void Postfix((WorkroomDriver? Invalid, BatchServiceDashboard? Service, GameItemElement? Item) __state)
     {
-        if (__state != null && ReferenceEquals(WorkroomDriver.Current, __state))
-            __state.Storage.Notify("invalid_position");
+        if (__state.Invalid != null && ReferenceEquals(WorkroomDriver.Current, __state.Invalid))
+            __state.Invalid.Storage.Notify("invalid_position");
+        if (__state.Service != null && __state.Item != null && !__state.Item.IsDestroyed())
+            __state.Service.QueueNative(__state.Item);
     }
 
     private static void ClearTarget(ItemMouseDragHandler drag)
@@ -201,7 +257,7 @@ internal static class WorkroomStorageGroupDragPatch
         handler.Native().hoverInventoryNodes != null && handler.Native().hoverInventoryNodes.Count == 0 &&
         handler.Native().hoverHighlightNodes != null && handler.Native().hoverHighlightNodes.Count == 0 &&
         !handler.Native().precisePlacementActive && handler.Native().precisePreviewNodes != null && handler.Native().precisePreviewNodes.Count == 0 &&
-        handler.Native().bandWindow == null && handler.Native().bandInventory == null;
+        handler.Native().BandReset && handler.Native().bandInventory == null;
 
     private static bool Prefix(ItemMultiSelectHandler __instance)
     {
@@ -211,7 +267,7 @@ internal static class WorkroomStorageGroupDragPatch
         if ((int)__instance.Native().state != 5) return true;
         var point = Input.mousePosition;
         var accepts = ui.HitShopStorage(point);
-        if (!accepts && !ui.HitShopStorageWindow(point)) return true;
+        if (!accepts && !ui.HitShopStorageWindow(point) && ProductionCycleDashboard.DropTarget(ui, point, out var service, openBody: false) == null && service == null) return true;
         var release = WorkroomStorageGroupReleasePatch.Handler == __instance.ReferenceKey() && Input.GetKeyUp(__instance.key);
         var epoch = ui.Storage.State.Epoch;
         var candidates = new List<WorkroomStorage.NativeDrop>();

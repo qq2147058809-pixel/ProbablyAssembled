@@ -12,6 +12,8 @@ internal sealed partial class WorkroomDriver
             throw new InvalidOperationException("机房只在正式保管会话就绪后绑定。");
         ServerRoom.SessionReady(store);
         ServerOrders.SessionReady(store);
+        ProductionSupplies.SessionReady(store);
+        Procurement.SessionReady(store);
         WakeServerRoom(store);
     }
 
@@ -19,19 +21,21 @@ internal sealed partial class WorkroomDriver
     {
         ServerRoom.WorldChanged(store);
         ServerOrders.WorldChanged(store);
+        ProductionSupplies.WorldChanged(store);
+        Procurement.WorldChanged(store);
     }
 
     internal bool BeforeServerRoomSave() =>
-        ServerRoom.BeforeSave() && ServerOrders.BeforeSave() &&
+        ServerRoom.BeforeSave() && ServerOrders.BeforeSave() && ProductionSupplies.BeforeSave() && Procurement.BeforeSave() &&
         !ServerRoom.AssetPending && !ServerOrders.Pending;
 
     internal bool CanLeaveServerRoomSession() =>
-        ServerRoom.BeforeSessionChange() && ServerOrders.BeforeSessionChange();
+        ServerRoom.BeforeSessionChange() && ServerOrders.BeforeSessionChange() && ProductionSupplies.BeforeSessionChange() && Procurement.BeforeSessionChange();
 
     internal void LeaveServerRoomSession()
     {
-        if (!CanLeaveServerRoomSession())
-            throw new InvalidOperationException("机房资产或日结未决，不能清除会话。");
+        Procurement.SessionLeaving();
+        ProductionSupplies.SessionLeaving();
         ServerOrders.SessionLeaving();
         ServerRoom.SessionLeaving();
     }

@@ -82,9 +82,27 @@ internal sealed partial class PlacementAdapter
         { result.RemoveAll(candidate => candidate.Origin == PlacementSource.Shop); complete = false; runtime.Report("candidates", error); }
         return new(result, complete);
     }
-    private bool Current(PlacementCandidate candidate, bool freshGraph)
+    internal PlacementCandidate? NativeCandidate(PlacementRuntime runtime, GameItem item)
     {
-        if (!Available(candidate.Epoch) || State.Revision != candidate.Revision) return false;
+        if (!WorkroomNativeContext.InventoryTransferAllowed() || !Available(State.Epoch)) return null;
+        var epoch = State.Epoch; var revision = State.Revision; var ticket = runtime.Generation;
+        var source = item.parentInventory?.As<GameGridInventory>();
+        if (source == null || !NativeInventoryAccess.CanReadCandidate(item, source)) return null;
+        var graph = NativeInventoryAccess.CandidateGraph();
+        if (!graph.TryGetValue(source.ReferenceKey(), out var key) || key.Length == 0) return null;
+        var snapshot = WorkroomItemCodec.Capture(item);
+        // Capture may invoke native callbacks. Recheck the actual source graph,
+        // but never capture the unrelated same-model goods in that graph.
+        var after = NativeInventoryAccess.CandidateGraph();
+        if (!SessionCurrent || State.Epoch != epoch || State.Revision != revision || runtime.Generation != ticket ||
+            !NativeInventoryAccess.CanReadCandidate(item, source) || graph.Count != after.Count ||
+            graph.Any(pair => !after.TryGetValue(pair.Key, out var current) || current != pair.Value)) return null;
+        return new PlacementCandidate(runtime, ticket, epoch, revision, "native:" + snapshot.Nodes[0].UniqueId,
+            snapshot, PlacementSource.Shop, item, key, NativeInventoryAccess.Remember(item, key));
+    }
+    private bool Current(PlacementCandidate candidate, bool freshGraph, long? operationRevision = null)
+    {
+        if (!Available(candidate.Epoch) || State.Revision != (operationRevision ?? candidate.Revision)) return false;
         if (candidate.Origin != PlacementSource.Shop)
         {
             var record = State.Find(candidate.Id);
@@ -217,6 +235,11 @@ internal sealed partial class PlacementAdapter
     internal bool TransferToRoom(PlacementRuntime runtime, GameItem item, long expected)
     {
         if (!Available(expected) || !NativeInventoryAccess.CanTransfer(item)) return false;
+        if (BatchServiceWorkroomHost.IsMachine(item.identifier))
+        {
+            if (!driver.Storage.AcquirePlacement(runtime, item, out _, machineToRoom: true)) return false;
+            runtime.Feedback("transferred"); return true;
+        }
         var snapshot = WorkroomItemCodec.Capture(item);
         if (!State.FindSpace(new WorkroomStorageState.Record { Item = snapshot }, out _, out _)) { runtime.Feedback("room_full"); return false; }
         if (!driver.Storage.AcquirePlacement(runtime, item, out var id)) return false;

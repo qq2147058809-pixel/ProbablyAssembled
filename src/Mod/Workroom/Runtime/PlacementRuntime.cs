@@ -62,6 +62,8 @@ internal sealed class PlacementRuntime
     internal bool BeginQuery() => adapter.BeginQuery();
     internal PlacementCandidates Candidates(PlacementSource sources, Func<string, bool>? shopIdentifierFilter = null) =>
         Read(() => adapter.Candidates(this, sources, shopIdentifierFilter), new PlacementCandidates(Array.Empty<PlacementCandidate>(), false));
+    internal PlacementCandidate? NativeCandidate(GameItem item) =>
+        Read<PlacementCandidate?>(() => adapter.NativeCandidate(this, item), null);
     internal string Reason(string slot, PlacementCandidate candidate, bool repair = false) =>
         !Current(candidate) || Pending ? PlacementAdapter.Text("changed") : adapter.Reason(slot, candidate, repair);
     internal bool Suitable(string slot, WorkroomItemCodec.Snapshot item, bool replacing = false, bool repair = false) =>
@@ -77,10 +79,11 @@ internal sealed class PlacementRuntime
             Select(FromRecord(record, epoch), slot, epoch, orientation: orientation);
     }
     internal bool CanRouteBody(WorkroomItemCodec.Snapshot item) => !Pending && adapter.CanRouteBody(item);
-    internal bool StoreNative(GameItem item)
+    internal bool StoreNative(GameItem item) => AcquireNative(item, notifyStored: true);
+    internal bool AcquireNative(GameItem item, bool notifyStored)
     {
         var result = Execute(() => adapter.Storage.AcquirePlacement(this, item, out _));
-        if (result) adapter.NotifyStorage(this, "stored");
+        if (result && notifyStored) adapter.NotifyStorage(this, "stored");
         return result;
     }
     internal bool ReturnModeSlots(bool assemblyMode, long epoch) => ReturnSlots(assemblyMode ?
@@ -95,6 +98,8 @@ internal sealed class PlacementRuntime
         Execute(() => adapter.StoreRoom(this, id, epoch, orientation));
     internal bool StoreRoomGroup(IReadOnlyList<WorkroomStorage.RoomDrop> drops, long epoch) =>
         Execute(() => adapter.StoreRoomGroup(this, drops, epoch));
+    internal bool InstallEquipment(GameItem machine, WorkroomStorageState.Record record, long epoch) =>
+        Execute(() => adapter.InstallEquipment(this, machine, record, epoch));
     internal bool ReturnToShop(string id, long epoch) => Execute(() => adapter.ReturnToShop(this, id, epoch));
     internal bool TryPlan(string id, long epoch, int orientation, PlacementSurface surface, out PlacementStageView? plan, out string failure) =>
         adapter.TryPlan(id, epoch, orientation, surface, out plan, out failure);
@@ -108,6 +113,15 @@ internal sealed class PlacementRuntime
         !Pending && adapter.CanMoveGroup(items, dx, dy, epoch);
     internal bool MoveGroup(IReadOnlyList<WorkroomStorage.RoomDrop> items, int dx, int dy, long epoch) =>
         Execute(() => adapter.MoveGroup(this, items, dx, dy, epoch));
+
+    internal bool SortRoom(bool componentsFirst, long epoch, long revision) =>
+        Execute(() => adapter.SortRoom(this, componentsFirst, epoch, revision));
+    internal IReadOnlyList<string> CollectRecycling(IReadOnlyList<PlacementCandidate> candidates, long epoch, out bool complete)
+    {
+        var acquired = new List<string>();
+        complete = Execute(() => adapter.CollectRecycling(this, candidates, epoch, acquired));
+        return acquired;
+    }
 
     internal sealed class AutoFillToken
     {
@@ -166,7 +180,8 @@ internal sealed class PlacementRuntime
     }
     private bool Execute(Func<bool> action)
     {
-        if (executing || !RecoverPending()) { LastOutcome = PlacementOutcome.Rejected; return false; }
+        if (executing || !RecoverPending() || !BatchServiceWorkroomHost.FlushForPlacement(adapter.Storage))
+        { LastOutcome = PlacementOutcome.Rejected; return false; }
         executing = true; operation = new object(); operationGeneration = generation; changed = false;
         var complete = false;
         LastOutcome = PlacementOutcome.Rejected;
@@ -204,26 +219,13 @@ internal sealed class PlacementRuntime
         try
         {
             var result = adapter.Storage.InspectForwardPublication(pending);
-            if (result != CashRepairOutcome.Unknown) pending = null;
+            pending = null;
             return result;
         }
-        catch (Exception error) { Report("inspect", error); return CashRepairOutcome.Unknown; }
+        catch (Exception error) { pending = null; Report("inspect", error); return CashRepairOutcome.Unknown; }
     }
-    internal bool RecoverPending()
-    {
-        if (executing) return false;
-        executing = true;
-        try
-        {
-            if (!adapter.Storage.RecoverPlacementCustody()) return false;
-            return pending == null || Inspect() != CashRepairOutcome.Unknown;
-        }
-        finally { executing = false; }
-    }
+    internal bool RecoverPending() => !executing && adapter.Storage.RecoverPending();
     internal void Feedback(string key, params object[] args)
-    {
-        try { adapter.Feedback(key, args); }
-        catch (Exception error) { Report("feedback", error); }
-    }
-    internal void Report(string phase, Exception error) { try { Core.Log?.Warning("工作间放置 " + phase + "：" + error); } catch { } }
+        => OperationNotices.Feedback(() => adapter.Feedback(key, args));
+    internal void Report(string phase, Exception error) => Core.Log?.Warning("工作间放置 " + phase + "：" + error);
 }

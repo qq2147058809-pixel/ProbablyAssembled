@@ -129,6 +129,21 @@ internal static class ComponentAssembly
     }
     internal static long Capacity(IReadOnlyList<ComponentPartFacts> parts) => parts.Sum(part => (long)part.CapacityGB);
     internal static long Value(IReadOnlyList<ComponentPartFacts> parts) => parts.Aggregate(0L, (sum, part) => checked(sum + part.Value));
+    internal static int StandardGraphicsMemory(int tier) => tier switch
+    { 1 => 8, 2 => 8, 3 => 12, 4 => 16, 5 => 32, _ => 0 };
+    internal static double GraphicsPerformance(int tier, long memory) =>
+        0.55 + 0.45 * Math.Min(1, (double)memory / StandardGraphicsMemory(tier));
+    internal static decimal GraphicsCoreValue(int tier, long coreValue, long usableMemory) =>
+        coreValue - .4m * coreValue * (1 - Math.Min(1m, (decimal)usableMemory / StandardGraphicsMemory(tier)));
+    // Quote only: the core and saved card retain their real component values.
+    internal static long GraphicsQuote(IReadOnlyList<ComponentPartFacts> parts)
+    {
+        var value = Value(parts);
+        if (parts.Any(part => part.Broken) || !parts.Any(part => part.Family == "gpu")) return value;
+        var core = parts.Single(part => part.Kind == "core");
+        var memory = parts.Where(part => part.Kind == "memory" && !part.Broken).Sum(part => (long)part.CapacityGB);
+        return (long)Math.Ceiling(value - core.Value + GraphicsCoreValue(core.Tier, core.Value, memory));
+    }
     internal static long RatedPower(IReadOnlyList<ComponentPartFacts> parts, bool workingOnly = false) =>
         parts.Where(part => part.Family == "psu" && part.Kind == "power" && (!workingOnly || !part.Broken))
             .Sum(part => (long)ComponentRecipes.PsuWatts(part.Tier));

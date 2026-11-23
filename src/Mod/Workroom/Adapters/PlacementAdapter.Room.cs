@@ -21,7 +21,7 @@ internal sealed partial class PlacementAdapter
     {
         var record = State.Find(id);
         if (!Available(expected) || record?.Place != "room" || record.Item.Count != 1 ||
-            !WorkroomStorage.AcceptsIdentifier(record.Item.Identifier)) return false;
+            !WorkroomStorage.AcceptsBoxItem(record.Item.Identifier)) return false;
         var revision = State.Revision;
         var snapshot = WorkroomItemCodec.Reorient(record.Item, orientation ?? record.Item.Orientation);
         if (!SessionCurrent || State.Revision != revision || !ReferenceEquals(State.Find(id), record)) return false;
@@ -38,14 +38,13 @@ internal sealed partial class PlacementAdapter
         foreach (var drop in drops)
         {
             if (!drop.Unchanged) { failed++; continue; }
-            if (drop.Item.Count != 1 || !WorkroomStorage.AcceptsIdentifier(drop.Item.Identifier)) { skipped++; continue; }
+            if (drop.Item.Count != 1 || !WorkroomStorage.AcceptsBoxItem(drop.Item.Identifier)) { skipped++; continue; }
             ids.Add(drop.Id);
         }
         var published = ids.Count == 0 || runtime.Publish(State.Items.Select(record => ids.Contains(record.Id) ?
             WorkroomStorageState.Copy(record, "box", "") : record).ToList());
-        try { driver.Storage.NotifyText(WorkroomStorage.Text("selected_result", published ? ids.Count : 0,
-            skipped, failed + (published ? 0 : ids.Count), State.PendingRecords.Count)); }
-        catch (Exception error) { runtime.Report("feedback", error); }
+        OperationNotices.Feedback(() => driver.Storage.NotifyText(WorkroomStorage.Text("selected_result", published ? ids.Count : 0,
+            skipped, failed + (published ? 0 : ids.Count), State.PendingRecords.Count)));
         return published && failed == 0;
     }
     internal bool Take(PlacementRuntime runtime, string id, bool inRoom, long expected)
@@ -77,5 +76,5 @@ internal sealed partial class PlacementAdapter
         }
     }
     internal void NotifyStorage(PlacementRuntime runtime, string key)
-    { try { driver.Storage.NotifyFrom(driver.RoomAudio, key); } catch (Exception error) { runtime.Report("feedback", error); } }
+    => OperationNotices.Feedback(() => driver.Storage.NotifyFrom(driver.RoomAudio, key));
 }

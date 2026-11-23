@@ -18,7 +18,7 @@ internal sealed partial class WorkroomDriver
         // Global job keys may already hold this Driver's successor's callbacks.
         if (!ReferenceEquals(Current, this)) return;
         var cleanup = new OwnedUiCleanup();
-        foreach (var key in new[] { "npc.commerce", "npc.stories", "npc.luoxi", "npc.jiangbai", "npc.contact", "npc.collection-business" })
+        foreach (var key in new[] { "npc.commerce", "npc.stories", "npc.luoxi", "npc.jiangbai", "npc.contact", "npc.collection-phone", "npc.collection-business" })
             cleanup.Run(key, () => BusinessWork.Cancel(key));
         cleanup.ThrowIfFailed();
     }
@@ -93,6 +93,19 @@ internal sealed partial class WorkroomDriver
                 store.runID != run || store.saveSlotId != slot) return false;
             npcStepping=true;
             try { contact.WorldChanged(store); }
+            finally { npcStepping=false; }
+            return false;
+        },delayMs:50,intervalMs:50);
+        var phoneEffects = CollectionEffects;
+        if (phoneEffects != null) BusinessWork.Schedule("npc.collection-phone", () =>
+        {
+            if (npcObserversStopped || !ReferenceEquals(Current, this) || !ReferenceEquals(CollectionEffects, phoneEffects) ||
+                !PlayerStore.IsInstanceExist() || PlayerStore.Instance?.ReferenceKey() != pointer ||
+                store.runID != run || store.saveSlotId != slot || !ReferenceEquals(phoneEffects.Owner, store)) return false;
+            // A real world event retries registration independently of projection
+            // revisions. No call cleanup, cooldown publication or polling occurs.
+            npcStepping=true;
+            try { phoneEffects.Phone.Register(store.PhoneClientDict); }
             finally { npcStepping=false; }
             return false;
         },delayMs:50,intervalMs:50);

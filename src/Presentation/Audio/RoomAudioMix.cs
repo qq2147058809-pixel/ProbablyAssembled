@@ -20,6 +20,11 @@ internal sealed class RoomAudioMix
         target[0] = target[1] = 0;
         target[index] = 1;
     }
+    internal void SilenceMusic()
+    {
+        FadeMusic();
+        gain[0] = gain[1] = 0;
+    }
     internal void FadeMusic() => target[0] = target[1] = 0;
     internal bool MusicSilent(int index) => gain[index] == 0 && target[index] == 0;
     internal bool Faded => MusicSilent(0) && MusicSilent(1) && room == 0 && ventilation == 0 && fans == 0;

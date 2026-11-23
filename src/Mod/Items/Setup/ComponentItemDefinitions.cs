@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace PCExpansion;
 
 internal static class ComponentItemDefinitions
 {
+    internal const string SplitBudgetTag = "PCREPAIR_COMPONENT_SPLIT_BUDGET";
     private static readonly ItemAttachment[] wholeBehavior = { new ComponentAttachment(), new SavedSpriteAttachment() };
     private static readonly ItemAttachment[] partBehavior = { new PassiveMaterialAttachment(), new PartPresentationAttachment(), new SavedSpriteAttachment() };
     internal static IEnumerable<ItemDefinition> All()
@@ -13,7 +15,19 @@ internal static class ComponentItemDefinitions
         {
             var spec = model;
             yield return new ItemDefinition(spec.Id, spec.Owner.IsCase ? "machine_bay" : "common_electronic",
-                (item, _) => { item.unitCount = 1; ApplyWhole(item, spec.Id); }, wholeBehavior,
+                (item, values) =>
+                {
+                    item.unitCount = 1;
+                    ApplyWhole(item, spec.Id);
+                    // Only genuine new whole components get a generation-time budget.
+                    // Native decoding creates a temporary factory object before applying saved state.
+                    if (!ItemSetup.Restoring && spec.Broken && WorkroomComponentTemplates.TryWhole(spec.Id, out _, out _, out _))
+                    {
+                        item.EnableTag(SplitBudgetTag, false);
+                        item.state.GetTag(SplitBudgetTag).SetString(HardwareEconomyPrices.Component(spec.Owner.Stem, spec.Tier)
+                            .ToString(CultureInfo.InvariantCulture));
+                    }
+                }, wholeBehavior,
                 spec.Owner.IsCase && spec.Broken ? item => CaseUnboxing.EnsureLootAndLock(item, spec.Tier) : null);
         }
         foreach (var model in WorkroomComponentTemplates.Definitions)
@@ -58,6 +72,13 @@ internal static class ComponentItemDefinitions
     internal static void ApplyWhole(GameItem item, string id)
     {
         var spec = ComponentCatalog.Find(id) ?? throw new InvalidOperationException("配件定义不存在：" + id);
+        // Repair or a genuine intact replacement ends the manufactured-broken
+        // valuation; later damage must follow its own current state.
+        if (!spec.Broken)
+        {
+            item.DisableTag(ProductionOutput.CaseValueTag, false);
+            item.modifiedState?.dict?.Remove(ProductionOutput.CaseValueTag);
+        }
         item.identifier = spec.Id;
         item.identifierName = ComponentItemText.Name(spec); item.SetName(ComponentItemText.Name(spec));
         item.shortDescription = ComponentItemText.Description(spec); item.longDescription = ComponentItemText.Description(spec); item.flavorText = ComponentItemText.Flavor(spec);
@@ -88,7 +109,7 @@ internal static class ComponentItemDefinitions
         }
         if (spec.Broken) item.EnableTag(ComponentCatalog.BrokenTag, false); else item.DisableTag(ComponentCatalog.BrokenTag, false);
         item.DisableTag("BROKEN_MACHINE", false);
-        ComponentNative.SetTradeProperties(item, !spec.Owner.IsCase && ComponentCatalog.IsHighEndEligible(spec), !spec.Owner.IsCase && spec.Tier == 5);
+        ComponentNative.SetTradeProperties(item, !spec.Owner.IsCase && ComponentCatalog.IsHighEndEligible(spec), !spec.Owner.IsCase && ComponentCatalog.IsHighContrabandEligible(spec));
         if (spec.Owner.IsCase && !spec.Broken) CaseEconomy.EvaluateCase(item);
         else AssemblerTrading.RefreshLowerForWorkroom(item);
         WorkroomMachineAssembly.Refresh(item);

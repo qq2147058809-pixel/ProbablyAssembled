@@ -36,12 +36,12 @@ internal sealed partial class WorkroomStorageState
     internal string? Error { get; private set; }
     internal event Action? Changed;
     internal event Action? CollectionChanged;
-    internal bool Ready { get { Refresh(); return SameOwner() && Error == null && BoundWriter.Ready; } }
+    internal bool Ready => Refresh() && Error == null;
     internal IReadOnlyList<Record> Items { get { Refresh(); return document.Items; } }
     internal IReadOnlyList<Record> RoomItems { get { Refresh(); return room; } }
     internal IReadOnlyList<Record> PendingRecords { get { Refresh(); return pending; } }
     internal CollectionLedger.Document Collection { get { Refresh(); return CollectionStateCodec.Parse(document.Collection); } }
-    internal bool SameOwner() => ReferenceEquals(writer, storage.Writer) && owner != null && storage.SessionMatches(owner) && ReferenceEquals(NativeGameAccess.ExistingStore,owner) && owner.runID == run && owner.saveSlotId == slot;
+    internal bool SameOwner() => ReferenceEquals(writer, storage.Writer) && owner != null && storage.SessionMatches(owner) && owner.runID == run && owner.saveSlotId == slot;
     internal void Bind(PlayerStore store)
     {
         if (!storage.SessionMatches(store)) throw new InvalidOperationException("工作间只在正式会话就绪事件绑定。");
@@ -59,12 +59,12 @@ internal sealed partial class WorkroomStorageState
         excludedOccupancy = null; excludedId = null; Error = null; Epoch++;
         Notify(true);
     }
-    private void Refresh()
+    private bool Refresh()
     {
-        if (!SameOwner()) return;
+        if (!SameOwner()) return false;
         var writer = BoundWriter;
-        if (!writer.Ready) { Error = writer.Failure ?? "data_error"; return; }
-        if (backendRevision == writer.Revision) return;
+        if (!writer.Ready) { Error = writer.Failure ?? "data_error"; return false; }
+        if (backendRevision == writer.Revision) return true;
         WorkroomStateMapping.Projection candidate;
         try
         {
@@ -77,6 +77,7 @@ internal sealed partial class WorkroomStorageState
         projection = candidate;
         excludedOccupancy = null; excludedId = null; Error = null;
         Notify(candidate.CollectionChanged);
+        return true;
     }
     private bool HasCollections(Record record) => projection.HasCollections(record);
     private bool CollectionBindingsChanged(IReadOnlyList<Record> next)
@@ -92,11 +93,14 @@ internal sealed partial class WorkroomStorageState
     }
     private void Notify(bool collections)
     {
+        var failures = new List<Exception>();
         Dispatch(Changed); if (collections) Dispatch(CollectionChanged);
-        static void Dispatch(Action? listeners)
+        if (failures.Count != 0) throw new AggregateException("库存已发布，但状态通知尚未全部完成。", failures);
+        void Dispatch(Action? listeners)
         {
             if (listeners == null) return;
-            foreach (Action listener in listeners.GetInvocationList()) try { listener(); } catch (Exception ex) { Core.Log?.Warning("工作间状态通知失败："+ex.Message); }
+            foreach (Action listener in listeners.GetInvocationList())
+                try { listener(); } catch (Exception failure) { failures.Add(failure); }
         }
     }
     internal Record? Find(string id) { Refresh(); return records.TryGetValue(id,out var value) ? value : null; }
@@ -200,11 +204,9 @@ internal sealed partial class WorkroomStorageState
     internal bool HasStoredItem(PlayerStore store,string identifier)
     {
         if (!ReferenceEquals(owner,store) || !Ready) throw new InvalidOperationException("储物持有检查不属于当前有效会话。");
-        ValidatePersisted(); return Items.Any(record=>ContainsIdentifier(record.Item,identifier));
+        BoundWriter.RequireManagedView(document);
+        return projection.StoredIdentifiers.Contains(identifier);
     }
-    private static bool ContainsIdentifier(WorkroomItemCodec.Snapshot item,string identifier) => item.Identifier==identifier || item.Nodes.Any(node=>node.Identifier==identifier ||
-        node.SlotItems.Any(child=>ContainsIdentifier(child,identifier)) || (node.Composition?.Any(child=>ContainsIdentifier(child,identifier))??false) ||
-        (node.Machine?.Parts.Any(part=>ContainsIdentifier(part.Item,identifier))??false));
     internal void RemoveTransferred(string id,GameItem native)
     {
         storage.ApplyExternalPublication(PrepareTransferredRemoval(id,native));

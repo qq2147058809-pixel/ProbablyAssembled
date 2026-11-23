@@ -9,8 +9,8 @@ internal static class WorkroomQueryPresentation
         { "all", "cpu", "motherboard", "gpu", "ram", "ssd", "psu", "fan", "cooler", "case", "material", "other" };
 
     internal static (string Name, long Value, bool Broken, string Single) GroupKey(
-        string name, long value, bool broken, string place, string recordId, bool complete, bool groupable) =>
-        (name, value, broken, place == "box" && complete && groupable ? "" : recordId);
+        string name, long value, bool broken, string place, string recordId, bool complete, bool groupable, string groupModel = "") =>
+        (name, value, broken, place == "box" && complete && groupable ? groupModel : recordId);
 
     internal static bool MatchesText(string? query, string? name, string? identifier)
     {

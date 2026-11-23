@@ -89,7 +89,7 @@ internal static class ComputerItemOpenPatch
     private static IEnumerable<MethodBase> TargetMethods()
     {
         foreach (var name in new[] { "DoubleClickAction", "OpenContentAction", "OpenExamineAction", "ClickAction" })
-            yield return AccessTools.DeclaredMethod(typeof(ItemMouseDoubleClickHandler), name,
+            yield return ModReflect.Target(typeof(ItemMouseDoubleClickHandler), name,
                 name == "ClickAction" ? new[] { typeof(GameItem), typeof(Vector2), typeof(bool), typeof(bool) }
                     : new[] { typeof(GameItem), typeof(Vector2) })
                 ?? throw new MissingMethodException(typeof(ItemMouseDoubleClickHandler).FullName, name);
@@ -117,6 +117,8 @@ internal static class ComputerItemContainerTooltipPatch
 internal static class NativeItemInteraction
 {
     internal static string NormalizeName(string identifier, string name) =>
+        identifier == ProductionCycleMachine.ScannerId && name is ("小件扫描机" or "Component scanner" or "Сканер компонентов")
+            ? LanguageText.Get("production.component_scanner.name") :
         !LanguageText.IsChinese || string.IsNullOrEmpty(name) || ComponentCatalog.Find(identifier) == null
             ? name : ItemInformationPresentation.NormalizeComponentName(name);
 

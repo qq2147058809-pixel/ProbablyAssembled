@@ -6,7 +6,7 @@ internal sealed partial class NpcCommerceRuntime
 {
     internal bool HasAssemblerContact(PlayerStore store)
     {
-        if (!ReferenceEquals(owner, store) || !OwnerCurrent) return false;
+        if (!driver.Enabled || !ReferenceEquals(owner, store) || !OwnerCurrent) return false;
         try
         {
             if (store.modData != null && store.modData.TryGetValue(AssemblerClients.UnlockKey, out var value) && value == "1")
@@ -30,7 +30,6 @@ internal sealed partial class NpcCommerceRuntime
             store.modData ??= new System.Collections.Generic.Dictionary<string, string>();
             if (store.modData.TryGetValue(AssemblerClients.UnlockKey, out var value) && value == "1") return true;
             store.modData[AssemblerClients.UnlockKey] = "1";
-            Core.Debug("[深空装机] 当前存档已永久解锁 0504；名片丢失不再影响联系。");
             return true;
         }
         catch (Exception ex)
@@ -42,7 +41,7 @@ internal sealed partial class NpcCommerceRuntime
 
     internal bool IsAssemblerAlreadyAtStore(PlayerStore store)
     {
-        if (!ReferenceEquals(owner, store) || !OwnerCurrent) return false;
+        if (!driver.Enabled || !ReferenceEquals(owner, store) || !OwnerCurrent) return false;
         var current = store.currentClientInstance?.GetClientBlueprint();
         if (AssemblerClients.IsPhoneAssembler(current) && !ServerOrdersRuntime.IsDelivery(current)) return true;
         var queued = store.storeClientManager?.clientStack;
@@ -53,7 +52,7 @@ internal sealed partial class NpcCommerceRuntime
 
     internal AssemblerHooks.PhoneCallReceipt? BeginAssemblerPhone(PhoneUIManager phone, long number)
     {
-        if (number != AssemblerClients.PhoneNumber || owner == null || !OwnerCurrent ||
+        if (!driver.Enabled || number != AssemblerClients.PhoneNumber || owner == null || !OwnerCurrent ||
             owner.PhoneClientDict == null || !owner.PhoneClientDict.TryGetValue(number, out var contact) ||
             !AssemblerClients.IsPhoneContact(contact)) return null;
         // Missing numbers remain a native early return; do not register a
@@ -66,9 +65,8 @@ internal sealed partial class NpcCommerceRuntime
 
     internal void FinishAssemblerPhone(AssemblerHooks.PhoneCallReceipt call, bool ran)
     {
-        try
         {
-            if (!ran || !ReferenceEquals(call.Runtime, this) || !ReferenceEquals(owner, call.Owner) ||
+            if (!driver.Enabled || !ran || !ReferenceEquals(call.Runtime, this) || !ReferenceEquals(owner, call.Owner) ||
                 !OwnerCurrent || run != call.Run || slot != call.Slot ||
                 !ReferenceEquals(PhoneUIManager.Instance, call.Phone) || !call.Phone.NpcNative().isTalking ||
                 call.Phone.NpcNative().currentNumber != AssemblerClients.PhoneNumber ||
@@ -101,11 +99,9 @@ internal sealed partial class NpcCommerceRuntime
                 Core.Log?.Warning("0504 来客未确认进入当前队列，未消耗三天冷却。");
                 return;
             }
-            try { driver.ServerOrders.PrioritizeQueued(store); }
-            catch (Exception ex) { Core.Log?.Warning("0504 后送货队首调整暂未完成，稍后重试：" + ex); }
+            { driver.ServerOrders.PrioritizeQueued(store); }
             contact.UseService();
             Core.Debug("[深空装机] 0504 电话已接通，装机佬已加入来客队列，原版三天冷却已启动。");
         }
-        catch (Exception ex) { Core.Log?.Error("[深空装机] 处理 0504 电话来客失败：" + ex); }
     }
 }

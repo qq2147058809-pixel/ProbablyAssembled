@@ -6,8 +6,8 @@ using PCExpansion.Logic.Workroom;
 
 namespace PCExpansion;
 
-// One driver owns source execution, payment observations and completed native
-// receipt facts. Physical rewards/candidates remain owned by CollectionRewards.
+// Source execution is synchronous. Failed publications/payments are dropped;
+// physical reward attempt facts remain in the collection ledger.
 internal sealed partial class CollectionBusinessRuntime
 {
     private sealed class Publication
@@ -15,10 +15,8 @@ internal sealed partial class CollectionBusinessRuntime
         internal readonly CollectionBusinessContext Context;
         internal FormalStoragePublication Proof;
         internal readonly Action? Committed;
-        internal bool Attempted;
-        internal readonly bool UnpaidShopPrepare;
-        internal Publication(CollectionBusinessContext context, FormalStoragePublication proof, Action? committed, bool unpaidShopPrepare)
-        { Context = context; Proof = proof; Committed = committed; UnpaidShopPrepare = unpaidShopPrepare; }
+        internal Publication(CollectionBusinessContext context, FormalStoragePublication proof, Action? committed)
+        { Context = context; Proof = proof; Committed = committed; }
     }
     private sealed class Projection
     {
@@ -45,7 +43,7 @@ internal sealed partial class CollectionBusinessRuntime
     internal CollectionBusinessRuntime(CollectionBusinessAdapter adapter)
     { this.adapter = adapter; shop = new CollectionShopView(this); dialogue = new CollectionQuestDialogue(this, adapter); }
     internal bool Pending => executing || publication != null || payment != null || opening?.InProgress == true || ReceiptPending || !OwnerCurrent();
-    internal bool ReceiptPending => receipts.Count != 0 || trade != null || scavenging != null || unresolvedReceipt != null;
+    internal bool ReceiptPending => receipts.Count != 0 || trade != null || scavenging != null;
     internal bool ShopOpen => shop.Open;
     internal bool OwnsOperation(object lease) => executing && ReferenceEquals(operation, lease);
     private Projection Current
@@ -66,7 +64,16 @@ internal sealed partial class CollectionBusinessRuntime
         payment != null ? adapter.IsCurrent(payment.Context) :
         trade != null ? adapter.IsCurrent(trade.Context) : scavenging != null ? adapter.IsCurrent(scavenging.Context) :
         receipts.Count != 0 ? adapter.IsCurrent(receipts.Peek().Context) :
-        unresolvedReceipt != null ? adapter.IsCurrent(unresolvedReceipt.Context) : bound == null || adapter.IsCurrent(bound);
+        bound == null || adapter.IsCurrent(bound);
+    internal bool RecoveringOriginal { get; private set; }
+    private CollectionBusinessOutcome RunOriginal(Action action)
+    {
+        if (publication == null && payment == null && receipts.Count == 0) return CollectionBusinessOutcome.Refused;
+        var previous = RecoveringOriginal;
+        RecoveringOriginal = true;
+        try { return Run(action); }
+        finally { RecoveringOriginal = previous; }
+    }
     private CollectionBusinessOutcome Run(Action action)
     {
         if (executing || !OwnerCurrent()) return CollectionBusinessOutcome.Refused;
@@ -74,48 +81,50 @@ internal sealed partial class CollectionBusinessRuntime
         try { adapter.TryRun(operation, action); }
         catch (Exception error)
         {
-            lastRunFaulted = true; adapter.Report("operation", error);
+            lastRunFaulted = true;
             if (outcome != CollectionBusinessOutcome.Committed)
                 outcome = publication != null || payment != null ? CollectionBusinessOutcome.Unknown : CollectionBusinessOutcome.Failed;
+            adapter.Report("operation", error);
         }
-        finally { operation = null; executing = false; }
+        finally
+        {
+            if (outcome is CollectionBusinessOutcome.Failed or CollectionBusinessOutcome.Unknown)
+            {
+                publication = null; payment = null; questTransfer = null; receipts.Clear();
+            }
+            operation = null; executing = false;
+        }
         return outcome;
     }
     private bool Publish(CollectionBusinessContext context, IReadOnlyList<WorkroomStorageState.Record> records,
-        CollectionLedger.Document ledger, Action? committed = null, bool unpaidShopPrepare = false, Payment? startingPayment = null)
+        CollectionLedger.Document ledger, Action? committed = null, Payment? startingPayment = null)
     {
         if (publication != null) throw new InvalidOperationException("收藏来源仍持有原发布凭据。");
         var proof = adapter.Prepare(context, records, ledger);
-        publication = new Publication(context, proof, committed, unpaidShopPrepare);
+        publication = new Publication(context, proof, committed);
         if (startingPayment != null) payment = startingPayment;
-        return ResolvePublication(retryKnownBefore: false);
+        outcome = CollectionBusinessOutcome.Failed;
+        try { return ResolvePublication(); }
+        finally
+        {
+            publication = null;
+            if (outcome != CollectionBusinessOutcome.Committed) payment = null;
+        }
     }
-    private bool PublishLedger(CollectionBusinessContext context, CollectionLedger.Document ledger, Action? committed = null, bool unpaidShopPrepare = false, Payment? startingPayment = null) =>
-        Publish(context, adapter.State.Items, ledger, committed, unpaidShopPrepare, startingPayment);
-    private bool ResolvePublication(bool retryKnownBefore)
+    private bool PublishLedger(CollectionBusinessContext context, CollectionLedger.Document ledger, Action? committed = null, Payment? startingPayment = null) =>
+        Publish(context, adapter.State.Items, ledger, committed, startingPayment);
+    private bool ResolvePublication()
     {
         var original = publication!;
         adapter.RequireCurrent(original.Context);
-        if (!original.Attempted)
-        {
-            original.Attempted = true;
-            try { adapter.Apply(original.Proof); }
-            catch (Exception error) { lastRunFaulted = true; adapter.Report("publication", error); }
-        }
+        try { adapter.Apply(original.Proof); }
+        catch (Exception error) { lastRunFaulted = true; adapter.Report("publication", error); }
         var observed = adapter.Inspect(original.Context, original.Proof);
-        if (observed == CashRepairOutcome.Unknown) { outcome = CollectionBusinessOutcome.Unknown; return false; }
-        if (observed == CashRepairOutcome.NotCommitted)
+        if (observed != CashRepairOutcome.Committed)
         {
-            if (original.UnpaidShopPrepare && payment is { Kind: PaymentKind.ShopDebit, Attempted: false })
-            {
-                publication = null; payment = null; outcome = CollectionBusinessOutcome.Refused;
-                return true; // No debit and no prepared image ever became authoritative.
-            }
-            if (!retryKnownBefore) { outcome = CollectionBusinessOutcome.Waiting; return false; }
-            // This is now a proved Before stage. Reuse the fixed After graph,
-            // never rebuild a loan/factory/cash operation from a UI callback.
-            original.Proof = adapter.Reprepare(original.Context, original.Proof); original.Attempted = false;
-            return ResolvePublication(retryKnownBefore: false);
+            publication = null; payment = null;
+            outcome = observed == CashRepairOutcome.Unknown ? CollectionBusinessOutcome.Unknown : CollectionBusinessOutcome.Failed;
+            return false;
         }
         adapter.Refresh(original.Context);
         publication = null;
@@ -126,21 +135,10 @@ internal sealed partial class CollectionBusinessRuntime
         original.Committed?.Invoke();
         return publication == null;
     }
-    internal bool BeforeSave()
-    {
-        if (executing || questTransfer != null || !OwnerCurrent()) return false;
-        if (publication != null) Run(() => ResolvePublication(retryKnownBefore: true));
-        if (publication != null) return false;
-        if (payment != null) Run(RecoverPayment);
-        if (payment != null) return false;
-        Drain();
-        if (ReceiptPending || publication != null) return false;
-        AdvanceSources();
-        if (Pending) return false;
-        if (!adapter.State.Ready) return true;
-        var state = Current;
-        return state.Quests["xiya"].Phase != "payment" && !state.Shops.Purchases.Any(item => item.Phase == "prepared");
-    }
+    // Save is not a recovery trigger. Only an executing native operation owns
+    // an exclusion window; no debit, reward, receipt or publication is replayed.
+    internal bool BeforeSave() => !executing && publication == null && payment == null && questTransfer == null &&
+        trade == null && scavenging == null;
     internal bool BeforeSessionChange() => BeforeSave();
     internal void SessionReady()
     {
@@ -151,7 +149,7 @@ internal sealed partial class CollectionBusinessRuntime
     internal void SessionLeaving()
     {
         if (!BeforeSessionChange()) throw new InvalidOperationException("收藏来源原凭据尚未完成，不能切换会话。");
-        bound = null; projection = null; opening = null;
+        bound = null; projection = null; opening = null; unresolvedReceipt = null;
         SceneChanged();
     }
     internal void SceneChanged()
@@ -161,7 +159,7 @@ internal sealed partial class CollectionBusinessRuntime
         cleanup.Run("collection-shop", shop.Close); cleanup.Run("collection-dialogue", dialogue.Close);
         cleanup.ThrowIfFailed();
         restoredClient = departingClient = UiReference.Zero;
-        // A scene never drops a source proof, payment observation or receipt.
+        publication = null; payment = null; questTransfer = null; receipts.Clear();
     }
     internal void CloseShop() { shopGeneration++; shop.Close(); }
     internal void PrepareRelease()
@@ -174,20 +172,26 @@ internal sealed partial class CollectionBusinessRuntime
     internal void Release() => SceneChanged();
     internal void WorldChanged()
     {
-        if (executing || !OwnerCurrent()) return;
-        BeforeSave();
+        if (!adapter.Enabled || executing || !OwnerCurrent()) return;
+        // Native callbacks can enqueue while another operation owns storage.
+        // Settle those unstarted observations at the scheduled world event;
+        // Pending includes this queue and must not prevent its own completion.
+        if (receipts.Count != 0) Drain();
         if (Pending || questTransfer != null || !adapter.State.Ready) return;
         RestoreMerchant();
         AdvanceSources();
     }
     private void Present(Action effect)
     { try { effect(); } catch (Exception error) { adapter.Report("presentation", error); } }
-    internal void AttachDialogue(ref Dialogue root) => dialogue.Attach(ref root);
+    internal void AttachDialogue(ref Dialogue root)
+    {
+        if (!AttachFishGift(ref root)) dialogue.Attach(ref root);
+    }
     internal void NativeFailure(string phase, object scope, Exception error)
     {
         var context = bound ?? adapter.NativeContext();
         if (context != null) unresolvedReceipt = new ReceiptFault(context, scope, error);
-        adapter.Report(phase, error);
+        adapter.Report("dropped-progress/" + phase, error);
     }
     internal CollectionBusinessContext? NativeEntryContext() => OwnerCurrent() ? adapter.ReadContext() : null;
     internal void Report(string phase, Exception error) => adapter.Report(phase, error);

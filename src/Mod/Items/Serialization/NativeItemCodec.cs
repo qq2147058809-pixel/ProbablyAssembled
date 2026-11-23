@@ -15,16 +15,32 @@ namespace PCExpansion
     // every internal item; display summaries never substitute for these records.
     internal static class NativeItemCodec
     {
+        [ThreadStatic] private static int quietMachineDepth;
+
+        private readonly struct QuietMachineScope : IDisposable
+        {
+            private readonly bool active;
+            internal QuietMachineScope(bool active) { this.active = active; if (active) quietMachineDepth++; }
+            public void Dispose() { if (active) quietMachineDepth--; }
+        }
+
+        [HarmonyLib.HarmonyPatch(typeof(AudioManager), nameof(AudioManager.Play3), new[] { typeof(string) })]
+        private static class MachineSlotSound
+        {
+            private static bool Prefix(string __0) => quietMachineDepth == 0 ||
+                __0 is not ("battery_insert" or "battery_removed" or "module_insert" or "module_remove");
+        }
+
         internal const string CompositionTag = "PCREPAIR_COMPONENT_COMPOSITION_V3";
         internal const string MachineTag = "PCREPAIR_MACHINE_ASSEMBLY_V3";
         internal const string CrateTag = "PCREPAIR_CRATE_CONTENTS_V1";
         internal const string PartTag = "PCREPAIR_COMPONENT_PART_STATE_V1";
         internal const string SeedTag = "PCREPAIR_COMPONENT_DAMAGE_SEED_V1";
         private static readonly string[] AssemblyTags = { MachineTag, CompositionTag, CrateTag };
-        private static readonly FieldInfo Heap = RequiredField(typeof(SaveManager), "itemHeap");
-        private static readonly FieldInfo Dict = RequiredField(typeof(SaveManager), "itemDict");
-        private static readonly FieldInfo Uuid = RequiredField(typeof(SaveManager), "currentUUID");
-        private static readonly FieldInfo TagString = RequiredField(typeof(TagState), "internalValueString");
+        private static readonly FieldInfo Heap = RequiredField(typeof(SaveManager).GetField("itemHeap", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly), "itemHeap");
+        private static readonly FieldInfo Dict = RequiredField(typeof(SaveManager).GetField("itemDict", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly), "itemDict");
+        private static readonly FieldInfo Uuid = RequiredField(typeof(SaveManager).GetField("currentUUID", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly), "currentUUID");
+        private static readonly FieldInfo TagString = RequiredField(typeof(TagState).GetField("internalValueString", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly), "internalValueString");
         internal const string NativeTarget = "DD313F73681D5146581F5DC6F981AEC22E925C4602CD93C1E99FDEE2D38F9152";
         private static readonly Dictionary<Type, Dictionary<string, MemberInfo>> Members = new Dictionary<Type, Dictionary<string, MemberInfo>>();
         internal sealed class Candidate
@@ -174,6 +190,7 @@ namespace PCExpansion
 
         internal static Candidate Restore(JObject snapshot)
         {
+            using var slotSounds = new QuietMachineScope(BatchServiceWorkroomHost.IsMachine((string)snapshot["Identifier"]!));
             using var restoration = PCExpansion.ItemSetup.EnterRehydration();
             PlayerStore owner;
             SaveState native;
@@ -234,8 +251,12 @@ namespace PCExpansion
 #if FORMAL_WORKROOM
                         using var performance = PerformanceTrace.Begin(PerformanceTrace.Part.RestoreVerify);
 #endif
-                        if (!Equivalent(snapshot, Capture(candidate.Root))) throw Error("恢复后完整物品信息不一致");
+                        var actual = Capture(candidate.Root);
+                        if (!Equivalent(snapshot, actual))
+                            throw Error("恢复后完整物品信息不一致：" + DescribeDifference(snapshot, actual));
                     }
+                    // Saved state is restored and strictly verified before current derived trade rules apply.
+                    foreach (var item in candidate.Nodes) ComponentNative.RemoveIneligibleContraband(item);
                     return candidate;
                 }
                 catch
@@ -303,6 +324,7 @@ namespace PCExpansion
         internal static void Destroy(Candidate candidate)
         {
             if (candidate.Cleaned) return;
+            using var slotSounds = new QuietMachineScope(candidate.Root != null && BatchServiceWorkroomHost.IsMachine(candidate.Root.identifier));
             try { DestroyCore(candidate); }
             catch { candidate.Custodian.RetainCandidateCleanup(candidate); throw; }
             candidate.Custodian.CompleteCandidateCleanup(candidate);
@@ -795,11 +817,23 @@ namespace PCExpansion
             if (Members.TryGetValue(type, out var found)) return found;
             if (type != typeof(GameItem) && type != typeof(TagState) && type != typeof(ItemFeature) && type != typeof(ItemCondition) && type != typeof(CombatAbilityEffect)) throw Error("未允许的标量类型");
             var result = new Dictionary<string, MemberInfo>(StringComparer.Ordinal);
-            foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            var properties = type == typeof(GameItem) ? typeof(GameItem).GetProperties(BindingFlags.Public | BindingFlags.Instance) :
+                type == typeof(TagState) ? typeof(TagState).GetProperties(BindingFlags.Public | BindingFlags.Instance) :
+                type == typeof(ItemFeature) ? typeof(ItemFeature).GetProperties(BindingFlags.Public | BindingFlags.Instance) :
+                type == typeof(ItemCondition) ? typeof(ItemCondition).GetProperties(BindingFlags.Public | BindingFlags.Instance) :
+                type == typeof(CombatAbilityEffect) ? typeof(CombatAbilityEffect).GetProperties(BindingFlags.Public | BindingFlags.Instance) :
+                throw Error("未允许的标量类型");
+            foreach (var property in properties)
                 if (property.DeclaringType == type && property.CanRead && property.GetSetMethod(false) != null && property.GetIndexParameters().Length == 0 && property.Name != "valueString" && property.Name != "spriteChanged" && IsScalar(property.PropertyType)) result.Add(property.Name, property);
             // The Mono source exposes fields where the IL2CPP wrapper exposed
             // properties. Keep its legacy alias for read-only backing members.
-            foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+            var fields = type == typeof(GameItem) ? typeof(GameItem).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly) :
+                type == typeof(TagState) ? typeof(TagState).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly) :
+                type == typeof(ItemFeature) ? typeof(ItemFeature).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly) :
+                type == typeof(ItemCondition) ? typeof(ItemCondition).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly) :
+                type == typeof(CombatAbilityEffect) ? typeof(CombatAbilityEffect).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly) :
+                throw Error("未允许的标量类型");
+            foreach (var field in fields)
             {
                 if (field.IsInitOnly || !IsScalar(field.FieldType) || field.Name == "spriteChanged") continue;
                 var name = field.Name;
@@ -982,7 +1016,7 @@ namespace PCExpansion
         private static int Int(JObject value, string key) => value[key]?.Type == JTokenType.Integer ? value[key]!.Value<int>() : throw Error("整数字段无效：" + key);
         private static long Long(JObject value, string key) => value[key]?.Type == JTokenType.Integer ? value[key]!.Value<long>() : throw Error("长整数字段无效：" + key);
         private static bool Bool(JObject value, string key) => value[key]?.Type == JTokenType.Boolean ? value[key]!.Value<bool>() : throw Error("布尔字段无效：" + key);
-        private static FieldInfo RequiredField(Type type, string name) => type.GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly) ?? throw Error("原生字段不存在：" + type.Name + "." + name);
+        private static FieldInfo RequiredField(FieldInfo? field, string name) => field ?? throw Error("原生字段不存在：" + name);
         private static PlayerStore CurrentStore() => PlayerStore.HasInstance && PlayerStore.Instance != null ? PlayerStore.Instance : throw Error("当前店铺会话不存在");
         private static InvalidOperationException Error(string message) => new InvalidOperationException(message + "；原记录保留，拒绝继续物品交接。");
     }

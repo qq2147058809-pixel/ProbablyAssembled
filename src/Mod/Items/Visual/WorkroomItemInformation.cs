@@ -42,7 +42,7 @@ internal static class WorkroomItemInformation
             Broken = item.Broken,
             ShortDescription = ScalarText(root, "shortDescription"),
             LongDescription = ScalarText(root, "longDescription"),
-            Flavor = item.Identifier == NpcItemDefinitions.ContactCardId ? "" : ScalarText(root, "flavorText"),
+            Flavor = ScalarText(root, "flavorText"),
         };
         // Add the collection display category, then read the unchanged native type list.
         try

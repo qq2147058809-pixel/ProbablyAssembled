@@ -22,12 +22,15 @@ internal sealed class MachineAssessmentResult
     internal bool Complete => Status == MachineDetectionStatus.Complete;
     internal bool Intact => Status != MachineDetectionStatus.Invalid && Status != MachineDetectionStatus.BodyBroken && Status != MachineDetectionStatus.InternalBroken;
     internal bool HighEnd => Intact && Parts.Any(part => part.Tier >= 5 || part.Tier == 4 && (part.Kind == "gpu" || part.Kind == "cpu"));
-    internal bool HighContraband => Intact && Parts.Any(part => part.Tier == 5);
+    internal bool HighContraband => Intact && Parts.Any(part => MachineAssessment.IsHighContrabandEligible(part.Kind, part.Tier));
     internal bool AllowsTierRange(int minimum, int maximum) => Complete && Parts.All(part => part.Tier >= minimum && part.Tier <= maximum);
     internal bool UpperShowcaseEligible => AllowsTierRange(3, 5) && Parts.Any(part => part.Tier >= 4);
 }
 internal static class MachineAssessment
 {
+    internal static bool IsHighContrabandEligible(string kind, int tier) =>
+        tier == 5 && kind is "cpu" or "gpu";
+
     internal static MachineAssessmentResult Assess(string family, bool bodyBroken, IEnumerable<MachinePartFacts> source)
     {
         var parts = source.ToArray();
@@ -66,8 +69,8 @@ internal static class MachineAssessment
         var parts = source.ToArray();
         if (bodyBroken || parts.Any(part => part.Broken)) return (false, false);
         return (parts.Any(part => part.Tier >= 5 || part.Tier == 4 && (part.Kind == "gpu" || part.Kind == "cpu")),
-            parts.Select(part => part.Tier).DefaultIfEmpty(0).Max() == 5);
+            parts.Any(part => IsHighContrabandEligible(part.Kind, part.Tier)));
     }
     internal static int BonusPercent(string? label) => label switch { "整机" => 20, "性价比机器" => 30, "刀把机" => 10, _ => 0 };
-    internal static long ApplyBonus(long value, int percent) => (long)Math.Round(value * (1.0 + percent / 100.0));
+    internal static long ApplyBonus(long value, int percent) => (long)Math.Ceiling(value * (1m + percent / 100m));
 }

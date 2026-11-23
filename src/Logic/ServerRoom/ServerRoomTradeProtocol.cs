@@ -51,26 +51,49 @@ internal static class ServerRoomTradeProtocol
 
     internal static TradeQuote Quote(decimal price, decimal depthAmount, long microQty, bool buy, long signedDailyNetMicro, decimal feeRate = .01m)
     {
+        var cash = CalculateCash(price, depthAmount, microQty, buy, signedDailyNetMicro, feeRate, out var gross, out var after);
+        if (cash == 0) throw new InvalidOperationException("成交现金为零或超出安全范围。");
+        return new TradeQuote { MicroQuantity = microQty, AfterNetMicro = after, Gross = gross.Fixed18(), Cash = cash };
+    }
+
+    // A search candidate may legitimately round down to zero without being tradable.
+    internal static int SellCandidateCash(decimal price, decimal depthAmount, long microQty, long signedDailyNetMicro, decimal feeRate) =>
+        CalculateCash(price, depthAmount, microQty, false, signedDailyNetMicro, feeRate, out _, out _);
+
+    private static int CalculateCash(decimal price, decimal depthAmount, long microQty, bool buy, long signedDailyNetMicro,
+        decimal feeRate, out Ratio gross, out long after)
+    {
         ValidateFeeRate(feeRate);
-        var gross = ExactGross(price, depthAmount, microQty, buy, signedDailyNetMicro, out var after);
+        gross = ExactGross(price, depthAmount, microQty, buy, signedDailyNetMicro, out after);
         var withFee = gross * Ratio.Of(buy ? 1m + feeRate : 1m - feeRate);
         var cash = buy ? withFee.Ceiling() : withFee.Floor();
-        if (cash < 1 || cash > int.MaxValue) throw new InvalidOperationException("成交现金为零或超出安全范围。");
-        return new TradeQuote { MicroQuantity = microQty, AfterNetMicro = after, Gross = gross.Fixed18(), Cash = (int)cash };
+        if (cash < 0 || cash > int.MaxValue) throw new InvalidOperationException("成交现金为零或超出安全范围。");
+        return (int)cash;
     }
 
     private static Ratio ExactGross(decimal price, decimal depthAmount, long qty, bool buy, long x, out long after)
     {
         if (qty <= 0) throw new ArgumentOutOfRangeException(nameof(qty));
         ValidatePosition(price, depthAmount, x);
+        if (!TryGross(price, depthAmount, qty, buy, x, out var gross, out after))
+            throw new InvalidOperationException("超过当日可成交深度或数量范围。");
+        return gross;
+    }
+
+    // The caller already admitted the market and starting position. A search
+    // candidate exceeding depth/capacity is a normal refusal, not an exception.
+    private static bool TryGross(decimal price, decimal depthAmount, long qty, bool buy, long x, out Ratio gross, out long after)
+    {
+        gross = default; after = 0;
         var next = (BigInteger)x + (buy ? (BigInteger)qty : -(BigInteger)qty);
-        if (next < -long.MaxValue || next > long.MaxValue) throw new InvalidOperationException("当日净成交数量超界。");
+        if (next < -long.MaxValue || next > long.MaxValue) return false;
         after = (long)next;
-        ValidatePosition(price, depthAmount, after);
+        if (!PositionAllowed(price, depthAmount, after)) return false;
         var p = Ratio.Of(price); var depth = Ratio.Of(depthAmount);
         var amount = new Ratio(qty, 1000000) * p;
         var now = new Ratio(x, 1000000) * p;
-        return amount * (Ratio.Of(1m) + now / depth + (buy ? amount : Ratio.Of(-1m) * amount) / (depth * Ratio.Of(2m)));
+        gross = amount * (Ratio.Of(1m) + now / depth + (buy ? amount : Ratio.Of(-1m) * amount) / (depth * Ratio.Of(2m)));
+        return true;
     }
 
     private static bool LessOrEqual(Ratio a, Ratio b) => a.N * b.D <= b.N * a.D;
@@ -79,10 +102,12 @@ internal static class ServerRoomTradeProtocol
     {
         RequireMarket(price, depthAmount);
         if (signedDailyNetMicro == long.MinValue) throw new ArgumentOutOfRangeException(nameof(signedDailyNetMicro));
-        var current = new Ratio(BigInteger.Abs(signedDailyNetMicro), 1) * Ratio.Of(price);
-        if (!LessOrEqual(current, Ratio.Of(depthAmount) * Ratio.Of(250000m)))
+        if (!PositionAllowed(price, depthAmount, signedDailyNetMicro))
             throw new InvalidOperationException("超过当日可成交深度。");
     }
+    private static bool PositionAllowed(decimal price, decimal depthAmount, long signedDailyNetMicro) =>
+        LessOrEqual(new Ratio(BigInteger.Abs(signedDailyNetMicro), 1) * Ratio.Of(price),
+            Ratio.Of(depthAmount) * Ratio.Of(250000m));
     private static void RequireMarket(decimal price, decimal depth)
     {
         if (price < .000000000001m || price > 15000000m || depth <= 0 || depth > 100000m)
@@ -102,21 +127,21 @@ internal static class ServerRoomTradeProtocol
         // Validate the starting position even when the caller has no cash or inventory.
         ValidatePosition(price, depth, x);
         long low = 0, high = limit;
+        BigInteger bestCash = 0;
         while (low < high)
         {
             var mid = low + (high - low) / 2 + 1;
-            bool legal;
-            try
+            var legal = TryGross(price, depth, mid, buy, x, out var gross, out _);
+            BigInteger cash = 0;
+            if (legal)
             {
-                var g = ExactGross(price, depth, mid, buy, x, out _);
-                var f = g * Ratio.Of(buy ? 1m + feeRate : 1m - feeRate);
-                legal = (buy ? f.Ceiling() : f.Floor()) <= cashLimit;
+                var withFee = gross * Ratio.Of(buy ? 1m + feeRate : 1m - feeRate);
+                cash = buy ? withFee.Ceiling() : withFee.Floor();
+                legal = cash <= cashLimit;
             }
-            catch (InvalidOperationException) { legal = false; }
-            if (legal) low = mid; else high = mid - 1;
+            if (legal) { low = mid; bestCash = cash; }
+            else high = mid - 1;
         }
-        if (low == 0) return 0;
-        try { return Quote(price, depth, low, buy, x, feeRate).Cash <= cashLimit ? low : 0; }
-        catch (InvalidOperationException) { return 0; }
+        return low > 0 && bestCash >= 1 ? low : 0;
     }
 }

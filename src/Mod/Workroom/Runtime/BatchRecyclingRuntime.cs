@@ -141,6 +141,8 @@ internal sealed class BatchRecyclingRuntime
         token.Used = true;
         executing = true; operation = new object();
         var result = BatchRecyclingOutcome.Rejected;
+        var before = BatchRecyclingOutcome.Failed;
+        IBatchRecyclingCommand? command = null;
         var refusal = "changed";
         try
         {
@@ -151,25 +153,20 @@ internal sealed class BatchRecyclingRuntime
                 { result = BatchRecyclingOutcome.Stale; return; }
                 pending = adapter.CreateCommand(token.Facts, token.Plan,
                     () => token.Generation == generation && executing);
-                var command = pending;
-                var before = BatchRecyclingOutcome.Failed;
-                try
-                {
-                    if (!command.Commit()) before = BatchRecyclingOutcome.Stale;
-                }
-                catch (Exception error) { Report("commit", error); }
-                result = Resolve(before);
-                if (result == BatchRecyclingOutcome.Stale) refusal = command.Refusal;
+                command = pending;
+                if (!command.Commit()) before = BatchRecyclingOutcome.Stale;
             });
         }
         catch (Exception error)
         {
             Report("execute", error);
-            // The storage lease's finally can fail after a successful publication.
-            if (result != BatchRecyclingOutcome.Committed)
-                result = pending != null ? Resolve() : BatchRecyclingOutcome.Failed;
         }
         finally { operation = null; executing = false; }
+        if (pending != null)
+        {
+            result = Resolve(before);
+            if (result == BatchRecyclingOutcome.Stale) refusal = command!.Refusal;
+        }
         if (result == BatchRecyclingOutcome.Failed) faulted = true;
         Feedback(result == BatchRecyclingOutcome.Committed ? "done" : result == BatchRecyclingOutcome.Stale ? refusal : "unavailable");
         return result;
@@ -180,24 +177,18 @@ internal sealed class BatchRecyclingRuntime
         try
         {
             var state = pending.Inspect();
+            pending = null;
             if (state == RepairPublicationState.Unknown)
             { faulted = true; ResetPreviews(); return BatchRecyclingOutcome.Unknown; }
             pending = null;
             return state == RepairPublicationState.Committed ? BatchRecyclingOutcome.Committed : before;
         }
         catch (Exception error)
-        { faulted = true; ResetPreviews(); Report("inspect", error); return BatchRecyclingOutcome.Unknown; }
+        { pending = null; faulted = true; ResetPreviews(); Report("inspect", error); return BatchRecyclingOutcome.Unknown; }
     }
-    internal bool RecoverPending()
-    {
-        if (executing) return false;
-        if (pending == null) return true;
-        executing = true;
-        try { return Resolve() != BatchRecyclingOutcome.Unknown; }
-        finally { executing = false; }
-    }
+    internal bool RecoverPending() => !executing;
     private void Feedback(string key)
-    { try { adapter.Notify(key); } catch (Exception error) { Report("feedback", error); } }
+    => OperationNotices.Feedback(() => adapter.Notify(key));
     private void Report(string phase, Exception error)
-    { try { adapter.Report(phase, error); } catch { } }
+    => adapter.Report(phase, error);
 }

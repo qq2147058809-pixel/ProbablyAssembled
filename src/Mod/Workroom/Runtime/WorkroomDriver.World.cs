@@ -8,7 +8,7 @@ internal sealed partial class WorkroomDriver
 {
     private bool worldEnabled;
     private NpcCommerceRuntime? worldDoctorStockOwner;
-    private bool ForeignWorldPending => StoryTransfers.Pending || NpcCommerce.Pending;
+    private bool ForeignWorldPending => StoryTransfers.InProgress || NpcCommerce.InProgress;
     internal bool WorldPending => ForeignWorldPending || CollectionBusiness.Pending || CollectionRewards.Pending;
     internal bool WorldDeliveryBlocked => ForeignWorldPending || CollectionBusiness.Pending;
     internal bool WorldSourceBlocked => ForeignWorldPending;
@@ -17,7 +17,7 @@ internal sealed partial class WorkroomDriver
     internal bool StoryCustodyCommandBlocked(StoryTransferRuntime runtime, object lease) =>
         !ReferenceEquals(Current, this) || !Enabled || !ReferenceEquals(StoryTransfers, runtime) ||
         !runtime.OwnsConsumption(lease) || Placement.Pending || MachineAssembly.Pending || ComponentAssembly.Pending ||
-        Recycling.Pending || PartProcessing.Pending || CashRepair.Pending || CollectionRoom.Pending ||
+        Recycling.Pending || PartProcessing.Pending || CollectionRoom.Pending ||
         CollectionRewards.Pending || CollectionBusiness.Pending || RepairPublicationPending || NpcCommerce.Pending ||
         foreignTransfers.Any(pending => pending()) ||
         storyTransfers.Any(pending => !ReferenceEquals(pending, collectionTransfer) && pending());
@@ -50,7 +50,6 @@ internal sealed partial class WorkroomDriver
     internal void DisableWorld()
     {
         if (!worldEnabled) return;
-        if (CollectionRewards.BeforeSessionChange() == false) throw new InvalidOperationException("收藏奖励原交接尚未完成。");
         worldEnabled = false;
         if (worldDoctorStockOwner != null) ModHook.OnPlaceInventorInventoryItemLate -= worldDoctorStockOwner.OnDoctorStock;
         worldDoctorStockOwner = null;
@@ -67,27 +66,20 @@ internal sealed partial class WorkroomDriver
         NpcCommerce.RestoreAssemblers(store);
         NpcCommerce.RestoreUpperBuyer(store);
         NpcCommerce.RestoreSecurity(store);
+        CollectionRewards.SessionReady();
         CollectionEffects.SessionReady(store);
         CollectionBusiness.SessionReady();
         WakeWorld(store);
     }
     internal bool BeforeWorldSave()
     {
-        // Execute every recovery boundary even if an earlier one must block.
-        var ready = CollectionRewards.BeforeSave();
-        ready &= CollectionBusiness.BeforeSave();
-        ready &= StoryTransfers.BeforeSave();
-        ready &= LuoxiStory.BeforeSave();
-        ready &= JiangbaiStory.BeforeSave();
-        ready &= MysteriousContact.BeforeSave();
-        ready &= NpcStories.BeforeSave();
-        ready &= NpcCommerce.BeforeSave();
-        return ready;
+        // Business documents publish at their own operation boundary. Saving
+        // never retries a reward, payment, refund or story transfer.
+        return true;
     }
     internal void WorldSessionLeaving()
     {
-        if (CollectionRewards.BeforeSessionChange() == false) throw new InvalidOperationException("收藏奖励原交接尚未完成。");
-        if (!BeforeWorldSave()) throw new InvalidOperationException("收藏或NPC交接仍未决，不能切换会话。");
+        CollectionRewards.SessionLeaving();
         CollectionBusiness.SessionLeaving();
         CollectionEffects.SessionLeaving();
         NpcCommerce.InvalidateIntroductions();

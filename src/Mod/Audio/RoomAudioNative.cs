@@ -8,9 +8,9 @@ namespace PCExpansion;
 internal static class RoomAudioNative
 {
     private static readonly AccessTools.FieldRef<AudioManager> manager =
-        AccessTools.StaticFieldRefAccess<AudioManager>(Field(typeof(AudioManager), "mInstance", typeof(AudioManager)));
+        AccessTools.StaticFieldRefAccess<AudioManager>(Field(AccessTools.DeclaredField(typeof(AudioManager), "mInstance"), typeof(AudioManager), "mInstance", typeof(AudioManager)));
     private static readonly AccessTools.FieldRef<AudioDirectory> directory =
-        AccessTools.StaticFieldRefAccess<AudioDirectory>(Field(typeof(AudioDirectory), "activeDirectory", typeof(AudioDirectory)));
+        AccessTools.StaticFieldRefAccess<AudioDirectory>(Field(AccessTools.DeclaredField(typeof(AudioDirectory), "activeDirectory"), typeof(AudioDirectory), "activeDirectory", typeof(AudioDirectory)));
 
     // AudioManager.Instance creates a native manager. Borrow only the existing
     // manager; absence must never create a second music owner.
@@ -41,9 +41,9 @@ internal static class RoomAudioNative
     { root.SetActive(false); UnityEngine.Object.Destroy(root); }
     internal static void DestroyClip(AudioClip clip) => UnityEngine.Object.Destroy(clip);
 
-    private static FieldInfo Field(Type owner, string name, Type value)
+    private static FieldInfo Field(FieldInfo? binding, Type owner, string name, Type value)
     {
-        var field = AccessTools.DeclaredField(owner, name) ?? throw new MissingFieldException(owner.FullName, name);
+        var field = binding ?? throw new MissingFieldException(owner.FullName, name);
         if (!field.IsStatic || field.FieldType != value)
             throw new InvalidOperationException("正式区域音频字段签名变化：" + owner.FullName + "." + name);
         return field;

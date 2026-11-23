@@ -46,8 +46,8 @@ internal interface ICollectionRoomAdapter
 }
 internal enum CollectionRoomOutcome { Rejected, Stale, Committed, Failed, Unknown }
 
-// One displayed target and one original publication receipt. Views are disposable;
-// a pending command remains owned here until the actual writer can classify it.
+// One displayed token executes once. An unconfirmed publication ends the
+// operation instead of retaining a recovery command across saves or scenes.
 internal sealed class CollectionRoomRuntime
 {
     internal sealed class PreviewToken
@@ -77,14 +77,14 @@ internal sealed class CollectionRoomRuntime
     private object? operation;
     private ICollectionRoomCommand? pending;
     internal CollectionRoomRuntime(ICollectionRoomAdapter adapter) { this.adapter = adapter; }
-    internal bool Pending => executing || pending != null;
+    internal bool Pending => executing;
     internal bool InProgress => executing;
     internal bool OwnsOperation(object lease) => executing && pending == null && ReferenceEquals(operation, lease);
     internal void ResetPreviews() { generation++; view = null; }
     internal void OpenPreview()
     {
         ResetPreviews();
-        if (executing || !RecoverPending() || !adapter.RecoverOthers()) return;
+        if (executing || !adapter.RecoverOthers()) return;
         faulted = false;
     }
     internal View Preview(string typeId, string instanceId, long epoch)
@@ -152,8 +152,8 @@ internal sealed class CollectionRoomRuntime
             if (result != CollectionRoomOutcome.Committed)
                 result = pending != null ? Resolve() : CollectionRoomOutcome.Failed;
         }
-        finally { operation = null; executing = false; ResetPreviews(); }
-        if (result == CollectionRoomOutcome.Failed) faulted = true;
+        finally { pending = null; operation = null; executing = false; ResetPreviews(); }
+        if (result is CollectionRoomOutcome.Failed or CollectionRoomOutcome.Unknown) faulted = true;
         return result;
     }
     private CollectionRoomOutcome Resolve(CollectionRoomOutcome before = CollectionRoomOutcome.Failed)
@@ -170,14 +170,7 @@ internal sealed class CollectionRoomRuntime
         catch (Exception error)
         { faulted = true; ResetPreviews(); Report("inspect", error); return CollectionRoomOutcome.Unknown; }
     }
-    internal bool RecoverPending()
-    {
-        if (executing) return false;
-        if (pending == null) return true;
-        executing = true;
-        try { return Resolve() != CollectionRoomOutcome.Unknown; }
-        finally { executing = false; }
-    }
+    internal bool RecoverPending() => !executing;
     internal void Report(string phase, Exception error)
-    { try { adapter.Report(phase, error); } catch { } }
+    { adapter.Report(phase, error); }
 }

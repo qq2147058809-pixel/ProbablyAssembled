@@ -63,6 +63,17 @@ internal static class StartingPerkHooks
     internal static class NewGamePatch
     {
         [HarmonyPriority(Priority.Last)]
-        internal static void Postfix() => WorkroomDriver.Current?.StartingGifts.HandleNewGame();
+        internal static void Postfix()
+        {
+            var driver = WorkroomDriver.Current;
+            var token = driver?.SaveSession.SessionToken;
+            try { driver?.StartingGifts.HandleNewGame(); }
+            catch (Exception error)
+            {
+                if (driver == null || !ReferenceEquals(token, driver.SaveSession.SessionToken)) return;
+                driver.StartingGifts.SessionLeaving();
+                driver?.SaveSession.Failed("开局赠品交付", error);
+            }
+        }
     }
 }

@@ -114,12 +114,14 @@ internal static class CollectionFoodBuyer
     internal static void Created(StoreClient? client)
     {
         if (client == null || Core.Clean(client.identifier) != "foodBuyer" || client.IsTag(SampledTag)) return;
+        // Claim the sample before reading or writing budget so a failed or
+        // reentrant accessor cannot reapply an uncertain adjustment.
+        client.AddTag(SampledTag);
         var runtime = WorkroomDriver.Current?.CollectionEffects;
         var active = runtime != null && runtime.IsCurrent && runtime.Current.Ready &&
             runtime.Current.Benefits.FoodBuyerBudgetBonusPercent == 50;
         var before = client.GetBudget();
         var target = CollectionFoodRules.Budget(before, active);
-        client.AddTag(SampledTag);
         if (target != before) client.OverrideBudget(target);
         if (client.GetBudget() != target) throw new InvalidOperationException("食物买家预算回读不一致。");
     }
@@ -131,7 +133,10 @@ internal static class CollectionFoodBuyer
         private static void Postfix(StoreClient __result)
         {
             try { Created(__result); }
-            catch (Exception error) { try { Core.Log?.Warning("收藏食物预算未完成：" + error.Message); } catch { } }
+            catch (Exception error)
+            {
+                Core.Log?.Error("食物买家首次预算调整未确认，保留当前预算并继续原版来客流程：" + error);
+            }
         }
     }
 }

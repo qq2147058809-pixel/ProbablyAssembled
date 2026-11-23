@@ -101,8 +101,8 @@ internal static class BusinessWork
                 }
                 catch (Exception ex)
                 {
-                    again = true;
-                    if (attempt == 0) ModRuntime.Log?.Warning("业务操作暂未完成，保留状态并延迟恢复：" + job.Key + "；" + ex.Message);
+                    Remove(job);
+                    ModRuntime.Log?.Error("业务操作失败，已停止本次后台任务；未完成凭据保留：" + job.Key + "；" + ex);
                 }
                 finally { job.Running = false; runningDepth--; }
                 if (!Owns(job) || !again && !job.Requested) yield break;

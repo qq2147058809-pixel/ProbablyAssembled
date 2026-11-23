@@ -19,11 +19,12 @@ internal sealed partial class NpcCommerceRuntime
     private int slot;
     private bool arranging;
     internal NpcCommerceRuntime(WorkroomDriver driver) { this.driver = driver; }
+    internal bool InProgress => stocking || arranging;
     private bool OwnerCurrent => ReferenceEquals(WorkroomDriver.Current, driver) && owner != null && ReferenceEquals(NativeGameAccess.ExistingStore, owner) &&
         owner.runID == run && owner.saveSlotId == slot && driver.SaveSession.Current(owner);
     private void RequireOwner(PlayerStore store)
     {
-        if (!ReferenceEquals(owner, store) || !OwnerCurrent)
+        if (!driver.Enabled || !ReferenceEquals(owner, store) || !OwnerCurrent)
             throw new InvalidOperationException("NPC供货不属于当前原会话。");
     }
     internal void SessionReady(PlayerStore store)
@@ -32,8 +33,9 @@ internal sealed partial class NpcCommerceRuntime
         if (owner != null && (!ReferenceEquals(owner, store) || run != store.runID || slot != store.saveSlotId))
             throw new InvalidOperationException("旧NPC供货会话尚未退役。");
         owner = store; run = store.runID; slot = store.saveSlotId;
-        try { RestoreSuppliers(store); }
-        catch (Exception error) { Core.Log?.Error("读档后恢复电脑材料卖家失败：" + error); }
+        RestoreSuppliers(store);
+        RepairVisitorClients.Restore(this, store);
+        BenchmarkVisitorClients.Restore(store);
     }
     internal void WorldChanged(PlayerStore store)
     {
@@ -55,7 +57,7 @@ internal sealed partial class NpcCommerceRuntime
     { if (!BeforeSessionChange()) throw new InvalidOperationException("NPC供货原候选未决，不能退役。"); }
     internal void SessionLeaving()
     {
-        PrepareRelease();
+        candidates.Clear();
         InvalidateIntroductions();
         owner = null; run = ""; slot = 0;
     }

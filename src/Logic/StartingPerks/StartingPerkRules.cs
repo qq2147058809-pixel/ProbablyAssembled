@@ -20,7 +20,7 @@ internal static class StartingPerkRules
 
     internal static readonly IReadOnlyList<Definition> Definitions =
         new ReadOnlyCollection<Definition>(new[] {
-            new Definition("efficient_recycling", 2),
+            new Definition("efficient_recycling", 1),
             new Definition("computer_apprentice", 1),
             new Definition("crypto_expert", 1)
         });
@@ -46,7 +46,7 @@ internal static class StartingPerkRules
             if (apprentice)
             {
                 gifts.Add(new Gift("pcrepair.contact_card_0504"));
-                gifts.Add(new Gift("pcrepair.computer_build_guide"));
+                foreach (var guide in HandbookIds.NewEditions) gifts.Add(new Gift(guide));
                 foreach (var material in repairMaterials) gifts.Add(new Gift(material, true));
             }
             if (crypto)

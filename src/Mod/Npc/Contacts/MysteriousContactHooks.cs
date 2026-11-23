@@ -10,18 +10,26 @@ internal static class MysteriousContactHooks
     {
         internal readonly MysteriousContactRuntime Runtime;
         internal readonly Dialogue Line;
-        internal readonly UiReference Ui;
         internal readonly int Epoch;
-        internal EndReceipt(MysteriousContactRuntime runtime, Dialogue line, UiReference ui, int epoch)
-        { Runtime = runtime; Line = line; Ui = ui; Epoch = epoch; }
+        internal EndReceipt(MysteriousContactRuntime runtime, Dialogue line, int epoch)
+        { Runtime = runtime; Line = line; Epoch = epoch; }
     }
-    internal static StorePhoneClient Ensure(System.Collections.Generic.Dictionary<long, StorePhoneClient>? contacts)
+    private static StorePhoneClient? reportedConflict;
+    internal static StorePhoneClient? Ensure(System.Collections.Generic.Dictionary<long, StorePhoneClient>? contacts)
     {
         if (contacts == null) throw new InvalidOperationException("电话簿尚未初始化。");
         if (contacts.ContainsKey(MysteriousContactRuntime.PhoneNumber))
         {
             var existing = contacts[MysteriousContactRuntime.PhoneNumber];
-            if (!MysteriousContactRuntime.IsOurs(existing)) throw new InvalidOperationException("27571已被其他联系人占用，保留原联系人。");
+            if (existing == null) throw new InvalidOperationException("27571电话簿记录为空，不能作为普通号码冲突处理。");
+            if (!MysteriousContactRuntime.IsOurs(existing))
+            {
+                if (!ReferenceEquals(reportedConflict, existing))
+                    Report(new InvalidOperationException("[27571/registration/number-conflict] 对应入口暂不可用，保留原联系人；后续世界事件重试。"));
+                reportedConflict = existing;
+                return null;
+            }
+            reportedConflict = null;
             existing.displayName = LanguageText.Get("jiangbai.contact.name");
             return existing;
         }
@@ -32,6 +40,7 @@ internal static class MysteriousContactHooks
             phoneState = StorePhoneClient.PhoneState.Regular, cooldownDuration = 10, currentCooldown = 0, dialedBefore = false,
         };
         contacts.Add(MysteriousContactRuntime.PhoneNumber, created);
+        reportedConflict = null;
         return created;
     }
     private static bool OwnNumber()
@@ -51,8 +60,10 @@ internal static class MysteriousContactHooks
     {
         private static void Postfix(ref System.Collections.Generic.Dictionary<long, StorePhoneClient> __result)
         {
-            try { Ensure(__result); } catch (Exception ex) { Report(ex); }
-            try { WorkroomDriver.Current?.CollectionEffects.Phone.Register(__result); } catch (Exception ex) { Report(ex); }
+            try { Ensure(__result); }
+            catch (Exception error) { Core.Log?.Warning("神秘人电话登记失败：" + error); }
+            try { WorkroomDriver.Current?.CollectionEffects.Phone.Register(__result); }
+            catch (Exception error) { Core.Log?.Warning("收藏电话登记失败：" + error); }
         }
     }
     [HarmonyPatch(typeof(StorePhoneClient), nameof(StorePhoneClient.GetLocalizedDisplayName), new Type[] { })]
@@ -88,7 +99,11 @@ internal static class MysteriousContactHooks
                 // If the old call could not stop, keep its owner and do not open another.
                 __result = null!;
                 try { if (effects.Phone.TryDialog(__instance, out var dialogue)) __result = dialogue; }
-                catch (Exception error) { effects.Report("phone-dialog", error); }
+                catch (Exception error)
+                {
+                    effects.Report("phone-dialog", error);
+                    OperationNotices.Feedback(() => OperationNotices.Show(LanguageText.Get("collection.phone.0512.dialog_failed")));
+                }
                 return false;
             }
             if (!MysteriousContactRuntime.IsOurs(__instance)) return true;
@@ -124,7 +139,7 @@ internal static class MysteriousContactHooks
             if (WorkroomDriver.Current?.CollectionEffects.Phone is { } collectionPhone && collectionPhone.TryAnswer(number, out var answer)) { __result = answer; return false; }
             if (number != MysteriousContactRuntime.PhoneNumber || !OwnNumber()) return true;
             var contact = WorkroomDriver.Current?.MysteriousContact;
-            if (contact?.Accessible() == true) { contact.Sync(Ensure(PlayerStore.Instance.PhoneClientDict)); return true; }
+            if (contact?.Accessible() == true && Ensure(PlayerStore.Instance.PhoneClientDict) is { } owned) { contact.Sync(owned); return true; }
             __result = false; return false;
         }
     }

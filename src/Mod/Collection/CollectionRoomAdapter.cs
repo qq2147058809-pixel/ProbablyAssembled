@@ -11,7 +11,7 @@ internal sealed class CollectionRoomAdapter : ICollectionRoomAdapter
     private readonly WorkroomDriver driver;
     private WorkroomStorageState State => driver.Storage.State;
     internal CollectionRoomAdapter(WorkroomDriver driver) { this.driver = driver; }
-    public bool RecoverOthers() => driver.Placement.RecoverPending() && driver.CashRepair.RecoverPending() &&
+    public bool RecoverOthers() => driver.Placement.RecoverPending() &&
         driver.PartProcessing.RecoverPending() && driver.Recycling.RecoverPending() &&
         driver.ComponentAssembly.RecoverPending() && driver.MachineAssembly.RecoverPending() &&
         WorkroomDriver.RecoverRepairPublication();
@@ -27,11 +27,11 @@ internal sealed class CollectionRoomAdapter : ICollectionRoomAdapter
             driver.CollectionEffects.Current.BenefitsRevision, driver.CollectionEffects.Current.PresentationRevision, typeId, instanceId, LanguageText.LocaleCode);
     }
     private bool SessionCurrent(CollectionRoomContext context) =>
-        ReferenceEquals(WorkroomDriver.Current, driver) && driver.Enabled &&
+        ReferenceEquals(WorkroomDriver.Current, driver) &&
         ReferenceEquals(NativeGameAccess.ExistingStore, context.Owner) && context.Owner is PlayerStore owner &&
         owner.runID == context.Run && owner.saveSlotId == context.Slot &&
         driver.Storage.SessionMatches(owner) && State.Epoch == context.Epoch;
-    public bool IsCurrent(CollectionRoomContext context) => SessionCurrent(context) && State.Ready &&
+    public bool IsCurrent(CollectionRoomContext context) => driver.Enabled && SessionCurrent(context) && State.Ready &&
         State.Revision == context.Revision && driver.CollectionEffects.Current.Ready &&
         driver.CollectionEffects.Current.BenefitsRevision == context.BenefitsRevision &&
         driver.CollectionEffects.Current.PresentationRevision == context.PresentationRevision &&

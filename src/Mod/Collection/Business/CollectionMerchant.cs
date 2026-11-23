@@ -22,8 +22,7 @@ internal static class CollectionShops
         {
             var owner = WorkroomDriver.Current?.CollectionBusiness;
             if (owner == null) return;
-            try { var store = NativeGameAccess.ExistingStore; if (store != null) owner.ClientStarted(store); }
-            catch (Exception error) { owner.Report("merchant-start", error); }
+            { var store = NativeGameAccess.ExistingStore; if (store != null) owner.ClientStarted(store); }
         }));
         client.mainDialogue = greeting; client.repeatDialogue = greeting;
         client.isIntroduced = true; client.isMainDialogueStarted = false;

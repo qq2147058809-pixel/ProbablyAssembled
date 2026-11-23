@@ -48,7 +48,10 @@ internal sealed class WorkroomAssemblyWindow
         WorkroomPanelSkin.Style(close, WorkroomPanelSkin.SkinStyle.Ghost);
         Root.transform.Find("RoundedFrame").SetAsLastSibling();
         var footer = UiElements.Text(Root.transform, "WindowHint", WorkroomComponentTemplates.Text("window_hint"), font, 10);
-        UiElements.Place(footer.gameObject, 12, height-30, 150, 28);
+        if (name.StartsWith("MachineAssembly_", StringComparison.Ordinal))
+            UiElements.Place(footer.gameObject, 274, 4, 310, 27);
+        else
+            UiElements.Place(footer.gameObject, 12, height-30, 150, 28);
         footer.enableWordWrapping = true;
         footer.fontSize = 9;
         footer.overflowMode = TextOverflowModes.Truncate;

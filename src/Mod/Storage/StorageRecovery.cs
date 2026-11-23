@@ -24,54 +24,35 @@ internal sealed partial class WorkroomStorage
         return failedCandidates.Count == 0;
     }
 
-    // Explicit observation/cleanup of the same receipts. This never invokes
-    // Driver.RecoverProcessing, Expel, Accept, Restore, or a deferred SaveGame.
+    // Drop only unfinished transfer records. Never repeat native transfer effects.
     internal bool RecoverPending()
     {
-        if (busy) return false;
-        if (batch != null)
+        if (busy || batch != null) return false;
+        if (!Bound || !State.Ready) return !Bound;
+        // An interrupted transfer is finished, not replayed. Dropping only its
+        // reserved storage record prevents recreating a possibly delivered item.
+        var current = writer.ManagedView();
+        var abandoned = current.Items.Where(record => record.Place is "cleanup" or "delivery").Select(record => record.Id).ToHashSet();
+        if (abandoned.Count != 0)
         {
-            if (BatchInputValid(batch)) return false;
-            try { CancelBatch(); }
-            catch (Exception failure) { Core.Log?.Warning("原批存调度仍待停止：" + failure); return false; }
-            if (batch != null) return false;
+            var ledger = CollectionStateCodec.Parse(current.Collection);
+            foreach (var entry in ledger.Entries.Where(entry => abandoned.Contains(entry.RecordId)))
+            {
+                entry.Status = "external"; entry.RecordId = "";
+            }
+            var next = new WorkroomStorageState.Document { Version = current.Version, Extra = current.Extra,
+                Items = current.Items.Where(record => !abandoned.Contains(record.Id)).ToList(),
+                Collection = (Newtonsoft.Json.Linq.JObject)WorkroomJson.Token(ledger) };
+            WorkroomStorageState.ValidateFormal(next);
+            writer.CommitManaged(next);
+            Core.Log?.Warning("本次未完成物品交接已结束，不自动补发或找回：" + abandoned.Count);
         }
-        if (active != null && !SessionMatches(active)) return false;
-        if (!RecoverPlacementCustody()) return false;
-        busy = true;
-        try
-        {
-            if (!RecoverCandidateCleanup()) return false;
-            if (active == null)
-                return batchCustody == null && !writer.Pending;
-            if (!State.Ready) return false;
-            if (batchCustody is { } chunk && !FinishBatchCustody(chunk)) return false;
-            return nativePlacement == null && batchCustody == null && !CandidateCleanupPending;
-        }
-        catch (Exception failure)
-        {
-            Core.Log?.Warning("储物原凭据仍未完成：" + failure);
-            return false;
-        }
-        finally { busy = false; }
+        nativePlacement = null; batchCustody = null; failedCandidates.Clear();
+        return true;
     }
 
-    internal bool BeforeSave()
-    {
-        if (!RecoverPending()) { Notify("recovery"); return false; }
-        if (!Bound) return true;
-        if (Busy || Pending) { Notify("recovery"); return false; }
-        return CollectionSaveAdmission.BeforeSave();
-    }
+    internal bool BeforeSave() => !Bound || BatchServiceWorkroomHost.FlushAll(driver) && RecoverPending() && CollectionSaveAdmission.ForNativeSave();
 
-    // Loading may discard completed, unsaved edits. Only live custody and
-    // actually executing work refuse retirement; no save is initiated here.
-    internal bool BeforeSessionChange()
-    {
-        if (busy) return false;
-        if (batch != null)
-            try { CancelBatch(); }
-            catch (Exception failure) { Core.Log?.Warning("原批存调度仍待停止：" + failure); return false; }
-        return RecoverPending() && !Pending;
-    }
+    // Native session changes do not wait for storage business recovery.
+    internal bool BeforeSessionChange() => true;
 }

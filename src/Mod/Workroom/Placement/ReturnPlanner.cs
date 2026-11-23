@@ -27,7 +27,7 @@ internal static class ReturnPlanner
                 // Destroy itself retains a failed candidate before throwing.
                 // Do not read native parent pointers outside that owning boundary.
                 try { WorkroomItemCodec.Destroy(part.Candidate); }
-                catch (Exception error) { try { Core.Log?.Warning("归还候选清理待恢复：" + error.Message); } catch { } }
+                catch (Exception error) { Core.Log?.Warning("归还候选清理待恢复：" + error.Message); }
             }
         }
     }

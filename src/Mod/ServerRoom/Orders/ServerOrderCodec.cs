@@ -21,29 +21,33 @@ internal static class ServerOrderCodec
     internal static ServerOrderRules.Document Parse(string raw, string run, int slot)
     {
         var root = FormalServerRoomJson.Parse(raw, 16);
-        // Two explicit current-v2 layouts: the existing machine-only envelope,
-        // or the complete extended envelope. Partial extensions are rejected.
-        var extended = root is JObject extendedRoot && extendedRoot.Property("CatalogDay", StringComparison.Ordinal) != null;
-        var fields = new[] { "Version", "Run", "Slot", "Revision", "LastVisitId", "LastVisitDay", "LastVisitArrived", "DispatchedVisits", "Orders", "Purchased" };
-        CheckObject(root, extended ? fields.Concat(new[] { "CatalogDay", "Catalog" }).ToArray() : fields);
+        CheckObject(root, "Version", "Run", "Slot", "Revision", "LastVisitId", "LastVisitDay", "LastVisitArrived",
+            "DispatchedVisits", "Orders", "Purchased", "CatalogDay", "Catalog");
         foreach (var visit in Array(root, "DispatchedVisits"))
             if (visit.Type != JTokenType.String) throw new InvalidOperationException("预订来访身份不是字符串。");
-        foreach (var order in Array(root, "Orders")) CheckObject(order, extended ? new[] { "Id", "Kind", "Tier", "VisitId", "DueDay", "Placed", "OrderDay" } : new[] { "Id", "Kind", "Tier", "VisitId", "DueDay", "Placed" });
-        foreach (var purchase in Array(root, "Purchased")) CheckObject(purchase, extended ? new[] { "OrderId", "VisitId", "Kind", "Tier", "OrderDay" } : new[] { "OrderId", "VisitId" });
-        if (extended) foreach (var model in Array(root, "Catalog")) CheckObject(model, "Kind", "Tier");
+        foreach (var order in Array(root, "Orders")) CheckReservation(order, "Id", "Kind", "Tier", "VisitId", "DueDay", "Placed", "OrderDay");
+        foreach (var purchase in Array(root, "Purchased")) CheckReservation(purchase, "OrderId", "VisitId", "Kind", "Tier", "OrderDay");
+        foreach (var model in Array(root, "Catalog")) CheckObject(model, "Kind", "Tier");
         var value = FormalServerRoomJson.Decode<ServerOrderRules.Document>(root);
         ServerOrderRules.Validate(value);
-        if (!extended && (value.Orders.Count > ServerOrderRules.OriginalLimit || value.Orders.Any(order => ServerOrderCatalog.IsComponent(order.Kind)) ||
-            value.Purchased.GroupBy(purchase => purchase.VisitId).Any(group => group.Count() > ServerOrderRules.OriginalLimit) ||
-            value.Purchased.Count(purchase => purchase.VisitId == value.LastVisitId) + value.Orders.Count(order => order.VisitId != "") > ServerOrderRules.OriginalLimit))
-            throw new InvalidOperationException("原机箱预订封套包含扩展订单。");
-        if (value.Run != run || value.Slot != slot)
+        if (value.Run != run)
             throw new InvalidOperationException("预订记录不属于当前 run 或档槽。");
+        value.Slot = slot; // Preserve business history, rebind only the native save slot.
         return value;
     }
 
     internal static string Serialize(ServerOrderRules.Document value)
     { return FormalServerRoomJson.Serialize(value); }
+
+    private static void CheckReservation(JToken value, params string[] required)
+    {
+        if (value is JObject record && record.Property("Directed") is JProperty directed)
+        {
+            if (directed.Value.Type != JTokenType.Boolean) throw new InvalidOperationException("定向预订标记无效。");
+            required = required.Append("Directed").ToArray();
+        }
+        CheckObject(value, required);
+    }
 
     private static bool Token(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 256 &&
         value == value.Trim() && !value.Any(char.IsControl);

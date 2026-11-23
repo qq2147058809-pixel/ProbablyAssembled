@@ -12,11 +12,20 @@ internal static class ItemSnapshotFacts
         internal readonly (CollectionCatalog.Definition Definition, int NativeId, bool Broken)[] Collections;
         internal readonly bool Groupable;
         internal readonly int[] Identities;
+        internal readonly string[] Identifiers;
         internal Entry(WorkroomItemCodec.Snapshot item)
         {
             Collections = ScanCollections(item).ToArray();
             Groupable = WorkroomItemCodec.HasDisplayGroupShape(item);
-            Identities = WorkroomItemCodec.Identities(item).ToArray();
+            var identities = new List<int>(item.Nodes.Count);
+            var identifiers = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var node in WorkroomItemCodec.StoredNodes(item))
+            {
+                identities.Add(node.UniqueId);
+                identifiers.Add(node.Identifier);
+            }
+            Identities = identities.ToArray();
+            Identifiers = identifiers.ToArray();
         }
     }
     private sealed class Validated { }
@@ -93,6 +102,32 @@ internal static class ItemSnapshotFacts
             if (!tag.Value.TryGetValue("valueEnabled", out var enabled) || enabled.Type != JTokenType.Boolean || enabled.BoolValue()) return false;
         }
         return true;
+    }
+
+    // Permanent repair capability only: cash/material shortages and the future
+    // high-tier empty-case unlock never turn a repairable item into scrap.
+    internal static bool PermanentlyUnrepairable(WorkroomItemCodec.Snapshot item)
+    {
+        if (!SnapshotBroken(item) || !Bare(item)) return false;
+        if (WorkroomComponentTemplates.TryPart(item.Identifier, out var family, out var kind, out _))
+        {
+            var tier = WorkroomComponentParts.ProcessingTier(item);
+            return PCExpansion.Logic.Workroom.PartProcessing.Requirements(family.Key, kind, tier).Count == 0;
+        }
+        return WholeRecyclingTarget(item) && ComponentCatalog.Find(item.Identifier)?.Owner.IsCase == false;
+    }
+
+    internal static bool Repairable(WorkroomItemCodec.Snapshot item)
+    {
+        if (CollectionRepair.IsTarget(item)) return true;
+        if (!Bare(item)) return false;
+        if (WorkroomComponentTemplates.TryPart(item.Identifier, out var family, out var kind, out _))
+            return PCExpansion.Logic.Workroom.PartProcessing.Requirements(family.Key, kind,
+                    WorkroomComponentParts.ProcessingTier(item)).Count != 0;
+        var spec = ComponentCatalog.Find(item.Identifier);
+        return spec != null && PCExpansion.Logic.Workroom.MachineRepair.BodyRepairAllowed(
+            spec.Owner.IsCase ? "case" : spec.Owner.Tag == ComponentCatalog.MotherboardTag ? "motherboard" : "",
+            spec.Tier, true);
     }
 
     internal static bool SameRecyclingSpec(WorkroomItemCodec.Snapshot a, WorkroomItemCodec.Snapshot b)

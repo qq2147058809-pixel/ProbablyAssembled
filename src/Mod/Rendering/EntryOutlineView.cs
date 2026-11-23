@@ -20,6 +20,9 @@ internal sealed class EntryOutlineView : IDisposable
         internal Outlinable Outline;
         internal bool InRoom, Ready;
         internal Func<string> Description;
+        internal Func<bool> UiHover;
+        internal Func<Rect> UiRect;
+        internal Sprite UiSprite;
     }
 
     private static readonly List<EntryOutlineView> live = new();
@@ -145,6 +148,27 @@ internal sealed class EntryOutlineView : IDisposable
     internal void AddRoomSprite(GameObject button, Sprite sprite, Rect rect, Transform roomSpace, Transform shopSpace, Func<string> description = null) =>
         AddSprite(button, sprite, rect, roomSpace, shopSpace, true, description);
 
+    // Canvas entries already own pointer events and native tooltips. Reuse only
+    // the room's outline render pass, with bounds following the draggable UI.
+    internal void AddUiSprite(GameObject button, Sprite sprite, Transform reference, Func<bool> hover, Func<Rect> rect)
+    {
+        Build(reference, null);
+        UiElements.Stretch(roomImage.gameObject);
+        var proxy = NewProxy(button.name);
+        var renderer = proxy.AddComponent<SpriteRenderer>();
+        renderer.sprite = sprite;
+        camera.cullingMask |= 1 << button.layer;
+        var outline = button.AddComponent<Outlinable>();
+        outline.OutlineLayer = 63;
+        var target = new OutlineTarget(renderer, 0);
+        target.CullMode = UnityEngine.Rendering.CullMode.Off;
+        outline.TryAddTarget(target);
+        outline.OutlineParameters.Color = NativeGameAccess.HoverColor;
+        outline.enabled = false;
+        entries.Add(new Entry { Button = button, Proxy = proxy, Outline = outline,
+            InRoom = true, Ready = true, UiHover = hover, UiRect = rect, UiSprite = sprite });
+    }
+
     private void AddSprite(GameObject button, Sprite sprite, Rect rect, Transform roomSpace, Transform shopSpace, bool inRoom, Func<string> description = null)
     {
         Build(roomSpace, shopSpace);
@@ -198,6 +222,7 @@ internal sealed class EntryOutlineView : IDisposable
         using var performance = PerformanceTrace.Begin(PerformanceTrace.Part.EntryHover);
         foreach (var entry in entries)
         {
+            if (entry.UiHover != null) continue;
             entry.Ready = entry.InRoom ? roomReady : shopReady;
             entry.Interaction.isAvailable = entry.Ready;
             if (entry.Description != null)
@@ -233,7 +258,7 @@ internal sealed class EntryOutlineView : IDisposable
         if (!Alive) return;
         var active = false;
         foreach (var entry in entries)
-            if (entry.Ready && OwnedUiCleanup.IsAlive(entry.Button) && entry.Button.activeInHierarchy)
+            if (entry.UiHover == null && entry.Ready && OwnedUiCleanup.IsAlive(entry.Button) && entry.Button.activeInHierarchy)
             { active = true; break; }
         // Passing no hit still clears any outline from the previous active pass.
         var hit = active ? UiPointer.Target() : null;
@@ -241,7 +266,20 @@ internal sealed class EntryOutlineView : IDisposable
         foreach (var entry in entries)
         {
             var on = entry.Ready && OwnedUiCleanup.IsAlive(entry.Button) && entry.Button.activeInHierarchy &&
-                hit != null && hit.ReferenceKey() == entry.Button.ReferenceKey() && entry.Interaction.Native().isPointerOver;
+                (entry.UiHover != null ? entry.UiHover() :
+                    hit != null && hit.ReferenceKey() == entry.Button.ReferenceKey() && entry.Interaction.Native().isPointerOver);
+            if (entry.UiHover != null)
+            {
+                if (OwnedUiCleanup.IsAlive(entry.Outline) && entry.Outline.enabled != on) entry.Outline.enabled = on;
+                if (on)
+                {
+                    var rect = entry.UiRect();
+                    var size = entry.UiSprite.bounds.size;
+                    var scale = Mathf.Min(rect.width / size.x, rect.height / size.y) / 100;
+                    entry.Proxy.transform.localScale = new Vector3(scale, scale, 1);
+                    entry.Proxy.transform.localPosition = new Vector3(rect.center.x / 100, -rect.center.y / 100, 0);
+                }
+            }
             entry.Proxy.SetActive(on);
             if (on)
             {
@@ -270,8 +308,15 @@ internal sealed class EntryOutlineView : IDisposable
         foreach (var entry in entries)
         {
             cleanup.Run("entry-outline.stop", () => { if (OwnedUiCleanup.IsAlive(entry.Outline)) entry.Outline.enabled = false; });
-            cleanup.Run("entry-tooltip.unregister", () => EntryTooltips.Unregister(entry.Tooltip));
+            if (entry.UiHover == null)
+                cleanup.Run("entry-tooltip.unregister", () => EntryTooltips.Unregister(entry.Tooltip));
         }
+        cleanup.Run("entry-render.images", () =>
+        {
+            if (OwnedUiCleanup.IsAlive(roomImage)) UnityEngine.Object.Destroy(roomImage.gameObject);
+            if (OwnedUiCleanup.IsAlive(shopImage)) UnityEngine.Object.Destroy(shopImage.gameObject);
+            roomImage = null; shopImage = null;
+        });
         cleanup.Run("entry-render.scene", () =>
         {
             if (OwnedUiCleanup.IsAlive(camera)) camera.targetTexture = null;
@@ -295,7 +340,8 @@ internal sealed class EntryOutlineView : IDisposable
             { if (OwnedUiCleanup.IsAlive(meshes[index])) UnityEngine.Object.Destroy(meshes[index]); meshes[index] = null; });
         }
         cleanup.ThrowIfFailed();
-        foreach (var entry in entries) interactions.Remove(entry.Interaction.ReferenceKey());
+        foreach (var entry in entries)
+            if (entry.UiHover == null) interactions.Remove(entry.Interaction.ReferenceKey());
         entries.Clear(); meshes.Clear();
         live.Remove(this);
         disposed = true;

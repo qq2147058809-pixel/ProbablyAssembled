@@ -16,7 +16,8 @@ internal sealed class ServerRoomViewFacts
     internal IReadOnlyList<ServerRoomEconomy.MachineFact> Machines => machines ??= runtime.MachineFacts(Document);
     internal IReadOnlyDictionary<string, ServerRoomEconomy.MachineFact> ById =>
         byId ??= Machines.ToDictionary(machine => machine.RecordId, StringComparer.Ordinal);
-    internal ServerRoomEconomy.Forecast Forecast => forecast ??= runtime.Forecast(Document, Machines);
+    internal ServerRoomEconomy.Forecast? Forecast => forecast ??=
+        runtime.TryForecast(Document, Machines, out var value) ? value : null;
     internal ServerRoomViewFacts(ServerRoomRuntime runtime, ServerRoomState.Document document)
     {
         Document = document; this.runtime = runtime;

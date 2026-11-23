@@ -53,6 +53,12 @@ internal static class LuoxiStoryV1Codec
             throw new InvalidOperationException("洛夕剧情记录缺少必要字段或含未知字段。");
         var value = WorkroomJson.Deserialize<Document>(raw, WorkroomStorageState.JsonOptions)
             ?? throw new InvalidOperationException("洛夕剧情记录为空。");
+        Validate(value, run, value.Slot);
+        value.Slot = slot; // Native duplicate saves bind to the selected destination.
+        return value;
+    }
+    internal static void Validate(Document value, string run, int slot)
+    {
         if (value.Version != 1 || value.Run != run || value.Slot != slot || value.Revision < 0 ||
             value.Phase is not ("new" or "delivery_pending" or "holding" or "first" or "grace" or "final" or "success" or "failed" or "refused") ||
             value.Goods == null || value.Visit == null || value.VisitKind == null || value.LastVisitDay < -1 || value.LastVisitDay == 0 ||
@@ -90,7 +96,6 @@ internal static class LuoxiStoryV1Codec
                 WorkroomItemCodec.Identities(value.Reward).Any(identities.Contains))
                 throw new InvalidOperationException("洛夕奖励凭据无效。");
         }
-        return value;
     }
     private static void RequireUniqueFields(JToken value)
     {

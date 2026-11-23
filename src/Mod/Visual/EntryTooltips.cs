@@ -119,8 +119,7 @@ internal static class EntryTooltips
             roomCleanupPending = true;
             cleanup.Run("entry-tooltip.room-stop", () => { RoomTooltip.Reset(); roomCleanupPending = false; });
         }
-        try { cleanup.ThrowIfFailed(); }
-        catch (Exception failure) { error = new AggregateException("入口提示已停用，原资源仍待清理。", error, failure); }
+        cleanup.ThrowIfFailed();
         Warn(error);
     }
 

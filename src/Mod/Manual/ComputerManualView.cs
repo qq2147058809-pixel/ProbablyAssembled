@@ -9,42 +9,36 @@ using PCExpansion.Presentation.Manual;
 namespace PCExpansion;
 
 /// <summary>Driver-owned native book, page rendering and borrowed font/icon references.</summary>
-internal sealed class ComputerManualView
+internal sealed partial class ComputerManualView
 {
     private const string RootName = "PCREPAIR_ComputerManual";
     private readonly WorkroomDriver driver;
     private MultiPageUIManager? owner;
     private GameObject? book;
-    private int revision = -1;
+    private string edition = HandbookIds.Assembly;
+    private string? renderedEdition, renderedLocale;
     private bool renderedEnglish, subscribed, releasing;
     private readonly Dictionary<string, Sprite> MaterialSprites = new(StringComparer.Ordinal);
     private readonly List<GameObject> owned = new();
-    private GameObject? observedBook;
-    private bool observedTitle, observedArrow;
 
     internal ComputerManualView(WorkroomDriver driver) { this.driver = driver; }
 
-    internal void Open()
+    internal bool Open(string id)
     {
-        if (!ReferenceEquals(WorkroomDriver.Current, driver)) return;
-        try
-        {
-            if (releasing) Clear();
-            var manager = MultiPageUIManager.Instance;
-            if (manager == null) return;
-            var index = Ensure(manager);
-            if (index >= 0) manager.OpenUI(index);
-        }
-        catch (Exception ex)
-        {
-            Core.Log?.Warning("打开电脑装机交易手册失败：" + ex.Message);
-        }
+        if (!ReferenceEquals(WorkroomDriver.Current, driver)) return false;
+        if (releasing) Clear();
+        edition = id;
+        var manager = MultiPageUIManager.Instance;
+        if (manager == null) return false;
+        var index = Ensure(manager);
+        if (index < 0) return false;
+        manager.OpenUI(index);
+        return true;
     }
 
     private void Subscribe()
     {
         if (subscribed) return;
-        ComputerManualPages.PagesChanged += RefreshLanguage;
         LanguageText.LanguageChanged += RefreshLanguage;
         subscribed = true;
     }
@@ -57,18 +51,16 @@ internal sealed class ComputerManualView
         releasing = true;
         if (subscribed)
         {
-            ComputerManualPages.PagesChanged -= RefreshLanguage;
             LanguageText.LanguageChanged -= RefreshLanguage;
             subscribed = false;
         }
         MaterialSprites.Clear();
-        observedBook = null; observedTitle = observedArrow = false;
         var cleanup = new OwnedUiCleanup();
         cleanup.Run("manual.detach", DetachBook);
         foreach (var node in owned.ToArray())
             cleanup.Run("manual.root", () => Retire(node));
         cleanup.ThrowIfFailed();
-        owner = null; book = null; revision = -1;
+        owner = null; book = null; renderedEdition = renderedLocale = null;
         releasing = false;
     }
 
@@ -82,10 +74,10 @@ internal sealed class ComputerManualView
         if (current == index)
         {
             if (OwnedUiCleanup.IsAlive(owner.panel)) owner.panel.SetActive(false);
-            ComputerManualNative.Book(owner) = 0;
-            ComputerManualNative.Page(owner) = 0;
+            ComputerManualNative.SetBook(owner, 0);
+            ComputerManualNative.SetPage(owner, 0);
         }
-        else if (current > index) ComputerManualNative.Book(owner) = current - 1;
+        else if (current > index) ComputerManualNative.SetBook(owner, current - 1);
         owner.books.RemoveAt(index);
     }
 
@@ -126,18 +118,6 @@ internal sealed class ComputerManualView
 
     private int Ensure(MultiPageUIManager manager)
     {
-
-        try { return EnsureCore(manager); }
-        catch (Exception ex)
-        {
-            Core.Log?.Warning("电脑手册管理器尚未就绪：" + ex.Message);
-            return -1;
-        }
-
-    }
-
-    private int EnsureCore(MultiPageUIManager manager)
-    {
         if (manager == null || manager.panel == null || manager.books == null) return -1;
         if (Same(manager) && book is { } cachedBook)
         {
@@ -153,27 +133,21 @@ internal sealed class ComputerManualView
             }
         }
         var index = FindIndex(manager);
-        var languageRevision = ComputerManualPages.Revision * 2 + (ComputerManualPages.UseEnglish ? 1 : 0);
-        if (index >= 0 && revision == languageRevision) return index;
+        var locale = LanguageText.LocaleCode;
+        if (index >= 0 && renderedEdition == edition && renderedLocale == locale) return index;
         if (!Same(manager))
         {
             Clear();
             Subscribe();
             owner = manager;
         }
-        var active = index >= 0 && book != null && book.activeSelf && manager.panel.activeSelf;
-        var page = Math.Clamp(ComputerManualNative.Page(manager), 0, ComputerManualPages.PageCount - 1);
-        var english = ComputerManualPages.UseEnglish;
+        var active = renderedEdition == edition && index >= 0 && book != null && book.activeSelf && manager.panel.activeSelf;
+        var page = ComputerManualNative.Page(manager);
+        var english = !LanguageText.IsChinese;
         GameObject? replacement = null;
         try
         {
-            try { replacement = BuildBook(manager, english); }
-            catch (Exception ex) when (english)
-            {
-                Core.Log?.Warning("电脑手册英文排版无法创建，整本回退中文：" + ex.Message);
-                english = false;
-                replacement = BuildBook(manager, false);
-            }
+            replacement = BuildBook(manager, english);
             var previous = book;
             if (index >= 0) manager.books[index] = replacement;
             else
@@ -183,24 +157,25 @@ internal sealed class ComputerManualView
             }
             book = replacement;
             renderedEnglish = english;
-            revision = languageRevision;
+            renderedEdition = edition;
+            renderedLocale = locale;
             replacement = null;
             if (!ReferenceEquals(previous, null)) Retire(previous);
             if (active)
             {
+                page = Math.Clamp(page, 0, book.transform.childCount - 1);
                 book.SetActive(true);
-                ComputerManualNative.Book(manager) = index;
-                ComputerManualNative.Page(manager) = page;
+                ComputerManualNative.SetBook(manager, index);
+                ComputerManualNative.SetPage(manager, page);
                 ComputerManualNative.Show(manager, page);
                 ComputerManualNative.UpdateButtons(manager);
             }
             return index;
         }
-        catch (Exception ex)
+        catch
         {
             if (!ReferenceEquals(replacement, null)) Retire(replacement);
-            Core.Log?.Warning("注册电脑手册页面失败：" + ex.Message);
-            return -1;
+            throw;
         }
     }
 
@@ -210,9 +185,11 @@ internal sealed class ComputerManualView
         // Its first page is a 566x232 header, not the shared 628x804 paper.
         var original = FindBookTemplate(manager);
         var pageTemplate = original.transform.GetChild(0).gameObject;
-        var chinese = english ? null : ChineseComputerManual.Content;
-        var font = english ? FindFontTemplate(manager) : null;
-        var chineseFont = english ? null : PrepareFont(chinese!);
+        var pages = HandbookPages.Read(edition);
+        var count = pages.Length;
+        var title = HandbookPages.Title(edition);
+        var font = english ? FindFontTemplate(manager).font : PrepareFont(pages, title);
+        var headings = Array.ConvertAll(pages, page => page.Heading);
         var paper = manager.panel.GetComponent<RectTransform>();
         if (paper == null || paper.rect.width <= 0 || paper.rect.height <= 0)
             throw new InvalidOperationException("原版手册纸张尚未就绪。");
@@ -223,7 +200,7 @@ internal sealed class ComputerManualView
             root.SetActive(false);
             root.transform.SetAsFirstSibling();
             ClearChildren(root.transform);
-            for (var i = 0; i < ComputerManualPages.PageCount; i++)
+            for (var i = 0; i < count; i++)
             {
                 var page = UnityEngine.Object.Instantiate(pageTemplate, root.transform);
                 page.name = "Page" + (i + 1);
@@ -240,16 +217,66 @@ internal sealed class ComputerManualView
                     if (decoration.sprite == null || !decoration.sprite.name.StartsWith("guide_logo", StringComparison.Ordinal))
                         throw new InvalidOperationException("原版燃料手册页顶装饰不匹配。");
                     decoration.raycastTarget = false;
+                    decoration.enabled = false;
                 }
                 var area = CreatePaperArea(rect, paper);
-                if (english) BuildEnglishPage(area.gameObject, font!, ComputerManualPages.EnglishPage(i));
-                else BuildChinesePage(area, chineseFont!, chinese!, i);
+                BuildHandbookPage(area, font, title, pages[i], i, count);
+                AddContents(area, font, headings, edition == HandbookIds.Machine && i >= 2 && i <= 6);
             }
-            if (root.transform.childCount != ComputerManualPages.PageCount)
+            if (root.transform.childCount != count)
                 throw new InvalidOperationException("电脑手册直属页面数量无效。");
             return root;
         }
         catch { Retire(root); throw; }
+    }
+
+    private void JumpToPage(int index)
+    {
+        if (owner == null || book == null || !book.activeInHierarchy || FindIndex(owner) != ComputerManualNative.Book(owner)) return;
+        ComputerManualNative.SetPage(owner, index);
+        ComputerManualNative.Show(owner, index);
+        ComputerManualNative.UpdateButtons(owner);
+    }
+
+    private void AddContents(RectTransform area, TMP_FontAsset font, string[] headings, bool machineIndex)
+    {
+        GameObject? menu = null;
+        var label = LanguageText.Get("manual.contents");
+        void Link(RectTransform parent, float x, float y, float w, float h, string caption, Action action)
+        {
+            var node = NewRect("PageLink", parent, Vector2.zero, Vector2.zero);
+            Place(UiElements.Rect(node), parent, x, y, w, h);
+            var face = Add<Image>(node);
+            face.color = new Color(.80f, .79f, .69f, 1);
+            var button = Add<Button>(node);
+            button.targetGraphic = face;
+            button.onClick.AddListener(NativeGameAccess.Action(action));
+            var text = UiElements.Text(node.transform, "Caption", caption, font, 17);
+            text.color = new Color(.16f, .19f, .17f);
+            text.raycastTarget = false;
+            text.alignment = TextAlignmentOptions.Center;
+            text.enableAutoSizing = true; text.fontSizeMin = 11; text.fontSizeMax = 17;
+            UiElements.Stretch(text.gameObject);
+        }
+        Link(area, .71f, .929f, .20f, .052f, label, () =>
+        {
+            if (machineIndex) { JumpToPage(1); return; }
+            if (menu != null) { menu.SetActive(true); return; }
+            menu = NewRect("Contents", area, Vector2.zero, Vector2.zero);
+            var frame = UiElements.Rect(menu);
+            Place(frame, area, .07f, .10f, .87f, .82f);
+            Add<Image>(menu).color = new Color(.89f, .88f, .78f, 1);
+            var columns = headings.Length > 11 ? 2 : 1;
+            var rows = (headings.Length + columns - 1) / columns;
+            for (var i = 0; i < headings.Length; i++)
+            {
+                var target = i;
+                Link(frame, .02f + i / rows * .49f, .03f + i % rows * (.85f / rows),
+                    .96f / columns, .80f / rows, (i + 1) + "  " + headings[i],
+                    () => { menu.SetActive(false); JumpToPage(target); });
+            }
+            Link(frame, .39f, .90f, .22f, .075f, "×", () => menu.SetActive(false));
+        });
     }
 
     private GameObject FindBookTemplate(MultiPageUIManager manager)
@@ -284,57 +311,9 @@ internal sealed class ComputerManualView
         return area;
     }
 
-    private void BuildChinesePage(RectTransform area, TMP_FontAsset font, ComputerManualPresentation.Document content, int index)
-    {
-        var page = content.Pages[index];
-        var title = ComputerManualPresentation.ChineseTitle;
-        NativeText(area, font, "Title", content.Title, title.X, title.Y, title.Width, title.Height, title.FontSize, title.Style, title.Center);
-        var heading = ComputerManualPresentation.ChineseHeading;
-        NativeText(area, font, "Heading", page.Heading, heading.X, heading.Y, heading.Width, heading.Height, heading.FontSize, heading.Style, heading.Center);
-        if (page.Heading.StartsWith("维修与单次回收", StringComparison.Ordinal)) RecipeTableRules(area, page);
-        for (var i = 0; i < page.Elements.Length; i++)
-        {
-            var element = page.Elements[i];
-            var name = "Element" + (i + 1);
-            if (element.IsIcon)
-            {
-                var sprite = ResolveChineseIcon(element.Id);
-                if (sprite == null) throw new InvalidOperationException("中文手册配图无法加载：" + element.Id);
-                var node = NewRect(name, area, Vector2.zero, Vector2.zero);
-                var rect = node.GetComponent<RectTransform>();
-                Place(rect, area, element.X, element.Y, element.Width, element.Height);
-                // preserveAspect uses the pivot when centering narrow sprites inside the box.
-                rect.pivot = new Vector2(.5f, .5f);
-                rect.anchoredPosition = new Vector2((element.X + element.Width / 2) * area.rect.width,
-                    -(element.Y + element.Height / 2) * area.rect.height);
-                var image = Add<Image>(node);
-                image.sprite = sprite;
-                image.color = Color.white;
-                image.preserveAspect = true;
-                image.raycastTarget = false;
-            }
-            else NativeText(area, font, name, element.Text, element.X, element.Y, element.Width, element.Height,
-                element.FontSize, element.Style, element.Center);
-        }
-    }
-
-    private void RecipeTableRules(RectTransform area, ComputerManualPresentation.Page page)
-    {
-        // The recipe may span multiple pages after enlarging its text.
-        for (var i = 0; i < page.Elements.Length - 1; i++)
-        {
-            var node = NewRect("TableRule" + (i + 1), area, Vector2.zero, Vector2.zero);
-            var frame = ComputerManualPresentation.TableRule(page.Elements[i].Y, page.Elements[i].Height);
-            Place(node.GetComponent<RectTransform>(), area, frame.X, frame.Y, frame.Width, frame.Height);
-            var rule = Add<Image>(node);
-            rule.color = new Color(.51f, .53f, .49f, .6f);
-            rule.raycastTarget = false;
-        }
-    }
-
     private Sprite? ResolveChineseIcon(string id)
     {
-        var materialId = ChineseComputerManual.VanillaItemId(id);
+        var materialId = HandbookPages.VanillaItemId(id);
         if (materialId == null)
             return ItemSprites.Get(ComponentCatalog.Find(id)!.SpriteKey);
         if (MaterialSprites.TryGetValue(id, out var cached) && cached != null) return cached;
@@ -344,32 +323,6 @@ internal sealed class ComputerManualView
         var sprite = ComputerManualNative.Sprite(item as GameItemElement);
         if (sprite != null) MaterialSprites[id] = sprite;
         return sprite;
-    }
-
-    private void NativeText(RectTransform area, TMP_FontAsset font, string name, string value,
-        float x, float y, float width, float height, float fontSize, string style, bool center)
-    {
-        var node = NewRect(name, area, Vector2.zero, Vector2.zero);
-        var text = Add<TextMeshProUGUI>(node);
-        Place(text.rectTransform, area, x, y, width, height);
-        text.font = font;
-        text.fontSharedMaterial = font.material;
-        text.fontSize = ComputerManualPresentation.ChineseFontSize(fontSize, area.rect.width);
-        text.fontStyle = FontStyles.Bold;
-        var ink = ComputerManualPresentation.Ink(style);
-        text.color = new Color(ink.R, ink.G, ink.B, ink.A);
-        text.enableWordWrapping = style != "arrow";
-        text.enableAutoSizing = false;
-        text.margin = Vector4.zero;
-        text.richText = false;
-        text.alignment = center ? TextAlignmentOptions.Top : TextAlignmentOptions.TopLeft;
-        text.overflowMode = TextOverflowModes.Overflow;
-        text.raycastTarget = false;
-        text.text = value;
-        var size = text.rectTransform.rect.size;
-        var preferred = text.GetPreferredValues(value, size.x, float.PositiveInfinity);
-        if (preferred.y > size.y + 1 || preferred.x > size.x + 1)
-            throw new InvalidOperationException("中文手册固定字号文字超出元素边界：" + name + "，" + value);
     }
 
     private void Place(RectTransform rect, RectTransform area, float x, float y, float width, float height)
@@ -390,63 +343,6 @@ internal sealed class ComputerManualView
         }
         if (manager.pageNumberText != null && manager.pageNumberText.font != null) return manager.pageNumberText;
         throw new InvalidOperationException("原版手册字体尚未就绪。");
-    }
-
-    private void BuildEnglishPage(GameObject page, TextMeshProUGUI template, ComputerManualPresentation.EnglishPage content)
-    {
-        var frame = ComputerManualPresentation.EnglishArea;
-        var area = NewRect("Content", page.transform, new Vector2(frame.Width, frame.Height), new Vector2(frame.X, frame.Y));
-        var title = ComputerManualPresentation.EnglishTitle;
-        Text(area.transform, "Title", template, content.Title,
-            new Vector2(title.Bounds.Width, title.Bounds.Height), new Vector2(title.Bounds.X, title.Bounds.Y),
-            title.Minimum, title.Maximum, title.Center);
-        var body = ComputerManualPresentation.EnglishBody(content.Illustrations.Length > 0);
-        Text(area.transform, "Body", template, content.Body,
-            new Vector2(body.Bounds.Width, body.Bounds.Height), new Vector2(body.Bounds.X, body.Bounds.Y),
-            body.Minimum, body.Maximum, body.Center);
-        for (var i = 0; i < content.Illustrations.Length; i++)
-        {
-            var id = content.Illustrations[i];
-            var spriteKey = ComponentCatalog.Find(id)!.SpriteKey;
-            var sprite = ItemSprites.Get(spriteKey);
-            if (sprite == null) throw new InvalidOperationException("手册配图缺失：" + id);
-            var iconFrame = ComputerManualPresentation.EnglishIllustration(i, content.Illustrations.Length);
-            var icon = NewRect("Illustration" + (i + 1), area.transform,
-                new Vector2(iconFrame.Width, iconFrame.Height), new Vector2(iconFrame.X, iconFrame.Y));
-            var image = Add<Image>(icon);
-            image.sprite = sprite;
-            image.preserveAspect = true;
-            image.raycastTarget = false;
-        }
-    }
-
-    private void Text(Transform parent, string name, TextMeshProUGUI template, string value,
-        Vector2 size, Vector2 position, float minSize, float maxSize, bool title)
-    {
-        // 新建真实 TMP 组件，只复制字体资源，避免克隆原版本地化绑定覆盖正文。
-        var node = NewRect(name, parent, size, position);
-        var text = Add<TextMeshProUGUI>(node);
-        text.font = template.font;
-        text.fontSharedMaterial = template.fontSharedMaterial;
-        text.fontStyle = FontStyles.Bold;
-        text.color = template.color;
-        text.enableWordWrapping = true;
-        text.enableAutoSizing = true;
-        text.fontSize = maxSize;
-        text.fontSizeMin = minSize;
-        text.fontSizeMax = maxSize;
-        text.richText = false;
-        text.alignment = title ? TextAlignmentOptions.Center : TextAlignmentOptions.TopLeft;
-        text.overflowMode = TextOverflowModes.Overflow;
-        text.raycastTarget = false;
-        text.text = value;
-        // 准备阶段以固定宽度测量最小字号，无法容纳时整本中文回退，避免静默裁字。
-        text.enableAutoSizing = false;
-        text.fontSize = minSize;
-        if (text.GetPreferredValues(value, size.x, float.PositiveInfinity).y > size.y + 1)
-            throw new InvalidOperationException("手册正文超出页面：" + name);
-        text.enableAutoSizing = true;
-        text.fontSize = maxSize;
     }
 
     private T Add<T>(GameObject node) where T : Component => node.AddComponent<T>();
@@ -485,27 +381,24 @@ internal sealed class ComputerManualView
         if (releasing || !ReferenceEquals(WorkroomDriver.Current, driver) ||
             manager.pageNumberText == null || FindIndex(manager) != ComputerManualNative.Book(manager) ||
             book == null || !book.activeSelf) return;
-        if (!renderedEnglish)
-        {
-            ObserveVisiblePage(book, ComputerManualNative.Page(manager));
-            return;
-        }
-        manager.pageNumberText.text = LanguageText.Get("manual.page.indicator", ComputerManualNative.Page(manager) + 1, ComputerManualPages.PageCount);
+        if (!renderedEnglish) return;
+        manager.pageNumberText.text = LanguageText.Get("manual.page.indicator", ComputerManualNative.Page(manager) + 1, book.transform.childCount);
     }
 
-    private static TMP_FontAsset PrepareFont(ComputerManualPresentation.Document content)
+    private static TMP_FontAsset PrepareFont(HandbookPage[] pages, string title)
     {
         var loader = FontLoader.Instance;
         var font = loader == null ? null : loader.simplifiedChineseFont;
         if (font == null) throw new InvalidOperationException("原版简体中文手册字体尚未就绪。");
 
         var characters = new HashSet<char>();
-        AddCharacters(characters, content.Title);
-        foreach (var page in content.Pages)
+        AddCharacters(characters, title + "ABC0123456789/+%−TMPSUGD");
+        foreach (var page in pages)
         {
-            AddCharacters(characters, page.Heading);
-            foreach (var element in page.Elements)
-                if (!element.IsIcon) AddCharacters(characters, element.Text);
+            AddCharacters(characters, page.Heading + page.Band + page.Note);
+            foreach (var row in page.Rows) AddCharacters(characters, row.Heading + row.Text);
+            foreach (var element in page.Diagram.Elements)
+                if (element.Kind == PageMark.Text) AddCharacters(characters, element.Value);
         }
         var ordered = new List<char>(characters);
         ordered.Sort();
@@ -520,9 +413,6 @@ internal sealed class ComputerManualView
         var material = font.material;
         if (material == null || material.mainTexture == null)
             throw new InvalidOperationException("原版简体中文手册字体图集材质尚未就绪。");
-        Core.Debug("[电脑手册字体] 字体=" + font.name + "，材质=" + material.name +
-            "，图集=" + material.mainTexture.name + "，模式=" + font.atlasPopulationMode +
-            "，所需字符=" + required.Length + "，补字前缺字=" + before.Count + "，添加后缺字=0。");
         return font;
     }
 
@@ -549,52 +439,4 @@ internal sealed class ComputerManualView
         return string.Join(",", codes);
     }
 
-    private void ObserveVisiblePage(GameObject book, int pageIndex)
-    {
-        try
-        {
-            if (book == null || !book.activeInHierarchy || pageIndex < 0 || pageIndex >= book.transform.childCount) return;
-            if (!ReferenceEquals(observedBook, book))
-            {
-                observedBook = book;
-                observedTitle = observedArrow = false;
-            }
-            if (observedTitle && observedArrow) return;
-            var page = book.transform.GetChild(pageIndex).gameObject;
-            foreach (var text in page.GetComponentsInChildren<TextMeshProUGUI>(false))
-            {
-                var title = !observedTitle && text.gameObject.name == "Title";
-                var arrow = !observedArrow && text.text.Contains('→');
-                if (!title && !arrow) continue;
-                text.ForceMeshUpdate(false, true);
-                var info = text.textInfo;
-                var visibleChinese = 0;
-                var visibleArrows = 0;
-                string glyphFont = "无", glyphMaterial = "无", glyphAtlas = "无";
-                for (var i = 0; info != null && i < info.characterCount; i++)
-                {
-                    var character = info.characterInfo[i];
-                    if (!character.isVisible) continue;
-                    if (character.character >= '\u4e00' && character.character <= '\u9fff') visibleChinese++;
-                    if (character.character == '→') visibleArrows++;
-                    if (glyphFont != "无") continue;
-                    glyphFont = character.fontAsset == null ? "无" : character.fontAsset.name;
-                    var material = character.material;
-                    glyphMaterial = material == null ? "无" : material.name;
-                    glyphAtlas = material == null || material.mainTexture == null ? "无" : material.mainTexture.name;
-                }
-                Core.Debug("[电脑手册字形] 页=" + (pageIndex + 1) + "，元素=" + text.gameObject.name +
-                    "，可见中文字形=" + visibleChinese + "，可见箭头=" + visibleArrows +
-                    "，实际字形字体=" + glyphFont + "，材质=" + glyphMaterial + "，图集=" + glyphAtlas + "。");
-                if (title) observedTitle = true;
-                if (arrow) observedArrow = true;
-            }
-        }
-        catch (Exception ex)
-        {
-            // A diagnostic must never interrupt the native reader's page switch.
-            observedTitle = observedArrow = true;
-            Core.Log?.Warning("电脑手册显示自检暂不可用：" + ex.Message);
-        }
-    }
 }

@@ -1,6 +1,7 @@
 using System;
 using PCExpansion.Presentation.Workroom;
 using System.Collections.Generic;
+using System.Linq;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -30,6 +31,7 @@ internal sealed class WorkroomStorageUi
         internal GameObject Compatible = null!;
     }
     private readonly Row[] rows = new Row[5];
+    private readonly List<GameObject> filterHeadings = new();
     private readonly GameObject body, face, ghostRoot, filterLayer, filterPopup, clearFilters;
     private int filterGroup = -1; // -1: comprehensive; 0: category; 1: condition; 2: type; 3: assembly.
     private readonly TextMeshProUGUI summary, page, empty;
@@ -50,6 +52,9 @@ internal sealed class WorkroomStorageUi
     private readonly TMP_FontAsset font;
     private readonly WorkroomItemInfo information;
     private int offset;
+    private string? clickedCrate;
+    private float crateClickTime;
+    private long crateClickEpoch;
     private bool inRoom;
     private IReadOnlyList<WorkroomStorageCatalog.Group> catalog = Array.Empty<WorkroomStorageCatalog.Group>();
     private readonly WorkroomStorageCatalog.Index catalogIndex = new();
@@ -126,7 +131,13 @@ internal sealed class WorkroomStorageUi
         popup.GetComponent<Image>().raycastTarget = true;
         var clear = Button(popup.transform, "ClearFilters", WorkroomStorage.Text("clear_filters"), 12, ClearFilters);
         clearFilters = clear;
-        UiElements.Place(clear, 370, 108, 126, 26);
+        var headingsText = new[] { WorkroomStorage.Text("category_all"), WorkroomStorage.Text("condition.all"), WorkroomStorage.Text("type.all"), WorkroomStorage.Text("assembly_all") };
+        for (var i = 0; i < headingsText.Length; i++)
+        {
+            var top = i == 0 ? 8 : 74 + (i - 1) * 36;
+            filterHeadings.Add(Label(popup.transform, "FilterGroup" + i, headingsText[i], 10, top, 92, 26, 11, Ink(.8f)).gameObject);
+        }
+        UiElements.Place(clear, 370, 186, 126, 26);
         clearLabel = clear.GetComponentInChildren<TextMeshProUGUI>();
         for (var i = 0; i < categories.Length; i++)
         {
@@ -175,6 +186,9 @@ internal sealed class WorkroomStorageUi
             row.Icon = UiElements.Image(iconGround.transform, "ItemIcon", Color.white, false);
             UiElements.Stretch(row.Icon.gameObject);
             row.Icon.preserveAspect = true; row.Icon.enabled = false;
+            iconGround.raycastTarget = true;
+            iconGround.gameObject.AddComponent<ProductionStorageRowDrag>().Bind(owner, () => row.Id, () => row.Epoch,
+                () => body.activeInHierarchy && !popupOwned && !FiltersOpen, row.Icon);
             row.Label = Label(row.Face.transform, "Item", "", 40, 0, 230, 38, 13, ink);
             row.Label.overflowMode = TextOverflowModes.Ellipsis;
             row.State = WorkroomPanelSkin.Tag(row.Face.transform, "State", "", font, WorkroomPanelSkin.TagKind.Pending);
@@ -361,6 +375,19 @@ internal sealed class WorkroomStorageUi
         if (!body.activeInHierarchy) return;
         if (Input.GetMouseButtonDown(0) && (!allowFocus || !RectTransformUtility.RectangleContainsScreenPoint(
                 UiElements.Rect(search.gameObject), Input.mousePosition, null))) Blur();
+        if (allowFocus && !FiltersOpen && Input.GetMouseButtonDown(0))
+        {
+            var row = rows.FirstOrDefault(entry => entry.Face.activeInHierarchy &&
+                RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(entry.Face), Input.mousePosition, null) &&
+                !RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(entry.Button), Input.mousePosition, null));
+            var crate = row == null ? null : owner.Storage.State.Find(row.Id);
+            var now = Time.unscaledTime;
+            if (crate?.Item.Identifier != ProductionMaterialCrate.Id) clickedCrate = null;
+            else if (crate.Id == clickedCrate && crateClickEpoch == owner.Storage.State.Epoch &&
+                now - crateClickTime <= (ItemMouseDoubleClickHandler.current?.doubleclickTimeThresholdSeconds ?? .3f))
+            { clickedCrate = null; ProductionMaterialCrate.Open(owner, crate.Id); }
+            else { clickedCrate = crate.Id; crateClickTime = now; crateClickEpoch = owner.Storage.State.Epoch; }
+        }
         search.interactable = allowFocus && !FiltersOpen;
         filterButton.interactable = allowFocus && !(global::ItemMouseDragHandler.current?.Native().isDragging ?? false);
         foreach (var chip in chipButtons) chip.interactable = filterButton.interactable;
@@ -478,22 +505,22 @@ internal sealed class WorkroomStorageUi
         var columns = all ? 6 : group == 0 ? 3 : 1;
         var count = group == 0 ? categories.Length : group == 1 ? conditions.Length : group == 2 ? types.Length : assemblies.Length;
         var width = all ? 508 : group == 0 ? 262 : 130;
-        var height = all ? 142 : 20 + ((count + columns - 1) / columns) * 32 - 4;
+        var height = all ? 218 : 20 + ((count + columns - 1) / columns) * 32 - 4;
         UiElements.Place(filterPopup, all ? 16 : 16 + group * 94, all ? 120 : 124, width, height);
         clearFilters.SetActive(all);
-        LayoutFilterChoices(categoryButtons, all || group == 0, columns, 10, 78);
-        LayoutFilterChoices(conditionButtons, all || group == 1, all ? 6 : 1, all ? 74 : 10, all ? 78 : 110);
-        LayoutFilterChoices(typeButtons, all || group == 2, all ? 6 : 1, all ? 74 : 10, all ? 78 : 110,
-            all ? conditions.Length : 0);
-        LayoutFilterChoices(assemblyButtons, all || group == 3, all ? 6 : 1, all ? 108 : 10, all ? 78 : 110);
+        foreach (var heading in filterHeadings) heading.SetActive(all);
+        LayoutFilterChoices(categoryButtons, all || group == 0, columns, 10, all ? 63 : 78, all ? 100 : 10);
+        LayoutFilterChoices(conditionButtons, all || group == 1, all ? 6 : 1, all ? 74 : 10, all ? 106 : 110, all ? 100 : 10);
+        LayoutFilterChoices(typeButtons, all || group == 2, all ? 6 : 1, all ? 110 : 10, all ? 106 : 110, all ? 100 : 10);
+        LayoutFilterChoices(assemblyButtons, all || group == 3, all ? 6 : 1, all ? 146 : 10, all ? 106 : 110, all ? 100 : 10);
     }
-    private static void LayoutFilterChoices(GameObject[] choices, bool visible, int columns, int top, int width, int start = 0)
+    private static void LayoutFilterChoices(GameObject[] choices, bool visible, int columns, int top, int width, int left = 10)
     {
         for (var i = 0; i < choices.Length; i++)
         {
             choices[i].SetActive(visible);
-            if (visible) UiElements.Place(choices[i], 10 + (i + start) % columns * (width + 4),
-                top + (i + start) / columns * 32, width, 28);
+            if (visible) UiElements.Place(choices[i], left + i % columns * (width + 4),
+                top + i / columns * 32, width, 28);
         }
     }
     private void OpenFilters() => OpenFilters(-1);
@@ -628,6 +655,10 @@ internal sealed class WorkroomStorageUi
                 Number(window.First), Number(window.End));
             // The last window is clamped to show five rows, so its starting
             // offset need not be divisible by five. Count pages by its last row.
+            var multipage = window.Pages > 1;
+            previous.gameObject.SetActive(multipage);
+            next.gameObject.SetActive(multipage);
+            page.gameObject.SetActive(multipage);
             page.text = WorkroomStorage.Text("page", window.Page, window.Pages);
         }
         for (var i = 0; i < rows.Length && offset + i < items.Count; i++)

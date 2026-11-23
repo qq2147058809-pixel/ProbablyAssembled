@@ -57,7 +57,6 @@ internal sealed partial class NpcCommerceRuntime
 
     internal void ArrangeLowerAssembler(PlayerStore store, StoreClientManager manager)
     {
-        try
         {
             RequireOwner(store);
             var day = StoreStation.GetDayCounter();
@@ -102,7 +101,6 @@ internal sealed partial class NpcCommerceRuntime
             store.modData[AssemblerClients.LastScheduledDayKey] = dayValue;
             Core.Debug("[深空装机] 已安排周五装机佬，第 " + dayValue + " 天；同日随机及橱窗来访已合并。");
         }
-        catch (Exception ex) { Core.Log?.Error("安排周五装机佬失败：" + ex); }
     }
 
 }

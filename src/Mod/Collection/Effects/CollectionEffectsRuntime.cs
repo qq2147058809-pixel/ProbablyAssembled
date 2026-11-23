@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using PCExpansion.Presentation.Workroom;
 using System.Linq;
 using PCExpansion.FormalR02;
@@ -76,9 +77,11 @@ internal sealed class CollectionEffectsRuntime
     {
         if (!attached || !IsCurrent) return;
         var state = driver.Storage.State;
+        if (!state.Ready) { Unavailable(); return; }
+        Projection next;
+        bool benefitChange;
         try
         {
-            if (!state.Ready) { Unavailable(); return; }
             var stamp = state.CollectionRevision;
             var storageRevision = state.Revision;
             var remap = facts == null || collectionRevision != stamp;
@@ -90,31 +93,36 @@ internal sealed class CollectionEffectsRuntime
                     driver.ServerRoom.Current, driver.ServerRoom.Ready))
                 : current.Presentation;
             var before = current;
-            var benefitChange = before.Epoch != epoch || !before.Benefits.Equals(benefits);
+            benefitChange = before.Epoch != epoch || !before.Benefits.Equals(benefits);
             var displayChange = before.Epoch != epoch || !before.Presentation.Equals(presentation);
             facts = captured; collectionRevision = stamp;
-            Publish(new Projection(true, epoch, storageRevision,
+            next = new Projection(true, epoch, storageRevision,
                 before.BenefitsRevision + (benefitChange ? 1 : 0),
-                before.PresentationRevision + (displayChange ? 1 : 0), benefits, presentation), benefitChange);
+                before.PresentationRevision + (displayChange ? 1 : 0), benefits, presentation);
         }
         catch (Exception error)
         {
-            Unavailable();
+            try { Unavailable(); }
+            catch (Exception notification) { throw new AggregateException(error, notification); }
             Report("projection", error);
+            return;
         }
+        // Notification failures do not invalidate a projection already computed from valid state.
+        Publish(next, benefitChange);
     }
 
     private void Publish(Projection next, bool benefitChange)
     {
         current = next;
-        // Reentrant listeners may publish a newer projection. Nothing below
-        // assigns current or derived facts back to this older value.
-        CollectionIntegration.Publish(this, next);
-        if (!ReferenceEquals(current, next)) return;
-        Phone.Refresh(next);
-        if (!ReferenceEquals(current, next)) return;
-        if (benefitChange) Notify(BenefitsChanged);
-        Notify(Changed);
+        // Each independent observer sees the committed projection. Reentrant
+        // updates still suppress remaining notifications for an obsolete one.
+        var failures = new List<Exception>();
+        void Dispatch(Action action) { try { action(); } catch (Exception error) { failures.Add(error); } }
+        Dispatch(() => CollectionIntegration.Publish(this, next));
+        if (ReferenceEquals(current, next)) Dispatch(() => Phone.Refresh(next));
+        if (ReferenceEquals(current, next) && benefitChange) Dispatch(() => Notify(BenefitsChanged));
+        if (ReferenceEquals(current, next)) Dispatch(() => Notify(Changed));
+        if (failures.Count != 0) throw new AggregateException("收藏权益通知未完成，已提交权益保留。", failures);
     }
 
     private void Unavailable()
@@ -135,8 +143,10 @@ internal sealed class CollectionEffectsRuntime
         facts = null; collectionRevision = -1; Sale = null;
         // Publish unavailable before optional native call cleanup. A failing
         // StopCall leaves its exact phone/graph references inside Phone.
-        Unavailable();
-        Phone.ResetSession();
+        var failures = new List<Exception>();
+        try { Unavailable(); } catch (Exception error) { failures.Add(error); }
+        try { Phone.ResetSession(); } catch (Exception error) { failures.Add(error); }
+        if (failures.Count != 0) throw new AggregateException("收藏权益退役未完成。", failures);
     }
     internal void Release()
     {
@@ -154,23 +164,21 @@ internal sealed class CollectionEffectsRuntime
     internal void OnArrival(WorkroomTransition.Region source, WorkroomTransition.Region target)
     {
         if (source != WorkroomTransition.Region.Shop || target != WorkroomTransition.Region.Workroom || !current.Ready) return;
-        try
-        {
-            var names = current.Presentation.Slots.Where(value => value.EverObtained && value.CanDisplay &&
-                !value.IsBroken && !value.IsDisplayed && !value.IsInstalled && value.NameKey != null)
-                .Select(value => LanguageText.Get(value.NameKey!)).ToArray();
-            if (names.Length != 0) OperationNotices.Show(LanguageText.Get("collection.ui.idle_notice", string.Join("、", names)),
-                allowNativeFallback: false);
-        }
-        catch (Exception error) { Report("idle-notice", error); }
+        var names = current.Presentation.Slots.Where(value => value.EverObtained && value.CanDisplay &&
+            !value.IsBroken && !value.IsDisplayed && !value.IsInstalled && value.NameKey != null)
+            .Select(value => LanguageText.Get(value.NameKey!)).ToArray();
+        if (names.Length != 0) OperationNotices.Show(LanguageText.Get("collection.ui.idle_notice", string.Join("、", names)),
+            allowNativeFallback: false);
     }
 
     private void Notify(Action? listeners)
     {
         if (listeners == null) return;
+        var failures = new List<Exception>();
         foreach (Action listener in listeners.GetInvocationList())
-            try { listener(); } catch (Exception error) { Report("subscriber", error); }
+            try { listener(); } catch (Exception error) { failures.Add(error); }
+        if (failures.Count != 0) throw new AggregateException("收藏权益通知未完成，当前权益保留。", failures);
     }
     internal void Report(string phase, Exception error)
-    { try { Core.Log?.Warning("收藏权益 " + phase + "：" + error.Message); } catch { } }
+    { Core.Log?.Warning("收藏权益 " + phase + "：" + error.Message); }
 }

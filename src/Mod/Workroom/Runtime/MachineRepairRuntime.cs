@@ -82,34 +82,29 @@ internal sealed class MachineRepairRuntime
     }
 
     private readonly IMachineRepairAdapter adapter;
-    private readonly Action<MachineRepairRuntime>? retainUnresolved;
     private readonly Dictionary<string, View> cached = new Dictionary<string, View>(StringComparer.Ordinal);
     private bool retired, faulted, feedbackFailed;
     private View? unavailable;
-    private IMachineRepairCommand? pending;
-    private RepairContext? pendingContext;
     internal MachineRepairRuntime(IMachineRepairAdapter adapter, Action<MachineRepairRuntime>? retainUnresolved = null)
-    { this.adapter = adapter; this.retainUnresolved = retainUnresolved; }
-    internal bool HasUnresolvedPublication => pending != null;
+    { this.adapter = adapter; }
+    internal bool HasUnresolvedPublication => false;
 
     internal void Retire()
     {
         retired = true;
         cached.Clear(); unavailable = null;
-        // A retained unresolved command remains inspectable, but can never execute again.
+        // Retiring never retains or replays a failed command.
     }
 
     internal void OpenPreview(string family)
     {
         if (retired) return;
-        if (pending != null) RecoverPending();
-        if (pending != null) return;
         faulted = false; feedbackFailed = false; cached.Remove(family); unavailable = null;
     }
 
     internal View GetPreview(string family)
     {
-        if (retired || faulted || pending != null) return Unavailable();
+        if (retired || faulted) return Unavailable();
         RepairContext? context = null;
         try
         {
@@ -135,7 +130,7 @@ internal sealed class MachineRepairRuntime
     internal RepairOutcome Confirm(PreviewToken? token)
     {
         if (retired || token == null || !ReferenceEquals(token.Owner, this) || token.Used) return RepairOutcome.Rejected;
-        if (faulted || pending != null) return RepairOutcome.Failed;
+        if (faulted) return RepairOutcome.Failed;
         if (!token.Plan.Allowed)
         { Feedback(RefusalKey(token.Plan.Refusal)); return RepairOutcome.Rejected; }
         IMachineRepairCommand? command = null;
@@ -157,8 +152,6 @@ internal sealed class MachineRepairRuntime
             catch (Exception inspection) { state = RepairPublicationState.Unknown; error = new AggregateException(error, inspection); }
             committed = state == RepairPublicationState.Committed;
             if (!committed) faulted = true;
-            if (state == RepairPublicationState.Unknown)
-            { pending = command; pendingContext = token.Context; retainUnresolved?.Invoke(this); }
             adapter.Report(committed ? "post-commit" : "commit", token.Context, error);
             if (!committed) return RepairOutcome.Failed;
         }
@@ -174,17 +167,9 @@ internal sealed class MachineRepairRuntime
         return RepairOutcome.Committed;
     }
 
-    // Explicit reopen/save/lifecycle owners may inspect the same attempt. This never replays Commit.
-    internal RepairPublicationState RecoverPending()
-    {
-        if (pending == null) return RepairPublicationState.NotCommitted;
-        RepairPublicationState result;
-        try { result = pending.Inspect(); }
-        catch { return RepairPublicationState.Unknown; } // The original boundary already diagnosed this retained attempt.
-        if (result != RepairPublicationState.Unknown)
-        { pending = null; pendingContext = null; faulted = true; cached.Clear(); }
-        return result;
-    }
+    // Failure is final for its used token. Saving/reopening never inspects or
+    // retains that command again.
+    internal RepairPublicationState RecoverPending() => RepairPublicationState.NotCommitted;
 
     private void Feedback(string key)
     {

@@ -23,11 +23,16 @@ internal static class NpcStoryProgressV1Codec
             if (!fields.Remove(field.Name)) throw new InvalidOperationException("NPC进度记录含重复或未知字段。");
         if (fields.Count != 0) throw new InvalidOperationException("NPC进度记录缺少字段。");
         var value = WorkroomJson.Deserialize<Document>(raw) ?? throw new InvalidOperationException("NPC进度记录为空。");
+        Validate(value, run, value.Slot);
+        value.Slot = slot; // Native duplicate saves bind to the selected destination.
+        return value;
+    }
+    internal static void Validate(Document value, string run, int slot)
+    {
         if (value.Version != 1 || value.Run != run || string.IsNullOrEmpty(run) || value.Slot != slot || value.Revision < 0 ||
             !double.IsFinite(value.LuoxiTurnover) || value.LuoxiTurnover < 0 || value.SecurityReached50 && !value.SecurityReached25 ||
             value.PaymentReceipts == null || value.PaymentReceipts.Any(receipt => string.IsNullOrWhiteSpace(receipt) || receipt.Length > 160) ||
             value.PaymentReceipts.Distinct(StringComparer.Ordinal).Count() != value.PaymentReceipts.Count)
             throw new InvalidOperationException("NPC进度记录版本、会话或数据无效。");
-        return value;
     }
 }

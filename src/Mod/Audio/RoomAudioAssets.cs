@@ -65,13 +65,13 @@ internal sealed class RoomAudioAssets
             clips[name] = clip;
             return clip;
         }
-        catch (Exception creationFailure)
+        catch
         {
             try { RoomAudioNative.DestroyClip(clip); }
-            catch (Exception cleanupFailure)
+            catch
             {
                 failedClips.Add(clip);
-                throw new AggregateException("区域短音频创建失败，原片段仍待清理。", creationFailure, cleanupFailure);
+                throw;
             }
             throw;
         }
@@ -114,8 +114,7 @@ internal sealed class RoomAudioAssets
         catch (Exception ex)
         {
             // Do not interrupt other mods' resource callbacks or publish a partial loop set.
-            try { ModRuntime.Log?.Warning("区域循环音频暂不可用，玩法继续：" + ex.Message); }
-            catch { }
+            ModRuntime.Log?.Warning("区域循环音频暂不可用，玩法继续：" + ex.Message);
         }
     }
 

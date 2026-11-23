@@ -10,7 +10,7 @@ internal sealed class MachineAssemblyAdapter : IMachineAssemblyAdapter
 {
     private readonly WorkroomDriver driver;
     internal MachineAssemblyAdapter(WorkroomDriver driver) { this.driver = driver; }
-    public bool RecoverOthers() => driver.CashRepair.RecoverPending() && driver.PartProcessing.RecoverPending() &&
+    public bool RecoverOthers() => driver.PartProcessing.RecoverPending() &&
         driver.Recycling.RecoverPending() && driver.ComponentAssembly.RecoverPending();
     public MachineAssemblyContext? ReadContext(string family, long epoch)
     {
@@ -21,11 +21,11 @@ internal sealed class MachineAssemblyAdapter : IMachineAssemblyAdapter
         return new MachineAssemblyContext(owner, owner.runID, owner.saveSlotId, epoch, state.Revision, family, LanguageText.LocaleCode);
     }
     private bool SessionCurrent(MachineAssemblyContext context) =>
-        ReferenceEquals(WorkroomDriver.Current, driver) && driver.Enabled &&
+        ReferenceEquals(WorkroomDriver.Current, driver) &&
         ReferenceEquals(NativeGameAccess.ExistingStore, context.Owner) && context.Owner is PlayerStore owner &&
         owner.runID == context.Run && owner.saveSlotId == context.Slot &&
         driver.Storage.SessionMatches(owner) && driver.Storage.State.Epoch == context.Epoch;
-    public bool IsCurrent(MachineAssemblyContext context) => SessionCurrent(context) && driver.Storage.State.Ready &&
+    public bool IsCurrent(MachineAssemblyContext context) => driver.Enabled && SessionCurrent(context) && driver.Storage.State.Ready &&
         driver.Storage.State.Revision == context.Revision && LanguageText.LocaleCode == context.Locale && !driver.Storage.CandidateCleanupPending;
 
     private sealed class Facts : IMachineAssemblyFacts
@@ -43,7 +43,7 @@ internal sealed class MachineAssemblyAdapter : IMachineAssemblyAdapter
     {
         if (!IsCurrent(context)) return null;
         var sources = WorkroomMachineAssembly.Slots(context.Family).Select(driver.Storage.State.FindSlot)
-            .Where(record => record != null).Select(record => CloneSource(record!)).ToArray();
+            .Where(record => record != null).Select(record => record!).ToArray();
         var body = sources.FirstOrDefault(record => record.Slot == MachineLayout.MainSlot(context.Family));
         var validBody = body != null && WorkroomMachineAssembly.IsBody(context.Family, body.Item);
         var bare = validBody && WorkroomMachineAssembly.Bare(body!.Item);
@@ -62,19 +62,13 @@ internal sealed class MachineAssemblyAdapter : IMachineAssemblyAdapter
         var facts = new Facts(context, input, sources, body, draft);
         return SourcesCurrent(facts) ? facts : null;
     }
-    private static WorkroomStorageState.Record CloneSource(WorkroomStorageState.Record record)
-    {
-        var result = ItemSnapshotData.Copy(record);
-        WorkroomItemCodec.Validate(result.Item);
-        return result;
-    }
     private bool SourcesCurrent(Facts facts)
     {
         if (!IsCurrent(facts.Context)) return false;
         var actual = WorkroomMachineAssembly.Slots(facts.Context.Family).Select(driver.Storage.State.FindSlot)
             .Where(record => record != null).Select(record => record!).ToArray();
         return actual.Length == facts.Sources.Length && facts.Sources.Select((expected, index) =>
-            ItemSnapshotData.Same(expected, actual[index])).All(same => same);
+            ReferenceEquals(expected, actual[index])).All(same => same);
     }
     private static List<WorkroomStorageState.Record> Remainders(Facts facts)
     {
@@ -98,17 +92,31 @@ internal sealed class MachineAssemblyAdapter : IMachineAssemblyAdapter
         else if (value.Input.Sealed) summary = Text("sealed_hint");
         else if (body.Nodes[0].Machine is { } info)
         {
-            summary = WorkroomMachineAssembly.Text("stored_summary", info.Parts.Count, WorkroomMachineAssembly.Value(info));
-            detection = WorkroomMachineAssembly.Detection(info);
+            var assessment = WorkroomMachineAssembly.Assess(info);
+            summary = WorkroomMachineAssembly.Text("stored_summary", info.Parts.Count,
+                WorkroomMachineAssembly.Value(info), ConfigurationQuote(info, assessment));
+            detection = WorkroomMachineAssembly.DetectionText(assessment);
+            if (info.Kind == WorkroomMachineAssembly.Case) detection += "\n" + MachineBenchmark.Describe(info, assessment, false);
         }
         else if (body.Nodes[0].SlotItems.Count > 0) summary = WorkroomMachineAssembly.Text("crate_hint", body.Nodes[0].SlotItems.Count);
         else if (value.Draft != null)
         {
+            var assessment = WorkroomMachineAssembly.AssessDraft(value.Draft);
             summary = WorkroomMachineAssembly.Text("staged_summary", value.Draft.Parts.Count,
-                MachineAssembly.Value(body.Value, value.Draft.Parts.Select(part => part.Item.Value)));
-            detection = WorkroomMachineAssembly.DetectionText(WorkroomMachineAssembly.AssessDraft(value.Draft));
+                MachineAssembly.Value(body.Value, value.Draft.Parts.Select(part => part.Item.Value)),
+                ConfigurationQuote(value.Draft, assessment));
+            detection = WorkroomMachineAssembly.DetectionText(assessment);
         }
         return new MachineAssemblyText(WorkroomPanelSkin.Text("summary"), summary, detection, "");
+    }
+    private static long ConfigurationQuote(WorkroomMachineAssembly.MachineInfo info, WorkroomMachineAssembly.Assessment assessment)
+    {
+        var value = WorkroomMachineAssembly.SaleValue(info);
+        if (info.Kind != WorkroomMachineAssembly.Case || !assessment.Complete) return value;
+        var label = MachineAssessment.Label(assessment.Parts.Select(part => new MachinePartFacts(
+            WorkroomMachineAssembly.KindForTag(part.TypeTag), part.Tier, part.Broken)),
+            ComponentCatalog.All.Where(type => !type.IsCase).Select(type => WorkroomMachineAssembly.KindForTag(type.Tag)));
+        return MachineAssessment.ApplyBonus(value, MachineAssessment.BonusPercent(label));
     }
     public IMachineAssemblyCommand CreateCommand(IMachineAssemblyFacts facts, MachineAssemblyPlan plan, Func<bool> active) =>
         new Command(this, (Facts)facts, plan, active);
@@ -176,7 +184,6 @@ internal sealed class MachineAssemblyAdapter : IMachineAssemblyAdapter
             if (proof == null) return RepairPublicationState.NotCommitted;
             if (!adapter.SessionCurrent(facts.Context)) return RepairPublicationState.Unknown;
             var state = adapter.driver.Storage.InspectForwardPublication(proof);
-            if (!adapter.SessionCurrent(facts.Context)) return RepairPublicationState.Unknown;
             return state == CashRepairOutcome.Committed ? RepairPublicationState.Committed :
                 state == CashRepairOutcome.NotCommitted ? RepairPublicationState.NotCommitted : RepairPublicationState.Unknown;
         }

@@ -12,19 +12,24 @@ internal sealed class JiangbaiStoryRuntime
     private const string VisitPrefix = "PCREPAIR_JIANGBAI_HIDEOUT_VISIT_";
     private readonly WorkroomDriver driver;
     private PlayerStore? owner;
-    private string? run, raw, error;
-    private bool present, publishing, transacting, reputationApplied, reputationLossNoticePending;
+    private string? run, error;
+    private bool transacting, reputationApplied, reputationLossNoticePending;
     private double reputationResult;
     private bool farewellRewardsDue, hatRewardDue;
     private int slot, openedDay = -1;
     private long warningAt;
+    // Presentation faults belong to this physical visitor, not its durable story.
+    private readonly HashSet<UiReference> dialogueUnavailable = new();
+    private readonly Dictionary<UiReference, long> dialogueGenerations = new();
+    private long DialogueGeneration(StoreClient client) =>
+        dialogueGenerations.TryGetValue(client.ReferenceKey(), out var value) ? value : 0;
+    internal bool DialogueAvailable(StoreClient client) => !dialogueUnavailable.Contains(client.ReferenceKey());
     private JiangbaiStoryV1Codec.Document? document;
     private Dialogue? farewellLine;
     private bool farewellDisplayed, farewellEnded;
     private UiReference farewellUi;
     private int farewellEpoch;
-    internal bool Ready
-    { get { try { return document != null && error == null && !publishing && SameOwner(); } catch { return false; } } }
+    internal bool Ready => document != null && error == null && SameOwner();
     internal bool ContactUnlocked => Ready && document!.Phase == "success";
     internal string Phase => Ready ? document!.Phase : "";
     internal bool Active => Ready && (document!.Visit.Length != 0 || document.Phase is "accepting" or "holding" or "settling");
@@ -47,7 +52,7 @@ internal sealed class JiangbaiStoryRuntime
         var encoded=exists ? store.modData![JiangbaiStoryV1Codec.SaveKey] : null;
         var next=exists ? JiangbaiStoryV1Codec.Parse(encoded!,store.runID,store.saveSlotId) :
             JiangbaiStoryV1Codec.New(store.runID,store.saveSlotId);
-        owner=store; run=store.runID; slot=store.saveSlotId; raw=encoded; present=exists; document=next;
+        owner=store; run=store.runID; slot=store.saveSlotId; document=next;
         if (!exists) Publish(next);
         openedDay=-1;
         // Persisted accepting/settling are legal. Restore visitor delegates before
@@ -56,46 +61,41 @@ internal sealed class JiangbaiStoryRuntime
     }
     internal bool AllowsOrdinary(PlayerStore store)
     {
-        try { return Bind(store) && Ready && !JiangbaiStoryRules.SuppressesMerchant(JiangbaiStoryV1Codec.Facts(document!)); }
-        catch (Exception ex) { Warn(ex); return false; }
+        return driver.Enabled && Bind(store) && !JiangbaiStoryRules.SuppressesMerchant(JiangbaiStoryV1Codec.Facts(document!));
     }
 
     internal void WorldChanged(PlayerStore store) => Update(store);
+    internal void OnArrival(PlayerStore store) { Update(store); RetryDialogue(store); }
 
     internal void Update(PlayerStore store)
     {
-        try
+        if (!driver.Enabled || transacting || !Bind(store)) return;
+        if (document!.Phase is "accepting" or "settling") ResumeReputation();
+        if (!Ready) return;
+        GiveFarewellRewards();
+        SuppressOrdinaryQueue(store);
+        var current = store.isClientArrived ? store.currentClientInstance?.GetClientBlueprint() : null;
+        if (HasExactVisit(current, document!.Visit) && !document.Arrived)
         {
-            if (publishing || transacting || !Bind(store) || !ValidateRaw()) return;
-            if (document!.Phase is "accepting" or "settling") ResumeReputation();
-            if (!Ready) return;
-            GiveFarewellRewards();
-            SuppressOrdinaryQueue(store);
-            RemoveDuplicateQueuedVisits(store);
-            var current = store.isClientArrived ? store.currentClientInstance?.GetClientBlueprint() : null;
-            if (HasExactVisit(current, document!.Visit) && !document.Arrived)
-            {
-                ChangeRules(JiangbaiStoryRules.Arrive);
-                ConfigureDialogue(current!);
-            }
-            if (document.Visit.Length != 0 && !VisitExists(store, document.Visit) &&
-                (document.Arrived || document.LastVisitDay < StoreStation.GetDayCounter()))
-                ChangeRules(JiangbaiStoryRules.FinishVisit);
-            if (openedDay == StoreStation.GetDayCounter()) Arrange(store, openedDay);
+            ChangeRules(JiangbaiStoryRules.Arrive);
+            ConfigureDialogue(current!);
         }
-        catch (Exception ex) { Warn(ex); }
+        if (document.Visit.Length != 0 && !VisitExists(store, document.Visit) &&
+            (document.Arrived || document.LastVisitDay < StoreStation.GetDayCounter()))
+            ChangeRules(JiangbaiStoryRules.FinishVisit);
+        if (openedDay == StoreStation.GetDayCounter()) Arrange(store, openedDay);
     }
 
     internal void OnShutterOpened(PlayerStore store)
     {
-        Update(store); if (!Bind(store)) return; openedDay = StoreStation.GetDayCounter(); Update(store);
+        Update(store); if (!driver.Enabled || !Bind(store)) return; RetryDialogue(store); openedDay = StoreStation.GetDayCounter(); Update(store);
     }
 
     private void AfterLoad(PlayerStore store)
     {
         try
         {
-            if (!Bind(store) || !Ready) return;
+            if (!Bind(store)) return;
             var stories = new List<StoreClient>(); var seen = new HashSet<UiReference>();
             void Add(StoreClient? client) { if (IsStory(client) && seen.Add(client!.ReferenceKey())) stories.Add(client); }
             Add(store.currentClientInstance?.GetClientBlueprint());
@@ -125,16 +125,21 @@ internal sealed class JiangbaiStoryRuntime
         catch (Exception ex) { error = "invalid_loaded_visitor"; Warn(ex); }
     }
 
+    private void RetryDialogue(PlayerStore store)
+    {
+        if (!Bind(store)) return;
+        var client = store.currentClientInstance?.GetClientBlueprint();
+        if (client != null && IsStory(client) && !DialogueAvailable(client)) ConfigureDialogue(client);
+    }
+
     internal bool BeforeSave()
     {
         if (owner==null) return true;
-        if (!SameOwner() || transacting || publishing) return false;
+        if (!Ready || transacting) return false;
         try {
             var transferReady=driver.StoryTransfers.BeforeSave();
             if (!ValidateRaw()) return false;
-            ResumeReputation();
-            GiveFarewellRewards();
-            return transferReady && !driver.StoryTransfers.Pending && ValidateRaw() && !transacting && !publishing &&
+            return transferReady && !driver.StoryTransfers.Pending && ValidateRaw() && !transacting &&
                 document!.Phase is not ("accepting" or "settling");
         } catch(Exception ex) { Warn(ex); return false; }
     }
@@ -144,10 +149,8 @@ internal sealed class JiangbaiStoryRuntime
     }
     internal void SessionLeaving()
     {
-        if (publishing || transacting || reputationApplied || driver.StoryTransfers.Pending ||
-            document?.Phase is "accepting" or "settling")
-            throw new InvalidOperationException("江白原结算凭据尚未清理。");
-        owner=null; document=null; run=raw=error=null; present=false; slot=0; openedDay=-1;
+        dialogueUnavailable.Clear(); dialogueGenerations.Clear();
+        owner=null; document=null; run=error=null; slot=0; openedDay=-1;
         reputationApplied=transacting=reputationLossNoticePending=false;
         farewellRewardsDue=hatRewardDue=false; reputationResult=0; warningAt=0;
         farewellLine=null; farewellDisplayed=farewellEnded=false; farewellUi=UiReference.Zero; farewellEpoch=0;
@@ -202,17 +205,18 @@ internal sealed class JiangbaiStoryRuntime
     private System.Action Command(StoreClient client, Action action)
     {
         var boundOwner = owner?.ReferenceKey() ?? UiReference.Zero; var boundRun = run; var boundSlot = slot; var boundVisit = document?.Visit;
+        var boundDialogue = DialogueGeneration(client);
         return (System.Action)(Action)(() =>
         {
             try
             {
                 var store = PlayerStore.Instance;
-                if (!SameOwner() || !ValidateRaw() || transacting || store == null || store.ReferenceKey() != boundOwner || store.runID != boundRun || store.saveSlotId != boundSlot ||
+                if (!DialogueAvailable(client) || DialogueGeneration(client) != boundDialogue ||
+                    !driver.Enabled || !ValidateRaw() || transacting || store == null || store.ReferenceKey() != boundOwner || store.runID != boundRun || store.saveSlotId != boundSlot ||
                     !store.isClientArrived || store.currentClientInstance?.GetClientBlueprint()?.ReferenceKey() != client.ReferenceKey() ||
                     IsStory(client) && (document!.Visit != boundVisit || !HasExactVisit(client, boundVisit ?? ""))) return;
                 action();
             }
-            catch (Exception ex) { Warn(ex); }
             finally { WorkroomDriver.Current?.ResumeNpcObservers(); }
         });
     }
@@ -227,6 +231,29 @@ internal sealed class JiangbaiStoryRuntime
     }
     private void Leave() => DialogUIManager.Instance?.CurrentClientLeave(.5f);
     private void ConfigureDialogue(StoreClient client)
+    {
+        var key = client.ReferenceKey();
+        dialogueGenerations[key] = checked(DialogueGeneration(client) + 1);
+        try
+        {
+            BuildDialogue(client);
+            dialogueUnavailable.Remove(key);
+        }
+        catch (Exception ex)
+        {
+            farewellLine = null; farewellDisplayed = farewellEnded = false; farewellUi = UiReference.Zero;
+            // Invalidate old commands even when construction failed before the
+            // replacement dialogue was attached. Never invalidate loaded data.
+            if (dialogueUnavailable.Add(key))
+            {
+                Core.Log?.Warning("江白对白入口暂不可用；visitor=" + key + "; " + ex);
+                try { OperationNotices.Show(Text("recovery")); }
+                catch (Exception notice) { Core.Log?.Warning("江白恢复提示未显示：" + notice.Message); }
+            }
+        }
+    }
+
+    private void BuildDialogue(StoreClient client)
     {
         farewellLine = null; farewellDisplayed = farewellEnded = false; farewellUi = UiReference.Zero;
         Dialogue first;
@@ -377,7 +404,7 @@ internal sealed class JiangbaiStoryRuntime
         }
     }
 
-    private bool Bind(PlayerStore store) => SameOwner() && ReferenceEquals(owner,store) && document!=null;
+    private bool Bind(PlayerStore store) => Ready && ReferenceEquals(owner,store);
 
     private bool VisitExists(PlayerStore store, string token) =>
         NpcVisitIdentity.Exists(store, token, VisitPrefix, IsStory);
@@ -402,25 +429,19 @@ internal sealed class JiangbaiStoryRuntime
     }
     private void Publish(JiangbaiStoryV1Codec.Document next)
     {
-        if (!SameOwner() || publishing || !MatchesRaw())
-            throw new InvalidOperationException("江白剧情写入前会话或原文变化。");
+        if (!SameOwner()) throw new InvalidOperationException("江白剧情写入前会话变化。");
+        JiangbaiStoryV1Codec.Validate(next,run!,slot);
         var encoded=JiangbaiStoryV1Codec.Serialize(next);
-        JiangbaiStoryV1Codec.Parse(encoded,run!,slot);
-        publishing=true;
-        try {
-            owner!.modData ??= new Dictionary<string,string>();
-            owner.modData[JiangbaiStoryV1Codec.SaveKey]=encoded;
-            document=next; raw=encoded; present=true;
-        } finally { publishing=false; }
+        owner!.modData ??= new Dictionary<string,string>();
+        owner.modData[JiangbaiStoryV1Codec.SaveKey]=encoded;
+        document=next;
         BusinessRuntime.Wake();
     }
     private bool SameOwner() => ReferenceEquals(WorkroomDriver.Current,driver) && owner!=null &&
         ReferenceEquals(NativeGameAccess.ExistingStore,owner) && owner.runID==run && owner.saveSlotId==slot &&
         driver.Storage.SessionMatches(owner) && driver.SaveSession.Current(owner);
-    private bool MatchesRaw() => owner!=null && (owner.modData!=null && owner.modData.ContainsKey(JiangbaiStoryV1Codec.SaveKey))==present &&
-        (present ? owner.modData![JiangbaiStoryV1Codec.SaveKey] : null)==raw;
-    internal bool ValidateRaw() { try { return Ready && MatchesRaw(); } catch { return false; } }
-    private void RequireRaw() { if (!ValidateRaw()) throw new InvalidOperationException("江白原会话或剧情原文变化。"); }
+    internal bool ValidateRaw() => Ready;
+    private void RequireRaw() { if (!ValidateRaw()) throw new InvalidOperationException("江白原剧情会话变化。"); }
 
     private void Warn(Exception ex)
     { if (NativeGameAccess.Clock < warningAt) return; warningAt = NativeGameAccess.Clock + 5000; Core.Log?.Warning("江白剧情暂未完成，保留当前状态：" + ex); }
@@ -429,7 +450,7 @@ internal sealed class JiangbaiStoryRuntime
 
     internal void TextDisplayed(DialogUIManager ui)
     {
-        if (farewellLine!=null && ui.currentDialog?.ReferenceKey()==farewellLine.ReferenceKey() && ValidateRaw() &&
+        if (driver.Enabled && farewellLine!=null && ui.currentDialog?.ReferenceKey()==farewellLine.ReferenceKey() && ValidateRaw() &&
             IsStory(owner?.currentClientInstance?.GetClientBlueprint())) {
             farewellDisplayed=true; farewellEnded=false; farewellUi=ui.ReferenceKey(); farewellEpoch=ui.NpcNative().conversationEpoch;
         }
@@ -437,7 +458,7 @@ internal sealed class JiangbaiStoryRuntime
     internal JiangbaiStoryHooks.EndReceipt? BeginEnd(DialogUIManager ui)
     {
         farewellEnded=false;
-        if (!ValidateRaw() || !farewellDisplayed || farewellLine==null || ui.ReferenceKey()!=farewellUi ||
+        if (!driver.Enabled || !ValidateRaw() || !farewellDisplayed || farewellLine==null || ui.ReferenceKey()!=farewellUi ||
             ui.currentDialog?.ReferenceKey()!=farewellLine.ReferenceKey() || ui.NpcNative().conversationEpoch!=farewellEpoch) return null;
         return new JiangbaiStoryHooks.EndReceipt(this,farewellLine,farewellUi,farewellEpoch);
     }

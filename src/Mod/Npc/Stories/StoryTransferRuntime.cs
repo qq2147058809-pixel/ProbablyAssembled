@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 namespace PCExpansion;
 
-// Story publication and physical transfer share a save barrier. A native
-// callback may throw after moving an item; only read-back ownership is proof.
+// Keep an original story ticket for an explicit player retry. Only synchronous
+// transfer execution excludes unrelated work; a retained ticket is not a save barrier.
 internal sealed class StoryTransferRuntime
 {
     private readonly WorkroomDriver driver;
@@ -20,14 +20,14 @@ internal sealed class StoryTransferRuntime
         internal Action Committed = null!;
         internal Action? RolledBack;
         internal (int X, int Y, int Orientation)? FixedPlacement;
-        internal List<WorkroomStorageState.Record>? ConsumptionNext;
         internal readonly List<WorkroomItemCodec.Candidate> Candidates = new();
         internal readonly List<WorkroomItemCodec.Snapshot> GrantBaselines = new();
     }
     private Ticket? pending;
     private bool executing;
     internal bool Pending => pending != null || executing;
-    internal bool BeforeSave() { RetryRecovery(); return !Pending; }
+    internal bool InProgress => executing;
+    internal bool BeforeSave() => !executing;
 
     private string Text(string key) => LanguageText.Get("luoxi.transfer." + key);
     private bool Same(Ticket t) => ReferenceEquals(WorkroomDriver.Current, driver) && PlayerStore.IsInstanceExist() && PlayerStore.Instance != null &&
@@ -219,13 +219,6 @@ internal sealed class StoryTransferRuntime
         Action committed, out IReadOnlyList<string> missing)
     {
         missing = new[] { Text("busy") };
-        if (!executing && pending is { Consume: true } retry && Same(retry) &&
-            batch.Select(Id).SequenceEqual(retry.Batch.Select(Id)))
-        {
-            RetryRecovery();
-            if (pending != null) return false;
-            missing = Array.Empty<string>(); return true;
-        }
         if (!Available || batch.Any(CollectionProtection.Contains)) return false;
 #if FORMAL_DIAGNOSTICS
         using var timing = new FeedbackDiagnostics.Operation("LuoxiConsume");
@@ -239,8 +232,8 @@ internal sealed class StoryTransferRuntime
             timing.Mark("validate-originals");
 #endif
             if (missing.Count != 0) return false;
-            // The full batch was checked before any move. Native sources first enter
-            // the established custody protocol; a failure keeps them owned.
+            // The full batch was checked before any move. A failed attempt is
+            // not retained for replay after unrelated inventory changes.
             pending = value;
             RecoverConsume(value);
 #if FORMAL_DIAGNOSTICS
@@ -249,8 +242,8 @@ internal sealed class StoryTransferRuntime
             missing = Array.Empty<string>(); return pending == null;
         }
         catch (Exception ex)
-        { Core.Log?.Error("洛夕整批归还等待恢复：" + ex); missing = new[] { Text("busy") }; return false; }
-        finally { executing = false; }
+        { Core.Log?.Error("剧情整批归还失败，本次操作结束：" + ex); missing = new[] { Text("busy") }; return false; }
+        finally { pending = null; executing = false; }
     }
 
     private sealed class Source
@@ -294,28 +287,21 @@ internal sealed class StoryTransferRuntime
 
     private void RecoverConsume(Ticket value)
     {
-        if (!Same(value) || value.Batch.Any(CollectionProtection.Contains)) throw new InvalidOperationException("归还恢复会话或消耗资格不一致。");
-        if (!value.Removed)
+        if (!Same(value) || value.Batch.Any(CollectionProtection.Contains)) throw new InvalidOperationException("归还会话或消耗资格不一致。");
+        var sources = Find(value.Batch, out var missing);
+        if (missing.Count != 0) throw new InvalidOperationException("归还保管凭据不完整。");
+        if (sources.Any(source => source.Native != null))
         {
-            if (value.ConsumptionNext == null)
-            {
-                var sources = Find(value.Batch, out var missing);
-                if (missing.Count != 0) throw new InvalidOperationException("归还保管凭据不完整。");
-                if (sources.Any(s => s.Native != null))
-                {
-                    if (!driver.Storage.StoreStoryBatch(sources.Where(s => s.Native != null).Select(s => s.Native!).ToArray(), this, value)) return;
-                    sources = Find(value.Batch, out missing);
-                }
-                if (missing.Count != 0 || sources.Any(s => s.Record == null))
-                    throw new InvalidOperationException("归还保管凭据不完整。");
-                var ids = sources.Select(s => s.Record!.Id).ToHashSet();
-                value.ConsumptionNext = driver.Storage.State.Items.Where(s => !ids.Contains(s.Id)).ToList();
-            }
-            // Keep the exact candidate even if the native dictionary setter
-            // throws after applying it; retrying publishes the same removal.
-            driver.Storage.State.Replace(value.ConsumptionNext);
-            value.Removed = true;
+            if (!driver.Storage.StoreStoryBatch(sources.Where(source => source.Native != null).Select(source => source.Native!).ToArray(), this, value)) return;
+            sources = Find(value.Batch, out missing);
         }
+        if (missing.Count != 0 || sources.Any(source => source.Record == null))
+            throw new InvalidOperationException("归还保管凭据不完整。");
+        var ids = sources.Select(source => source.Record!.Id).ToHashSet();
+        // Use only the current document. Never retain a complete replacement
+        // across a failed operation, which could overwrite later independent work.
+        driver.Storage.State.Replace(driver.Storage.State.Items.Where(source => !ids.Contains(source.Id)).ToList());
+        value.Removed = true;
         Finish(value);
     }
 
@@ -420,7 +406,7 @@ internal sealed class StoryTransferRuntime
 
     private void Finish(Ticket value)
     {
-        if (!Same(value)) throw new InvalidOperationException("剧情结算会话变化。");
+        if (!Same(value) || !ReferenceEquals(value, pending)) throw new InvalidOperationException("剧情结算会话或原票据变化。");
         value.Committed();
         if (!ReferenceEquals(value, pending)) throw new InvalidOperationException("剧情交接被重入改变。");
         pending = null;
@@ -430,19 +416,12 @@ internal sealed class StoryTransferRuntime
     {
         if (pending == null || executing) return;
         executing = true;
-        try { if (pending.Consume) RecoverConsume(pending); else RecoverGrant(pending); }
-        catch (Exception ex) { Core.Debug("洛夕交接恢复等待：" + ex.Message); }
+        try { RecoverGrant(pending); }
+        catch (Exception ex) { Core.Log?.Warning("洛夕交接恢复未能完成，保留待处理票据：" + ex); }
         finally { executing = false; }
     }
 
-    internal void PrepareRelease()
-    {
-        RetryRecovery();
-        if (Pending) throw new InvalidOperationException("剧情交接尚未结束，保留原拥有者。");
-    }
+    internal void PrepareRelease() => SessionLeaving();
 
-    internal void SessionLeaving()
-    {
-        if (Pending) throw new InvalidOperationException("洛夕交接尚未结束，不能切换存档。");
-    }
+    internal void SessionLeaving() { pending = null; }
 }

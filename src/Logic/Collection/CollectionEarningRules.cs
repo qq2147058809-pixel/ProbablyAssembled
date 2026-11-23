@@ -32,8 +32,6 @@ internal static class CollectionEarningRules
     }
     internal static bool CanScavenge(int previousCount) => previousCount < 3;
     internal static bool ScavengingEligible(string slug, int day) => slug == "tactical_690" ? day >= 3 : slug == "e5_2666v3" && day >= 5;
-    // This reads counts before inserting the threshold visit, as the original contract does.
-    internal static bool FoodEligible(int day, int oldVisits, int distinctDays) => day >= 45 && oldVisits >= 10 && distinctDays >= 5;
     internal static long Paid(bool buy, int beforeCash, int afterCash, long childrenDelta) =>
         (buy ? -1L : 1L) * ((long)afterCash - beforeCash - childrenDelta);
 }

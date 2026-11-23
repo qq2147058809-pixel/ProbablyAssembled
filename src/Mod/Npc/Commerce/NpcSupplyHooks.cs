@@ -13,17 +13,8 @@ internal static class NpcSupplyHooks
             if (id == CollectionShops.MerchantId)
             { __result = CollectionShops.CreateMerchant(); return false; }
             if (!NpcSupplier.IsSupplierId(id)) return true;
-            try
-            {
-                __result = NpcSupplier.Create(id);
-                return false;
-            }
-            catch (Exception ex)
-            {
-                Core.Log?.Error("创建或恢复电脑供应者失败：" + ex);
-                __result = null!;
-                return false;
-            }
+            __result = NpcSupplier.Create(id);
+            return false;
         }
     }
 
@@ -33,13 +24,11 @@ internal static class NpcSupplyHooks
         [HarmonyPriority(Priority.Last)]
         private static void Postfix()
         {
-            try
             {
                 var store = NativeGameAccess.ExistingStore;
                 var client = store?.currentClientInstance?.GetClientBlueprint();
                 if (NpcSupplier.IsSupplier(client)) WorkroomDriver.Current?.NpcCommerce.StockSupplier(client!);
             }
-            catch (Exception error) { Core.Log?.Error("电脑材料卖家上柜失败：" + error); }
         }
     }
 
@@ -49,27 +38,33 @@ internal static class NpcSupplyHooks
         private static void Prefix(StoreClient __instance)
         {
             if (!NpcSupplier.IsSupplier(__instance)) return;
-            try { WorkroomDriver.Current?.NpcCommerce.StockSupplier(__instance); }
-            catch (Exception ex) { Core.Log?.Error("电脑材料卖家交易前补全库存失败：" + ex); }
+            { WorkroomDriver.Current?.NpcCommerce.StockSupplier(__instance); }
         }
     }
 
 
+    internal static void RunOpeningTask(string task, Action action)
+    {
+        try { action(); }
+        catch (Exception error) { Core.Log?.Warning("开店任务未完成（" + task + "）：" + error); }
+    }
+
     [HarmonyPatch(typeof(PlayerStore), nameof(PlayerStore.OnShutterOpened), new Type[] { })]
     internal static class DailySupplierPatch
     {
+        private static void Prefix(PlayerStore __instance) => RunOpeningTask("阵营开店记录", () => FactionCommerce.RecordOpening(__instance));
+
         [HarmonyPriority(Priority.Last)]
         private static void Postfix(PlayerStore __instance)
         {
-            try { WorkroomDriver.Current?.NpcCommerce.OnShutterOpened(__instance); }
-            catch (Exception error) { Core.Log?.Error("电脑供应者每日安排失败：" + error); }
-            // 原版和随机供应者的当日安排都结束后，再把周四江白固定到队首。
-            WorkroomDriver.Current?.JiangbaiStory.Update(__instance);
-            WorkroomDriver.Current?.NpcCommerce.QueueThursday(__instance);
-            // 剧情访客优先于预订送货；0504 普通电话访客仍独立留在队列中。
-            WorkroomDriver.Current?.ServerOrders.OnShutterOpened(__instance);
-            WorkroomDriver.Current?.LuoxiStory.OnShutterOpened(__instance);
-            WorkroomDriver.Current?.JiangbaiStory.OnShutterOpened(__instance);
+            RunOpeningTask("供货来客", () => WorkroomDriver.Current?.NpcCommerce.OnShutterOpened(__instance));
+            // Finish independent schedules even when one supplier fails.
+            RunOpeningTask("江白剧情", () => WorkroomDriver.Current?.JiangbaiStory.Update(__instance));
+            RunOpeningTask("周四来客", () => WorkroomDriver.Current?.NpcCommerce.QueueThursday(__instance));
+            RunOpeningTask("预订送货", () => WorkroomDriver.Current?.ServerOrders.OnShutterOpened(__instance));
+            RunOpeningTask("洛夕剧情", () => WorkroomDriver.Current?.LuoxiStory.OnShutterOpened(__instance));
+            RunOpeningTask("挖矿教学", () => WorkroomDriver.Current?.LuoxiMining.OnOpenDay(__instance));
+            RunOpeningTask("江白来访", () => WorkroomDriver.Current?.JiangbaiStory.OnShutterOpened(__instance));
         }
     }
     [HarmonyPatch(typeof(GameItemElement), nameof(GameItemElement.Destroy), new Type[] { })]

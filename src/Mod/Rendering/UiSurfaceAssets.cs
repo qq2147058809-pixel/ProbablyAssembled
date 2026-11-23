@@ -52,11 +52,9 @@ internal static class UiSurfaceAssets
             surface.Ready = true;
             return sprite;
         }
-        catch (Exception creationFailure)
+        catch
         {
-            try { ReleaseSurface(surface); }
-            catch (Exception cleanupFailure)
-            { throw new AggregateException("界面贴图创建失败，原资源仍待清理。", creationFailure, cleanupFailure); }
+            ReleaseSurface(surface);
             throw;
         }
     }
@@ -111,11 +109,9 @@ internal static class UiSurfaceAssets
             surface.Ready = true;
             return sprite;
         }
-        catch (Exception creationFailure)
+        catch
         {
-            try { ReleaseSurface(surface); }
-            catch (Exception cleanupFailure)
-            { throw new AggregateException("界面圆角创建失败，原资源仍待清理。", creationFailure, cleanupFailure); }
+            ReleaseSurface(surface);
             throw;
         }
     }

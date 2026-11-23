@@ -14,7 +14,7 @@ internal sealed partial class PlacementAdapter
         var failure = "recovery";
         if (!SessionCurrent || !CheckMove(items, dx, dy, expected, out failure))
         {
-            try { driver.Storage.NotifyFrom(driver.RoomAudio, failure); } catch (Exception error) { runtime.Report("feedback", error); }
+            OperationNotices.Feedback(() => driver.Storage.NotifyFrom(driver.RoomAudio, failure));
             return false;
         }
         if (dx == 0 && dy == 0) return true;

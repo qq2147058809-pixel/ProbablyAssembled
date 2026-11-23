@@ -43,13 +43,11 @@ internal interface IModCoroutines
 
 internal sealed class ModPaths
 {
-    internal string Stories { get; }
     internal string Diagnostics { get; }
     internal string AudioCache { get; }
 
     internal ModPaths(string contentDirectory, string userDataDirectory)
     {
-        Stories = Path.Combine(contentDirectory, "Stories");
         Diagnostics = Path.Combine(userDataDirectory, "PCExpansion", "Diagnostics");
         AudioCache = Path.Combine(userDataDirectory, "PCExpansion", "AudioCache");
     }

@@ -15,12 +15,12 @@ internal sealed class BatchRecyclingAdapter : IBatchRecyclingAdapter
         get
         {
             var effects = WorkroomDriver.Current?.CollectionEffects.Current;
-            return (StartingPerks.HasEfficientRecycling() ? 125 : 50) +
-                (effects?.Ready == true ? effects.Benefits.RecyclingBonusPercentagePoints : 0);
+            return Math.Min(100, (StartingPerks.HasEfficientRecycling() ? 75 : 50) +
+                (effects?.Ready == true ? effects.Benefits.RecyclingBonusPercentagePoints : 0));
         }
     }
     public int MaxOutputs => WorkroomStorageState.Columns * WorkroomStorageState.Rows;
-    public bool RecoverOthers() => driver.CashRepair.RecoverPending() && driver.PartProcessing.RecoverPending() && driver.ComponentAssembly.RecoverPending() && driver.MachineAssembly.RecoverPending();
+    public bool RecoverOthers() => driver.PartProcessing.RecoverPending() && driver.ComponentAssembly.RecoverPending() && driver.MachineAssembly.RecoverPending();
     public BatchRecyclingContext? ReadContext(long epoch)
     {
         var state = driver.Storage.State;
@@ -30,11 +30,11 @@ internal sealed class BatchRecyclingAdapter : IBatchRecyclingAdapter
         return new BatchRecyclingContext(owner, owner.runID, owner.saveSlotId, state.Epoch, state.Revision);
     }
     private bool SessionCurrent(BatchRecyclingContext context) =>
-        ReferenceEquals(WorkroomDriver.Current, driver) && driver.Enabled &&
+        ReferenceEquals(WorkroomDriver.Current, driver) &&
         ReferenceEquals(NativeGameAccess.ExistingStore, context.Owner) && context.Owner is PlayerStore owner &&
         owner.runID == context.Run && owner.saveSlotId == context.Slot &&
         driver.Storage.SessionMatches(owner) && driver.Storage.State.Epoch == context.Epoch;
-    public bool IsCurrent(BatchRecyclingContext context) => SessionCurrent(context) &&
+    public bool IsCurrent(BatchRecyclingContext context) => driver.Enabled && SessionCurrent(context) &&
         driver.Storage.State.Ready && driver.Storage.State.Revision == context.Revision && !driver.Storage.CandidateCleanupPending;
 
     private static RecyclingItemFacts ItemFacts(WorkroomItemCodec.Snapshot item)
@@ -46,18 +46,10 @@ internal sealed class BatchRecyclingAdapter : IBatchRecyclingAdapter
                 node != null && CollectionAcquisition.BoxReward(node.UniqueId),
             WorkroomComponentTemplates.TryWhole(item.Identifier, out _, out _, out _),
             ItemSnapshotFacts.WholeRecyclingTarget(item),
-            WorkroomComponentTemplates.TryPart(item.Identifier, out _, out _, out _), node?.Part != null);
+            WorkroomComponentTemplates.TryPart(item.Identifier, out _, out _, out _), node?.Part != null, ItemSnapshotFacts.SnapshotBroken(item));
     }
-    internal static bool Eligible(WorkroomItemCodec.Snapshot? item)
-    {
-        try { return item != null && Recycling.Eligible(ItemFacts(item)); }
-        catch { return false; }
-    }
-    internal static bool Available(WorkroomStorageState.Record? record)
-    {
-        try { return record != null && Recycling.Available(SourceFacts(record)); }
-        catch { return false; }
-    }
+    internal static bool Eligible(WorkroomItemCodec.Snapshot? item) => item != null && Recycling.Eligible(ItemFacts(item));
+    internal static bool Available(WorkroomStorageState.Record? record) => record != null && Recycling.Available(SourceFacts(record));
     private static RecyclingSourceFacts SourceFacts(WorkroomStorageState.Record record) =>
         new(record.Id, record.Place, record.Slot, ItemFacts(record.Item));
 
@@ -83,20 +75,18 @@ internal sealed class BatchRecyclingAdapter : IBatchRecyclingAdapter
     public IBatchRecyclingFacts? Capture(BatchRecyclingContext context, IReadOnlyList<string> ids, string materialId)
     {
         if (!IsCurrent(context)) return null;
-        var index = IndexRecords();
         var records = new List<WorkroomStorageState.Record>(ids.Count);
         var sources = new List<RecyclingSourceFacts>(ids.Count);
         foreach (var id in ids)
         {
-            if (!index.TryGetValue(id, out var record))
+            if (driver.Storage.State.Find(id) is not { } record)
             {
                 sources.Add(new RecyclingSourceFacts(id, "", "",
                     new RecyclingItemFacts(0, 0, 0, 0, false, false, false, false, false, false, false)));
                 continue;
             }
-            var copy = CloneSource(record);
-            records.Add(copy);
-            sources.Add(SourceFacts(copy));
+            records.Add(record);
+            sources.Add(SourceFacts(record));
         }
         var percent = RecoveryPercent;
         var selection = sources.ToArray();
@@ -164,7 +154,6 @@ internal sealed class BatchRecyclingAdapter : IBatchRecyclingAdapter
             if (proof == null) return RepairPublicationState.NotCommitted;
             if (!adapter.SessionCurrent(facts.Context)) return RepairPublicationState.Unknown;
             var state = adapter.driver.Storage.InspectForwardPublication(proof);
-            if (!adapter.SessionCurrent(facts.Context)) return RepairPublicationState.Unknown;
             return state == CashRepairOutcome.Committed ? RepairPublicationState.Committed :
                 state == CashRepairOutcome.NotCommitted ? RepairPublicationState.NotCommitted : RepairPublicationState.Unknown;
         }
@@ -172,35 +161,16 @@ internal sealed class BatchRecyclingAdapter : IBatchRecyclingAdapter
     private bool SourcesCurrent(Facts facts)
     {
         if (!IsCurrent(facts.Context) || facts.RecoveryPercent != RecoveryPercent) return false;
-        var index = IndexRecords();
         foreach (var expected in facts.Records)
-            if (!index.TryGetValue(expected.Id, out var actual) || !SameSource(expected, actual) ||
+            if (driver.Storage.State.Find(expected.Id) is not { } actual || !ReferenceEquals(expected, actual) ||
                 !Recycling.Available(SourceFacts(actual))) return false;
         return true;
-    }
-    private static Dictionary<string, WorkroomStorageState.Record> IndexRecords()
-    {
-        var result = new Dictionary<string, WorkroomStorageState.Record>(StringComparer.Ordinal);
-        foreach (var record in (WorkroomDriver.Current?.Storage ?? throw new InvalidOperationException("库存拥有者尚未接入。")).State.Items)
-            if (!result.TryAdd(record.Id, record)) throw new InvalidOperationException("回收来源身份重复。");
-        return result;
     }
     private static List<WorkroomStorageState.Record> Remainders(Facts facts)
     {
         var ids = new HashSet<string>(facts.Records.Select(record => record.Id), StringComparer.Ordinal);
         return (WorkroomDriver.Current?.Storage ?? throw new InvalidOperationException("库存拥有者尚未接入。")).State.Items.Where(record => !ids.Contains(record.Id)).ToList();
     }
-    internal static WorkroomStorageState.Record CloneSource(WorkroomStorageState.Record record)
-    {
-        var copy = ItemSnapshotData.Copy(record);
-        WorkroomItemCodec.Validate(copy.Item);
-        return copy;
-    }
-    internal static bool SameSource(WorkroomStorageState.Record expected, WorkroomStorageState.Record actual) =>
-        expected.Id == actual.Id && expected.Place == actual.Place && expected.Slot == actual.Slot &&
-        expected.X == actual.X && expected.Y == actual.Y && expected.HasReturnTo == actual.HasReturnTo &&
-        ItemSnapshotData.Same(expected.ReturnTo, actual.ReturnTo) && ItemSnapshotData.SameToken(expected.Extra, actual.Extra) &&
-        ItemSnapshotData.Same(expected.Item, actual.Item);
     private static WorkroomItemCodec.Snapshot CaptureMaterial(string id)
     {
         if (!Recycling.IsMaterial(id) || (WorkroomDriver.Current?.Storage ?? throw new InvalidOperationException("库存拥有者尚未接入。")).CandidateCleanupPending)

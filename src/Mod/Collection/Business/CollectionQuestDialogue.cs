@@ -99,9 +99,11 @@ internal sealed class CollectionQuestDialogue
             catch (Exception error)
             {
                 owner.Report("quest-view", error);
-                try { Close(); } catch (Exception cleanup) { owner.Report("quest-view-cleanup", cleanup); }
+                try { Close(); }
+                catch (Exception cleanup) { throw new AggregateException(error, cleanup); }
+                throw;
             }
-            finally { try { WorkroomDriver.Current?.ResumeNpcObservers(); } catch (Exception error) { owner.Report("quest-wake", error); } }
+            finally { WorkroomDriver.Current?.ResumeNpcObservers(); }
         }));
         conversation.Prompt.AddChoice(ItemDirectory.CreateEmptyItem("pcrepair_collection_quest_choice"), Text(key), "", selected, null);
     }

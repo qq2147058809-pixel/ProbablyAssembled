@@ -23,6 +23,7 @@ internal sealed class ServerOrderAdapter
 {
     private readonly WorkroomDriver driver;
     internal ServerOrderAdapter(WorkroomDriver driver) { this.driver = driver; }
+    internal bool Enabled => driver.Enabled;
     internal ServerOrderContext Context(PlayerStore owner)
     {
         if (!driver.Enabled || !ReferenceEquals(NativeGameAccess.ExistingStore, owner) ||
@@ -31,7 +32,7 @@ internal sealed class ServerOrderAdapter
         return new ServerOrderContext(owner, driver.Storage.Writer, driver.Storage.State.Epoch);
     }
     internal bool IsCurrent(ServerOrderContext context) => ReferenceEquals(WorkroomDriver.Current, driver) &&
-        driver.Enabled && ReferenceEquals(NativeGameAccess.ExistingStore, context.Owner) &&
+        ReferenceEquals(NativeGameAccess.ExistingStore, context.Owner) &&
         context.Owner.runID == context.Run && context.Owner.saveSlotId == context.Slot &&
         driver.Storage.State.Epoch == context.Epoch && ReferenceEquals(driver.Storage.Writer, context.Writer) &&
         driver.Storage.SessionMatches(context.Owner);
@@ -39,7 +40,8 @@ internal sealed class ServerOrderAdapter
     { if (!IsCurrent(context)) throw new InvalidOperationException("预订原会话已变化，保留原来访凭据。"); }
     internal int Day => StoreStation.GetDayCounter();
     internal bool ComponentUnlocked => driver.LuoxiStory.Unlocked;
-    internal bool ServerReady => driver.ServerRoom.Ready;
+    internal bool DirectedUnlocked(int day) => ComponentUnlocked && day >= ServerOrderCatalog.DirectedStartDay;
+    internal bool ServerReady => driver.ServerRoom.OriginalContextReady;
     internal bool ServerEnabled => driver.ServerRoom.Current?.Enabled == true;
     internal int HighestTier => driver.ServerRoom.Current is { } current && current.Enabled ? ServerRoomState.HighestTier(current) : 0;
     internal bool CommandsAllowed => driver.ServerCommandsAllowed && driver.ServerRoom.AllowCommands &&
@@ -83,7 +85,8 @@ internal sealed class ServerOrderAdapter
         if (counter == null || counter.IsInsertLocked()) return null;
         return counter.TryFindOneValidInventorySlot(item, false) != null;
     }
-    internal void Stock(PlayerStore store, StoreClient visitor, string order, string visit, string identifier, Action<bool?> capacity)
+    internal void Stock(PlayerStore store, StoreClient visitor, string order, string visit, string identifier,
+        bool directed, Action<bool?> capacity)
     {
         var orderTag = ServerOrdersRuntime.ItemOrderPrefix + order;
         var visitTag = ServerOrdersRuntime.ItemVisitPrefix + visit;
@@ -92,6 +95,7 @@ internal sealed class ServerOrderAdapter
             item =>
             {
                 item.EnableTag(orderTag, false); item.EnableTag(visitTag, false);
+                if (directed) item.EnableTag(ServerOrdersRuntime.BPricingStockTag, false);
                 if (item.FindItemFeatureByCategory("retailMarkUp") == null) item.AddItemFeature(ItemFeatureList.RetailMarkUp());
             }, item => item.IsTag(orderTag) && item.IsTag(visitTag),
             inspectBeforeSubmit: item => capacity(CounterHasRoom(item)));
@@ -109,11 +113,12 @@ internal sealed class ServerOrderAdapter
     {
         item.RemoveFeatureByCategory("retailMarkUp"); item.RemoveItemFeatureByID("retailMarkUp");
         item.DisableTag(ServerOrdersRuntime.StockTag, false);
+        if (item.IsTag(ServerOrdersRuntime.BPricingStockTag)) item.DisableTag(ServerOrdersRuntime.BPricingStockTag, false);
     }
     internal void Prioritize(PlayerStore store) => driver.JiangbaiStory.Prioritize(store);
     internal void Wake() => BusinessRuntime.Wake();
     internal void Report(string stage, Exception error)
-    { try { Core.Log?.Warning("机房预订 " + stage + " 未完成，保留原状态：" + error); } catch { } }
+    { Core.Log?.Warning("机房预订 " + stage + " 未完成，保留原状态：" + error); }
 
     // Run after CollectionBusiness's admission prefix. These scopes observe
     // the original native call; they neither calculate cash nor own its items.

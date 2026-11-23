@@ -38,6 +38,7 @@ internal static class ServerOrderRules
         public int DueDay { get; set; }
         public bool Placed { get; set; }
         public int OrderDay { get; set; } = -1;
+        public bool Directed { get; set; }
     }
 
     internal sealed class Purchase
@@ -48,6 +49,7 @@ internal static class ServerOrderRules
         public string Kind { get; set; } = "";
         public int Tier { get; set; }
         public int OrderDay { get; set; } = -1;
+        public bool Directed { get; set; }
     }
 
     internal sealed class Change
@@ -72,9 +74,9 @@ internal static class ServerOrderRules
         LastVisitId = value.LastVisitId, LastVisitDay = value.LastVisitDay,
         LastVisitArrived = value.LastVisitArrived, DispatchedVisits = new List<string>(value.DispatchedVisits),
         Orders = value.Orders.Select(order => new Order { Id = order.Id, Kind = order.Kind, Tier = order.Tier,
-            VisitId = order.VisitId, DueDay = order.DueDay, Placed = order.Placed, OrderDay = order.OrderDay }).ToList(),
+            VisitId = order.VisitId, DueDay = order.DueDay, Placed = order.Placed, OrderDay = order.OrderDay, Directed = order.Directed }).ToList(),
         Purchased = value.Purchased.Select(purchase => new Purchase { OrderId = purchase.OrderId,
-            VisitId = purchase.VisitId, Kind = purchase.Kind, Tier = purchase.Tier, OrderDay = purchase.OrderDay }).ToList(),
+            VisitId = purchase.VisitId, Kind = purchase.Kind, Tier = purchase.Tier, OrderDay = purchase.OrderDay, Directed = purchase.Directed }).ToList(),
         CatalogDay = value.CatalogDay, Catalog = value.Catalog.Select(model =>
             new ServerOrderCatalog.Model { Kind = model.Kind, Tier = model.Tier }).ToList()
     };
@@ -83,17 +85,29 @@ internal static class ServerOrderRules
     {
         RequireDay(today);
         if (today < source.CatalogDay || today < source.LastVisitDay) throw new InvalidOperationException("配件目录日期倒退。");
-        if (today == source.CatalogDay) return new Change(Clone(source), false);
-        if (selection == null) throw new InvalidOperationException("每日配件目录缺失。");
+        var sameDay = today == source.CatalogDay;
+        if (sameDay && !source.Catalog.Any(model => model.Tier == 5)) return new Change(source, false);
+        if (selection == null || selection.Any(model => model.Tier == 5))
+            throw new InvalidOperationException("每日配件目录必须使用 T1–T4 型号。");
+        // Keep the lower-tier rows of a legacy published catalog in their original order.
+        // Only the vacated T5 positions are filled from today's deterministic draw.
+        var models = sameDay ? source.Catalog.Where(model => model.Tier < 5).Concat(selection)
+            .GroupBy(model => model.Key, StringComparer.Ordinal).Select(group => group.First())
+            .Take(ServerOrderCatalog.DailyCount) : selection;
         var next = Advance(source); next.CatalogDay = today;
-        next.Catalog = selection.Select(model => new ServerOrderCatalog.Model { Kind = model.Kind, Tier = model.Tier }).ToList();
+        next.Catalog = models.Select(model => new ServerOrderCatalog.Model { Kind = model.Kind, Tier = model.Tier }).ToList();
         return Checked(next);
     }
 
-    internal static bool Available(Document source, string kind, int tier, int today, string exceptOrder = "") =>
-        source.CatalogDay == today && source.Catalog.Any(model => model.Kind == kind && model.Tier == tier) &&
-        !source.Orders.Any(order => order.Id != exceptOrder && order.Kind == kind && order.Tier == tier && order.OrderDay == today) &&
-        !source.Purchased.Any(purchase => purchase.Kind == kind && purchase.Tier == tier && purchase.OrderDay == today);
+    internal static bool Available(Document source, string kind, int tier, int today, string exceptOrder = "")
+    {
+        var directed = ServerOrderCatalog.IsDirected(kind, tier);
+        if (today < 0 || !directed && (source.CatalogDay != today ||
+            !source.Catalog.Any(model => model.Kind == kind && model.Tier == tier))) return false;
+        return !source.Orders.Any(order => order.Id != exceptOrder && order.OrderDay == today &&
+                order.Kind == kind && order.Tier == tier) &&
+            !source.Purchased.Any(purchase => purchase.OrderDay == today && purchase.Kind == kind && purchase.Tier == tier);
+    }
 
     internal static Change PrepareAdd(Document source, string orderId, string kind, int tier, int today, int limit = OriginalLimit)
     {
@@ -106,7 +120,8 @@ internal static class ServerOrderRules
         if (limit != OriginalLimit && limit != Limit || source.Orders.Count >= limit) throw new InvalidOperationException("未购买订单已达共享上限。");
         if (ServerOrderCatalog.IsComponent(kind) && !Available(source, kind, tier, today)) throw new InvalidOperationException("该配件今日不可预订。");
         var next = Advance(source);
-        next.Orders.Add(new Order { Id = orderId, Kind = kind, Tier = tier, DueDay = checked(today + 1), OrderDay = ServerOrderCatalog.IsComponent(kind) ? today : -1 });
+        next.Orders.Add(new Order { Id = orderId, Kind = kind, Tier = tier, DueDay = checked(today + 1),
+            OrderDay = ServerOrderCatalog.IsComponent(kind) ? today : -1, Directed = ServerOrderCatalog.IsDirected(kind, tier) });
         return Checked(next);
     }
 
@@ -116,11 +131,12 @@ internal static class ServerOrderRules
         var order = Find(source, orderId);
         Editable(order);
         if (today >= 0 && (today < source.LastVisitDay || today < source.CatalogDay)) throw new InvalidOperationException("修改订单日期倒退。");
-        if (order.Kind == kind && order.Tier == tier) return new Change(Clone(source), false);
+        if (order.Kind == kind && order.Tier == tier) return new Change(source, false);
         if (ServerOrderCatalog.IsComponent(kind) && !Available(source, kind, tier, today, orderId)) throw new InvalidOperationException("该配件今日不可预订。");
         var next = Advance(source); var replacement = Find(next, orderId);
         replacement.Kind = kind; replacement.Tier = tier;
         replacement.OrderDay = ServerOrderCatalog.IsComponent(kind) ? today : -1;
+        replacement.Directed = ServerOrderCatalog.IsDirected(kind, tier);
         if (replacement.OrderDay >= 0) replacement.DueDay = checked(today + 1);
         return Checked(next);
     }
@@ -146,7 +162,7 @@ internal static class ServerOrderRules
                     .Concat(source.Purchased.Where(purchase => purchase.VisitId == visitId).Select(purchase => purchase.OrderId));
                 if (!intended.SetEquals(frozen)) throw new InvalidOperationException("重试来访订单快照不一致。");
             }
-            return new Change(Clone(source), false);
+            return new Change(source, false);
         }
         if (source.DispatchedVisits.Contains(visitId, StringComparer.Ordinal))
             throw new InvalidOperationException("不能重放此前来访的订货批次。");
@@ -172,7 +188,7 @@ internal static class ServerOrderRules
             .Concat(source.Purchased.Where(purchase => purchase.VisitId == visitId).Select(purchase => purchase.OrderId))
             .ToHashSet(StringComparer.Ordinal);
         if (!expected.SetEquals(intended)) throw new InvalidOperationException("到店时冻结订单与原访客请求不一致。");
-        if (source.LastVisitArrived) return new Change(Clone(source), false);
+        if (source.LastVisitArrived) return new Change(source, false);
         if (!source.Orders.Any(order => order.VisitId == visitId))
             throw new InvalidOperationException("该来访的订单已结束。");
         var next = Advance(source); next.LastVisitArrived = true;
@@ -187,12 +203,12 @@ internal static class ServerOrderRules
         if (receipt != null)
         {
             if (receipt.VisitId != visitId) throw new InvalidOperationException("上柜回调来访身份与成交凭据不一致。");
-            return new Change(Clone(source), false);
+            return new Change(source, false);
         }
         var order = Find(source, orderId);
         if (order.VisitId != visitId || !source.LastVisitArrived)
             throw new InvalidOperationException("上柜订单未绑定当前已到店来访。");
-        if (order.Placed) return new Change(Clone(source), false);
+        if (order.Placed) return new Change(source, false);
         var next = Advance(source); Find(next, orderId).Placed = true;
         return Checked(next);
     }
@@ -204,9 +220,9 @@ internal static class ServerOrderRules
         RequireVisit(visitId); RequireDay(currentDay);
         if (!source.DispatchedVisits.Contains(visitId, StringComparer.Ordinal))
             throw new InvalidOperationException("不能结束未登记的来访。");
-        if (source.LastVisitId != visitId) return new Change(Clone(source), false);
+        if (source.LastVisitId != visitId) return new Change(source, false);
         if (currentDay < source.LastVisitDay) throw new InvalidOperationException("离店日期早于派送日期。");
-        if (!source.Orders.Any(order => order.VisitId == visitId)) return new Change(Clone(source), false);
+        if (!source.Orders.Any(order => order.VisitId == visitId)) return new Change(source, false);
         var next = Advance(source);
         if (source.LastVisitArrived) next.Orders.RemoveAll(order => order.VisitId == visitId && order.Placed);
         foreach (var order in next.Orders.Where(order => order.VisitId == visitId))
@@ -226,14 +242,15 @@ internal static class ServerOrderRules
         if (done != null)
         {
             if (done.VisitId != visitId) throw new InvalidOperationException("成交回调来访身份与凭据不一致。");
-            return new Change(Clone(source), false);
+            return new Change(source, false);
         }
         var order = Find(source, orderId);
         if (order.VisitId != visitId || !order.Placed || !source.LastVisitArrived)
             throw new InvalidOperationException("该订单未在成交回调的来访中上柜。");
         var next = Advance(source);
         next.Orders.RemoveAll(entry => entry.Id == orderId);
-        next.Purchased.Add(new Purchase { OrderId = orderId, VisitId = visitId, Kind = order.Kind, Tier = order.Tier, OrderDay = order.OrderDay });
+        next.Purchased.Add(new Purchase { OrderId = orderId, VisitId = visitId, Kind = order.Kind, Tier = order.Tier,
+            OrderDay = order.OrderDay, Directed = order.Directed });
         return Checked(next);
     }
 
@@ -263,7 +280,7 @@ internal static class ServerOrderRules
                 order.Placed && (order.VisitId == "" || !value.LastVisitArrived))
                 throw new InvalidOperationException("预订身份或冻结批次无效。");
             Model(order.Kind, order.Tier);
-            Reservation(order.Kind, order.Tier, order.OrderDay, order.DueDay, value, reservations);
+            Reservation(order.Kind, order.Tier, order.OrderDay, order.DueDay, order.Directed, value, dailyModels, reservations);
         }
         var purchasedPerVisit = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var purchase in value.Purchased)
@@ -272,13 +289,8 @@ internal static class ServerOrderRules
                 throw new InvalidOperationException("预订成交凭据无效或与未购买订单重复。");
             purchasedPerVisit.TryGetValue(purchase.VisitId, out var count);
             if (count >= Limit) throw new InvalidOperationException("同一来访的预订成交数量超出五笔。");
-            if (purchase.Kind == "")
-            { if (purchase.Tier != 0 || purchase.OrderDay != -1) throw new InvalidOperationException("既有成交凭据含不完整型号。"); }
-            else
-            {
-                Model(purchase.Kind, purchase.Tier);
-                Reservation(purchase.Kind, purchase.Tier, purchase.OrderDay, int.MaxValue, value, reservations);
-            }
+            Model(purchase.Kind, purchase.Tier);
+            Reservation(purchase.Kind, purchase.Tier, purchase.OrderDay, int.MaxValue, purchase.Directed, value, dailyModels, reservations);
             purchasedPerVisit[purchase.VisitId] = count + 1;
         }
         purchasedPerVisit.TryGetValue(value.LastVisitId, out var latestPurchased);
@@ -297,12 +309,16 @@ internal static class ServerOrderRules
     { if (order.VisitId != "") throw new InvalidOperationException("洛夕已携带该订单来访，本访结束前不能修改或取消。"); }
     private static void Model(string kind, int tier)
     { _ = ServerOrderCatalog.Identifier(kind, tier); }
-    private static void Reservation(string kind, int tier, int day, int dueDay, Document value, HashSet<string> reservations)
+    private static void Reservation(string kind, int tier, int day, int dueDay, bool directed, Document value,
+        HashSet<string> dailyModels, HashSet<string> reservations)
     {
         if (!ServerOrderCatalog.IsComponent(kind))
-        { if (day != -1) throw new InvalidOperationException("机器订单不应占用每日配件库存。"); return; }
-        if (day < 0 || day > value.CatalogDay || dueDay <= day || !reservations.Add(day + ":" + kind + ":" + tier) ||
-            day == value.CatalogDay && !value.Catalog.Any(model => model.Kind == kind && model.Tier == tier))
+        { if (day != -1 || directed) throw new InvalidOperationException("机器订单不应占用每日配件库存。"); return; }
+        // A pending or purchased legacy T5 order keeps its original price source after
+        // the catalog drops T5. Same-day lower-tier receipts still require their catalog row.
+        if (day < 0 || dueDay <= day || !reservations.Add(day + ":" + kind + ":" + tier) ||
+            (directed ? !ServerOrderCatalog.IsDirected(kind, tier) : day > value.CatalogDay ||
+                day == value.CatalogDay && tier < 5 && !dailyModels.Contains(kind + ":" + tier)))
             throw new InvalidOperationException("每日配件预订凭据无效或重复。");
     }
     private static void RequireVisit(string visit)

@@ -9,22 +9,8 @@ internal sealed partial class NpcCommerceRuntime
 {
     internal void OnDoctorStock(System.Collections.Generic.List<GameItem> __0)
     {
-        if (!ReferenceEquals(WorkroomDriver.Current, driver)) return;
-        try
-        {
-            driver.CollectionBusiness.OnDoctorStock();
-            if (__0 != null)
-                foreach (var owned in __0)
-                    if (owned != null && Core.Clean(owned.identifier) == NpcItemDefinitions.ComputerSignId) return;
-            var offers = EmporiumEntry.Instance?.GetAllNonOwnedItem();
-            if (offers != null)
-                foreach (var offer in offers)
-                    if (offer != null && Core.Clean(offer.identifier) == NpcItemDefinitions.ComputerSignId) return;
-            var store = PlayerStore.Instance;
-            if (store == null) return;
-            store.AddDirectSellingItemToTable(DirectoryMaster.Item(NpcItemDefinitions.ComputerSignId, true), false, false, false, 0);
-        }
-        catch (Exception ex) { Core.Log?.Error("博士上柜电脑灯牌失败：" + ex); }
+        if (!driver.Enabled || !ReferenceEquals(WorkroomDriver.Current, driver)) return;
+        driver.CollectionBusiness.OnDoctorStock();
     }
 
     private sealed class Candidate
@@ -67,11 +53,21 @@ internal sealed partial class NpcCommerceRuntime
         catch (Exception ex) { Warn(ex); return NpcStockState.Unknown; }
     }
 
+    private static bool Placed(PlayerStore store, Candidate candidate)
+    {
+        var entry = EmporiumEntry.Instance;
+        var inventory = candidate.Item.parentInventory;
+        if (inventory != null && entry != null &&
+            (ReferenceEquals(inventory, entry.frontInvinvElement) || ReferenceEquals(inventory, entry.backInvinvElement)) &&
+            WorkroomStorage.Contains(inventory, candidate.Item)) return true;
+        return Placed(store, candidate.ItemReference);
+    }
+
     private static bool Placed(PlayerStore store, UiReference pointer)
     {
-        foreach (var inventory in WorkroomStorage.Sources())
-            foreach (var actual in inventory.childItems)
-                if (actual != null && actual.ReferenceKey() == pointer && WorkroomStorage.Contains(inventory, actual)) return true;
+        foreach (var source in WorkroomStorage.Sources())
+            foreach (var actual in source.childItems)
+                if (actual != null && actual.ReferenceKey() == pointer && WorkroomStorage.Contains(source, actual)) return true;
         var items = store.FindAllItem(true) ?? throw new InvalidOperationException("NPC库存归属暂不可读。");
         foreach (var actual in items)
             if (actual != null && actual.ReferenceKey() == pointer && WorkroomStorage.Contains(actual.parentInventory, actual)) return true;
@@ -98,7 +94,7 @@ internal sealed partial class NpcCommerceRuntime
                 candidate.Element ??= candidate.Item.As<GameItemElement>();
                 if (NpcStockCandidateCleanup.IsDestroyed(candidate.Element))
                 { candidate.Destroyed = true; candidates.Remove(candidate); continue; }
-                if (Placed(PlayerStore.Instance, candidate.ItemReference))
+                if (Placed(PlayerStore.Instance, candidate))
                 {
                     if (candidate.Submitted) candidate.Visitor.AddTag(candidate.Posted);
                     candidates.Remove(candidate); continue;
@@ -113,7 +109,7 @@ internal sealed partial class NpcCommerceRuntime
                     throw new InvalidOperationException("NPC候选仍有库存归属，禁止清理。");
                 candidate.CleanupAttempted = true;
                 NpcStockCandidateCleanup.DestroyUnplaced(candidate.Item, candidate.Element,
-                    () => candidate.SameOwner, () => Placed(PlayerStore.Instance, candidate.ItemReference));
+                    () => candidate.SameOwner, () => Placed(PlayerStore.Instance, candidate));
                 candidate.Destroyed = true;
                 candidates.Remove(candidate);
             }
@@ -171,7 +167,7 @@ internal sealed partial class NpcCommerceRuntime
     internal void Stock(PlayerStore store, StoreClient client, string stockTag, string group,
         Func<List<string>> create, int minimum, int maximum, Func<string, bool> accepts,
         Action<GameItem>? configure = null, Func<GameItem, bool>? existingFilter = null, Action<List<string>>? validate = null,
-        Action<GameItem>? inspectBeforeSubmit = null)
+        Action<GameItem>? inspectBeforeSubmit = null, Func<bool>? skipOffer = null)
     {
         if (stocking) return;
         RequireOwner(store);
@@ -191,6 +187,12 @@ internal sealed partial class NpcCommerceRuntime
             RequireCurrent();
             var prefix = "PCREPAIR_NPC_OFFER_" + group + "_";
             if (client.IsTag(prefix + "DONE")) return;
+            if (skipOffer?.Invoke() == true)
+            {
+                RequireCurrent();
+                client.AddTag(prefix + "DONE");
+                return;
+            }
             if (!client.IsTag(prefix + "READY"))
             {
                 var existing = Probe(item => item.IsTag(stockTag) && (existingFilter == null || existingFilter(item)));
@@ -213,7 +215,7 @@ internal sealed partial class NpcCommerceRuntime
                     var offered = Probe(item => item.IsTag(stockTag) && item.IsTag(posted));
                     if (offered == NpcStockState.Unknown) throw new InvalidOperationException("NPC货单落位暂不可确认。");
                     if (offered == NpcStockState.Present) { client.AddTag(posted); continue; }
-                    var item = DirectoryMaster.Item(plan[i], plan[i] != NpcItemDefinitions.ContactCardId && plan[i] != ComputerManual.Id)
+                    var item = DirectoryMaster.Item(plan[i], plan[i] != NpcItemDefinitions.ContactCardId && !HandbookIds.IsNew(plan[i]))
                         ?? throw new InvalidOperationException("NPC库存商品未注册：" + plan[i]);
                     var candidate = new Candidate { Custodian = this, Owner = owner, Run = run, SaveSlot = slot, Visitor = client,
                         ItemReference = item.ReferenceKey(), Item = item, Posted = posted };
@@ -241,7 +243,7 @@ internal sealed partial class NpcCommerceRuntime
                     store.AddDirectSellingItemToTable(candidate.Item, false, false, false, 0);
                     RequireCurrent();
                     if (candidate.Destroyed || Probe(item => item.IsTag(stockTag) && item.IsTag(candidate.Posted)) != NpcStockState.Present ||
-                        !Placed(store, candidate.ItemReference)) throw new InvalidOperationException("NPC库存尚未实际入柜。");
+                        !Placed(store, candidate)) throw new InvalidOperationException("NPC库存尚未实际入柜。");
                     client.AddTag(candidate.Posted);
                 }
             }
