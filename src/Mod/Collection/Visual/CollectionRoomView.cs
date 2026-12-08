@@ -12,7 +12,7 @@ using PCExpansion.Presentation.Collection;
 namespace PCExpansion;
 
 /// <summary>Fixed exhibition layout. Storage events dirty text; only visible gestures animate.</summary>
-internal sealed class CollectionRoomView : IDisposable
+internal sealed partial class CollectionRoomView : IDisposable
 {
     private readonly WorkroomDriver owner;
     private readonly WorkroomUiContext context;
@@ -28,7 +28,7 @@ internal sealed class CollectionRoomView : IDisposable
     {
         internal Image Item, Silhouette;
         internal float Width;
-        internal GameObject Selection;
+        internal GameObject Root, Selection;
         internal TextMeshProUGUI Name, Unknown;
     }
     private readonly List<CaseView> cases = new();
@@ -45,9 +45,11 @@ internal sealed class CollectionRoomView : IDisposable
     private RectTransform storyContent;
     private const float StoryWidth = 540, StoryHeight = 300;
     private int storySlot = -1;
+    private (int Width, int Height) fittedScreen;
     private Button display, withdraw;
     private Action exit;
     private bool built, disposing, visible, interactive, dirty = true, commandBusy;
+    private (bool Enabled, bool Closeup, bool Moving, bool Display, bool Withdraw)? appliedControls;
     private long generation, renderedEpoch, renderedRevision;
     private int lastCommandFrame = -1;
     private CollectionPresentation.Snapshot snapshot;
@@ -86,7 +88,7 @@ internal sealed class CollectionRoomView : IDisposable
         overview = UiElements.New("Overview", space.transform);
         UiElements.Stretch(overview);
         Picture(overview.transform, "Background", "collection_overview_background", 0, 0, 1280, 720);
-        var door = MakeButton(overview.transform, "ExitDoor", "", 20, 66, 110, 165, Back, true);
+        var door = MakeButton(overview.transform, "ExitDoor", "", 20, 66, 110, 165, returnToWorkroom, true);
         doorHover = new EntryOutlineView(art.Get("collection_overview_background"), new Color(1f,.82f,.2f,1));
         doorHover.AddRoom(door, new[] {
             new Vector2(22,229), new Vector2(22,91), new Vector2(37,71),
@@ -114,11 +116,7 @@ internal sealed class CollectionRoomView : IDisposable
         MakeButton(closeup.transform, "PreviousCase", "◀", 114, 641, 72, 32, () => StepCase(-1));
         MakeButton(closeup.transform, "NextCase", "▶", 422, 641, 72, 32, () => StepCase(1));
         MakeButton(closeup.transform, "Close", "Esc", 1194, 20, 60, 32, Back);
-        plaque = UiElements.New("CompletionPlaque", overview.transform);
-        UiElements.Place(plaque, 1038, 103, 176, 88);
-        Picture(plaque.transform, "Art", "collection_plaque", 0, 0, 176, 88);
-        Label(plaque.transform, "Plaque", LanguageText.Get("collection.plaque.title") + "\n" +
-            LanguageText.Get("collection.plaque.body"), 17, 15, 142, 58, 11, true);
+        BuildCompletionPlaque();
         display = MakeButton(closeup.transform, "Display", Text("display"), 787, 550, 192, 32, () => Command(0)).GetComponent<Button>();
         withdraw = MakeButton(closeup.transform, "Withdraw", Text("withdraw"), 787, 550, 192, 32, () => Command(1)).GetComponent<Button>();
         notice = Label(closeup.transform, "Notice", "", 574, 529, 618, 28, 15, true);
@@ -136,7 +134,7 @@ internal sealed class CollectionRoomView : IDisposable
         "Missing", "Reserved", "Pending", "Broken", "Displayed", "Stored", "Installed", "External", "unavailable", "failed", "locked",
         "section_story", "section_clue", "section_effect", "section_letter" };
     private static string Text(string key, params object[] values) => LanguageText.Get("collection.ui." + key, values);
-    private void Invalidate() => dirty = true;
+    internal void Invalidate() => dirty = true;
 
     private TextMeshProUGUI Label(Transform parent, string name, string text, float x, float y, float w, float h, float size, bool wrap = false)
     {
@@ -164,7 +162,7 @@ internal sealed class CollectionRoomView : IDisposable
         return image;
     }
 
-    private CaseView BuildCase(Transform parent, string name, float x, float y, float width, bool near, Action click)
+    private CaseView BuildCase(Transform parent, string name, float x, float y, float width, bool near, Action click, bool gallery = false)
     {
         var glass = art.Get("collection_case_glass");
         var basis = art.Get("collection_case_base");
@@ -175,7 +173,7 @@ internal sealed class CollectionRoomView : IDisposable
         var root = click == null ? UiElements.New(name, parent) :
             MakeButton(parent, name, "", x, y, width, height, click, true);
         UiElements.Place(root, x, y, width, height);
-        var view = new CaseView { Width = width };
+        var view = new CaseView { Root = root, Width = width };
         // The frame includes an opaque rear shelf rail. Draw it behind exhibits;
         // the measured safe area keeps exhibits clear of the front frame.
         Picture(root.transform, "Base", "collection_case_base", 0, baseTop, width, baseHeight);
@@ -188,6 +186,12 @@ internal sealed class CollectionRoomView : IDisposable
         view.Unknown.alignment = TextAlignmentOptions.Center;
         view.Unknown.color = new Color(.78f,.75f,.63f,.7f);
         view.Name = Label(root.transform, "Name", "", width*.14f, baseTop+baseHeight*.44f, width*.68f, baseHeight*.25f, near ? 22 : 12);
+        if (gallery)
+        {
+            // The metal face spans x=67..417 and y=84..132 on the 512×192 base.
+            var unit = width / basis.rect.width;
+            UiElements.Place(view.Name.gameObject, 70 * unit, baseTop + 84 * unit, 344 * unit, 49 * unit);
+        }
         view.Name.alignment = TextAlignmentOptions.Center;
         view.Name.color = new Color(.94f,.88f,.66f,1);
         view.Name.enableAutoSizing = true;
@@ -202,6 +206,31 @@ internal sealed class CollectionRoomView : IDisposable
         Panel(view.Selection.transform, "Right", width-2, 0, 2, height, gold);
         view.Selection.SetActive(false);
         return view;
+    }
+
+    private void BuildCompletionPlaque()
+    {
+        plaque = UiElements.New("CompletionPlaque", overview.transform);
+        // Centre the visible metal face on the middle wall panel, above the first row of cases.
+        const float width = 244, height = 200;
+        UiElements.Place(plaque, 646 - width / 2, 4, width, height);
+        var plate = Picture(plaque.transform, "Art", "collection_plaque", 0, 0, width, height);
+        plate.preserveAspect = false;
+
+        // The 320 x 160 sprite includes transparent padding. Both text boxes sit inside the rim.
+        AddText("Title", LanguageText.Get("collection.plaque.title"), 53, 27, 11, 17, FontStyles.Bold);
+        AddText("Body", LanguageText.Get("collection.plaque.body"), 82, 62, 10, 14, FontStyles.Normal);
+
+        void AddText(string name, string text, float top, float boxHeight, float minSize, float maxSize, FontStyles style)
+        {
+            const float inset = 18;
+            var label = Label(plaque.transform, name, text, inset, top, width - 2 * inset, boxHeight, maxSize, true);
+            label.alignment = TextAlignmentOptions.Center;
+            label.fontStyle = style;
+            label.fontSizeMin = minSize;
+            label.fontSizeMax = maxSize;
+            label.enableAutoSizing = true;
+        }
     }
 
     private void BuildStoryScroll()
@@ -265,8 +294,11 @@ internal sealed class CollectionRoomView : IDisposable
     {
         if (navigation.Moving || navigation.Closeup || index is < 0 or >= 15) return;
         var entering = navigation.Click(index);
-        runtime.OpenPreview();
-        if (entering) ClearFocus();
+        if (entering)
+        {
+            runtime.OpenPreview();
+            ClearFocus();
+        }
         owner.RoomAudio.Play(entering ? "collection_focus" : "collection_select");
         RefreshSelection();
     }
@@ -276,16 +308,21 @@ internal sealed class CollectionRoomView : IDisposable
         if (!interactive || commandBusy || !navigation.Closeup || navigation.Moving) return;
         navigation.Step(direction);
         runtime.OpenPreview();
-        owner.RoomAudio.Play("collection_select");
+        owner.RoomAudio.Play(direction < 0 ? "collection_back" : "collection_focus");
         RefreshSelection();
     }
 
     private void Back()
     {
+        if (navigation.Moving) return;
         ClearFocus();
-        var leavingCloseup = navigation.Closeup && !navigation.Moving;
+        var leavingCloseup = navigation.Closeup;
         runtime.ResetPreviews(); roomPreview = null;
-        if (navigation.Escape(Time.frameCount)) exit?.Invoke();
+        if (navigation.Escape(Time.frameCount))
+        {
+            if (navigation.Gallery) SwitchHall(false);
+            else exit?.Invoke();
+        }
         else if (leavingCloseup && navigation.Moving) owner.RoomAudio.Play("collection_back");
     }
 
@@ -293,9 +330,10 @@ internal sealed class CollectionRoomView : IDisposable
     {
         if (!show)
         {
-            doorHover?.Update(false, false);
             if (visible)
             {
+                doorHover?.Update(false, false);
+                appliedControls = null;
                 runtime.ResetPreviews(); roomPreview = null;
                 ClearFocus(); navigation.Reset(); dirty = true; notice.text = ""; storySlot = -1;
                 storyScroll.StopMovement();
@@ -304,11 +342,20 @@ internal sealed class CollectionRoomView : IDisposable
             visible = interactive = false;
             return;
         }
-        if (!visible) runtime.OpenPreview();
+        if (!visible)
+        {
+            runtime.OpenPreview();
+            canvas.gameObject.SetActive(true);
+        }
+        var screen = (Width: Screen.width, Height: Screen.height);
+        if (!visible || fittedScreen != screen)
+        {
+            WorkroomView.Fit(space, new Rect(0, 0, screen.Width, screen.Height));
+            fittedScreen = screen;
+        }
         visible = true;
-        interactive = allow && Time.timeScale > 0 && !Interactable.isPaused && !owner.AudioSettings.BlocksInput;
-        canvas.gameObject.SetActive(true);
-        WorkroomView.Fit(space, new Rect(0,0,Screen.width,Screen.height));
+        interactive = allow && owner.CollectionCommandsAllowed;
+        ObserveGalleryPackage();
         if (dirty) Refresh();
         if (interactive && Input.GetKeyDown(KeyCode.Escape))
         {
@@ -322,29 +369,46 @@ internal sealed class CollectionRoomView : IDisposable
         var neutral = WorkroomNativeContext.InputNeutral() && !Input.GetKey(KeyCode.Escape) &&
             !Input.GetKeyDown(KeyCode.Escape) && !Input.GetKeyUp(KeyCode.Escape);
         navigation.Tick(Time.unscaledDeltaTime, neutral);
-        overview.SetActive(!navigation.Closeup); closeup.SetActive(navigation.Closeup);
-        fade.gameObject.SetActive(navigation.Moving);
-        fade.color = new Color(0,0,0,navigation.Opacity);
+        if (navigation.Moving) fade.color = new Color(0, 0, 0, navigation.Opacity);
         var enabled = interactive && !navigation.Moving && !commandBusy;
         doorHover?.Update(enabled && !navigation.Closeup, false);
-        foreach (var button in buttons) button.interactable = enabled;
-        storyScroll.enabled = enabled && navigation.Closeup;
-        var selected = snapshot.Slots[navigation.Selected];
-        display.interactable = enabled && owner.CollectionEffects.Current.Ready && runtime.CanConfirm(roomPreview?.Token, CollectionRoomAction.Display);
-        withdraw.interactable = enabled && owner.CollectionEffects.Current.Ready && runtime.CanConfirm(roomPreview?.Token, CollectionRoomAction.Withdraw);
+        var canConfirm = enabled && owner.CollectionEffects.Current.Ready;
+        ApplyControls(enabled, navigation.Closeup, navigation.Moving,
+            canConfirm && runtime.CanConfirm(roomPreview?.Token, CollectionRoomAction.Display),
+            canConfirm && runtime.CanConfirm(roomPreview?.Token, CollectionRoomAction.Withdraw));
         // Only the visible closeup's controls need pointer feedback.
         if (navigation.Closeup) WorkroomPanelSkin.Update(canvas, enabled);
+    }
+
+    private void ApplyControls(bool enabled, bool near, bool moving, bool canDisplay, bool canWithdraw)
+    {
+        var next = (enabled, near, moving, canDisplay, canWithdraw);
+        if (appliedControls == next) return;
+        if (appliedControls?.Closeup != near)
+        {
+            overview.SetActive(!near);
+            closeup.SetActive(near);
+        }
+        if (appliedControls?.Moving != moving) fade.gameObject.SetActive(moving);
+        if (appliedControls?.Enabled != enabled)
+            foreach (var button in buttons)
+                if (!ReferenceEquals(button, display) && !ReferenceEquals(button, withdraw)) button.interactable = enabled;
+        if (appliedControls?.Enabled != enabled || appliedControls?.Closeup != near) storyScroll.enabled = enabled && near;
+        if (appliedControls?.Display != canDisplay) display.interactable = canDisplay;
+        if (appliedControls?.Withdraw != canWithdraw) withdraw.interactable = canWithdraw;
+        appliedControls = next;
     }
 
     private void Refresh()
     {
         snapshot = owner.CollectionEffects.Current.Presentation;
         renderedEpoch = owner.CollectionEffects.Current.Epoch; renderedRevision = owner.CollectionEffects.Current.StorageRevision;
-        plaque.SetActive(snapshot.CommemorativePlaqueUnlocked);
-        foreach (var slot in snapshot.Slots)
-        {
-            RefreshCase(cases[slot.SlotIndex], slot);
-        }
+        UpdateHallControls();
+        nearCase.Name.enableWordWrapping = navigation.Gallery;
+        nearCase.Name.fontSizeMin = navigation.Gallery ? 12 : 16;
+        plaque.SetActive(!navigation.Gallery && snapshot.CommemorativePlaqueUnlocked);
+        if (navigation.Gallery) RefreshGalleryCases();
+        else foreach (var slot in snapshot.Slots) RefreshCase(cases[slot.SlotIndex], slot);
         RefreshSelection();
         if (!owner.CollectionEffects.Current.Ready) notice.text = Text("unavailable");
         dirty = false;
@@ -380,9 +444,11 @@ internal sealed class CollectionRoomView : IDisposable
 
     private void RefreshSelection()
     {
-        var slot = snapshot.Slots[navigation.Selected];
+        if (navigation.Gallery) { RefreshGallerySelection(); return; }
         foreach (var current in snapshot.Slots)
             cases[current.SlotIndex].Selection.SetActive(navigation.HasSelection && current.SlotIndex == navigation.Selected);
+        if (!navigation.Closeup && !navigation.Moving) return;
+        var slot = snapshot.Slots[navigation.Selected];
         RefreshCase(nearCase, slot);
         nearStatus.text = StateText(slot);
         roomPreview = navigation.HasSelection ? runtime.Preview(slot.TypeId, slot.InstanceId, renderedEpoch) : null;
@@ -393,6 +459,11 @@ internal sealed class CollectionRoomView : IDisposable
             slot.EverObtained && !slot.IsDisplayed && !slot.CanDisplay ? Text("store_first") :
             slot.EverObtained && slot.IsBroken ? Text("repair_workroom") : "";
         LayoutCollectionActions();
+        SetStory(story, slot.SlotIndex);
+    }
+
+    private void SetStory(string story, int slotIndex)
+    {
         nearStory.text = story;
         var labelHeight = Math.Max(StoryHeight-20, nearStory.GetPreferredValues(story, StoryWidth, float.PositiveInfinity).y + 4);
         UiElements.Rect(nearStory.gameObject).sizeDelta = new Vector2(StoryWidth, labelHeight);
@@ -400,10 +471,10 @@ internal sealed class CollectionRoomView : IDisposable
         storyUp.SetActive(labelHeight + 20 > StoryHeight);
         storyDown.SetActive(labelHeight + 20 > StoryHeight);
         storyScroll.StopMovement();
-        if (storySlot != slot.SlotIndex)
+        if (storySlot != slotIndex)
         {
             storyContent.anchoredPosition = Vector2.zero;
-            storySlot = slot.SlotIndex;
+            storySlot = slotIndex;
         }
         else
         {
@@ -448,9 +519,11 @@ internal sealed class CollectionRoomView : IDisposable
             _ => (CollectionRoomAction)(-1)
         };
         var token = roomPreview?.Token;
-        var selected = snapshot.Slots[navigation.Selected];
-        if (!runtime.CanConfirm(token, action) || token.Facts.Context.TypeId != selected.TypeId ||
-            token.Facts.Context.InstanceId != selected.InstanceId) return;
+        if (!runtime.CanConfirm(token, action)) return;
+        var selected = navigation.Gallery
+            ? (GalleryCatalog.All[navigation.Selected].Id, selectedGalleryRecord)
+            : (snapshot.Slots[navigation.Selected].TypeId, snapshot.Slots[navigation.Selected].InstanceId);
+        if (token.Facts.Context.TypeId != selected.Item1 || token.Facts.Context.InstanceId != selected.Item2) return;
         lastCommandFrame = Time.frameCount; commandBusy = true;
         CollectionRoomOutcome outcome;
         try { outcome = runtime.Confirm(token, action); }
@@ -460,22 +533,23 @@ internal sealed class CollectionRoomView : IDisposable
         // notice or projection failure never sends this command a second time.
         owner.RoomAudio.Play(outcome == CollectionRoomOutcome.Committed ?
             action == CollectionRoomAction.Display ? "collection_display" : "collection_withdraw" : "collection_warning");
-        if (outcome != CollectionRoomOutcome.Committed)
-            Present("notice", () => OperationNotices.Show(Text("failed"), allowNativeFallback: false));
         dirty = true;
-        Present("refresh", owner.CollectionEffects.Refresh);
+        var refreshed = Present("refresh", owner.CollectionEffects.Refresh);
+        if (outcome != CollectionRoomOutcome.Committed || !refreshed)
+            Present("notice", () => OperationNotices.Show(outcome is CollectionRoomOutcome.Committed or CollectionRoomOutcome.CommittedWithWarning
+                ? LanguageText.Get("collection.ui.committed_with_warning") : Text("failed"), allowNativeFallback: false));
     }
 
-    private void Present(string phase, Action effect)
+    private bool Present(string phase, Action effect)
     {
-        try { effect(); }
-        catch (Exception error) { runtime.Report("view." + phase, error); }
+        try { effect(); return true; }
+        catch (Exception error) { runtime.Report("view." + phase, error); return false; }
     }
 
-    internal void EnsureOverlay()
+    internal void EnsureOverlay(LetterboxCanvasBatch batch = null)
     {
         if (!Alive) throw new InvalidOperationException("收藏室覆盖界面已失效。");
-        WorkroomNativeContext.ForgetLetterboxCanvases(canvas, null, null);
+        LetterboxCanvasBatch.CollectOrForget(batch, canvas);
         WorkroomView.Overlay(canvas); canvas.sortingOrder = Order;
         backdrop.raycastTarget = true; backdrop.color = Cover;
         backdrop.transform.SetAsFirstSibling(); fade.transform.SetAsLastSibling();
@@ -491,6 +565,7 @@ internal sealed class CollectionRoomView : IDisposable
 
     public void Dispose()
     {
+        appliedControls = null;
         generation++; disposing = true; visible = interactive = false; exit = null;
         runtime.ResetPreviews(); roomPreview = null;
         owner.CollectionEffects.Changed -= Invalidate;
@@ -498,6 +573,7 @@ internal sealed class CollectionRoomView : IDisposable
         var cleanup = new OwnedUiCleanup();
         cleanup.Run("collection.focus", ClearFocus);
         cleanup.Run("collection.stop", () => OwnedUiCleanup.DeactivateCanvas(canvas));
+        cleanup.Run("gallery.signs", ClearGallerySigns);
         cleanup.Run("collection.door-hover", () => { doorHover?.Dispose(); doorHover = null; });
         cleanup.Run("collection.skin", () => WorkroomPanelSkin.Forget(canvas));
         cleanup.Run("collection.destroy", () =>
@@ -505,6 +581,7 @@ internal sealed class CollectionRoomView : IDisposable
             WorkroomNativeContext.ForgetLetterboxCanvases(canvas, null, null);
             UiElements.Destroy(canvas); canvas = null;
         });
+        cleanup.Run("gallery.art", () => { galleryArt?.Dispose(); galleryArt = null; });
         cleanup.Run("collection.art", () => { art?.Dispose(); art = null; });
         cleanup.ThrowIfFailed();
         space = overview = closeup = plaque = null; backdrop = fade = null;

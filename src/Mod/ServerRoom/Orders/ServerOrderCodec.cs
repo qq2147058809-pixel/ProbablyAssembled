@@ -23,12 +23,18 @@ internal static class ServerOrderCodec
         var root = FormalServerRoomJson.Parse(raw, 16);
         CheckObject(root, "Version", "Run", "Slot", "Revision", "LastVisitId", "LastVisitDay", "LastVisitArrived",
             "DispatchedVisits", "Orders", "Purchased", "CatalogDay", "Catalog");
+        var version = root["Version"];
+        if (version?.Type != JTokenType.Integer || ((int)version != 2 && (int)version != ServerOrderRules.Version))
+            throw new InvalidOperationException("预订记录版本无效。");
+        var legacy = (int)version == 2;
         foreach (var visit in Array(root, "DispatchedVisits"))
             if (visit.Type != JTokenType.String) throw new InvalidOperationException("预订来访身份不是字符串。");
-        foreach (var order in Array(root, "Orders")) CheckReservation(order, "Id", "Kind", "Tier", "VisitId", "DueDay", "Placed", "OrderDay");
-        foreach (var purchase in Array(root, "Purchased")) CheckReservation(purchase, "OrderId", "VisitId", "Kind", "Tier", "OrderDay");
-        foreach (var model in Array(root, "Catalog")) CheckObject(model, "Kind", "Tier");
+        foreach (var order in Array(root, "Orders")) CheckReservation(order, legacy, "Id", "Kind", "Tier", "VisitId", "DueDay", "Placed", "OrderDay");
+        foreach (var purchase in Array(root, "Purchased")) CheckReservation(purchase, legacy, "OrderId", "VisitId", "Kind", "Tier", "OrderDay");
+        foreach (var model in Array(root, "Catalog")) CheckProduct(model, legacy, "Kind", "Tier");
         var value = FormalServerRoomJson.Decode<ServerOrderRules.Document>(root);
+        value.UpgradedFromV2 = legacy;
+        value.Version = ServerOrderRules.Version;
         ServerOrderRules.Validate(value);
         if (value.Run != run)
             throw new InvalidOperationException("预订记录不属于当前 run 或档槽。");
@@ -39,13 +45,20 @@ internal static class ServerOrderCodec
     internal static string Serialize(ServerOrderRules.Document value)
     { return FormalServerRoomJson.Serialize(value); }
 
-    private static void CheckReservation(JToken value, params string[] required)
+    private static void CheckReservation(JToken value, bool legacy, params string[] required)
     {
-        if (value is JObject record && record.Property("Directed") is JProperty directed)
-        {
-            if (directed.Value.Type != JTokenType.Boolean) throw new InvalidOperationException("定向预订标记无效。");
-            required = required.Append("Directed").ToArray();
-        }
+        var directed = (value as JObject)?.Property("Directed");
+        if (directed != null && directed.Value.Type != JTokenType.Boolean)
+            throw new InvalidOperationException("定向预订标记无效。");
+        if (!legacy || directed != null) required = required.Append("Directed").ToArray();
+        CheckProduct(value, legacy, required);
+    }
+
+    private static void CheckProduct(JToken value, bool legacy, params string[] required)
+    {
+        // Published v2 had only category and tier. Every v3 row carries its model field.
+        if (!legacy)
+            required = required.Append("ModelId").ToArray();
         CheckObject(value, required);
     }
 

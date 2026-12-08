@@ -51,8 +51,14 @@ internal static class ServerRoomTradeProtocol
 
     internal static TradeQuote Quote(decimal price, decimal depthAmount, long microQty, bool buy, long signedDailyNetMicro, decimal feeRate = .01m)
     {
+        var quote = Estimate(price, depthAmount, microQty, buy, signedDailyNetMicro, feeRate);
+        if (quote.Cash == 0) throw new InvalidOperationException("成交现金为零或超出安全范围。");
+        return quote;
+    }
+
+    internal static TradeQuote Estimate(decimal price, decimal depthAmount, long microQty, bool buy, long signedDailyNetMicro, decimal feeRate)
+    {
         var cash = CalculateCash(price, depthAmount, microQty, buy, signedDailyNetMicro, feeRate, out var gross, out var after);
-        if (cash == 0) throw new InvalidOperationException("成交现金为零或超出安全范围。");
         return new TradeQuote { MicroQuantity = microQty, AfterNetMicro = after, Gross = gross.Fixed18(), Cash = cash };
     }
 

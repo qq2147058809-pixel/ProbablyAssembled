@@ -16,8 +16,8 @@ namespace PCExpansion
         private static readonly string[] RecordFields = { "Id", "Place", "Slot", "X", "Y", "Item" };
         private static readonly string[] OriginFields = { "Place", "Inventory", "X", "Y", "Orientation", "Flipped" };
         internal static WorkroomStorageState.Document ReadDocument(string raw, Action<WorkroomStorageState.Document> validate)
-            => ReadDocument(StoredJson.ParseObject(raw), validate);
-        internal static WorkroomStorageState.Document ReadDocument(JObject raw, Action<WorkroomStorageState.Document> validate)
+            => ReadDocument(StoredJson.ParseObject(raw), validate, out _);
+        internal static WorkroomStorageState.Document ReadDocument(JObject raw, Action<WorkroomStorageState.Document> validate, out bool changed)
         {
             using var performance = PerformanceTrace.Begin(PerformanceTrace.Part.JsonRead);
             if (validate == null) throw new ArgumentNullException(nameof(validate));
@@ -28,11 +28,13 @@ namespace PCExpansion
                 Version = 2, Collection = (JObject)Object(root["Collection"]).DeepClone(),
                 Extra = Extra(root, "Version", "Items", "Collection")
             };
+            changed = false;
             foreach (var token in Array(root["Items"]))
             {
                 var record = Object(token, RecordFields);
                 var itemRaw = Object(record["Item"]);
-                var item = ReadSnapshot(itemRaw);
+                var item = ReadStoredSnapshot(itemRaw, out var itemChanged);
+                changed |= itemChanged;
                 var origin = record["ReturnTo"];
                 result.Items.Add(new WorkroomStorageState.Record
                 {
@@ -112,17 +114,21 @@ namespace PCExpansion
             if (value == null || value.Version != 2 || value.Items == null || value.Collection == null) throw Error("储物封套字段无效");
             var ids = new HashSet<string>(StringComparer.Ordinal); var native = new HashSet<int>();
             var slots = new HashSet<string>(StringComparer.Ordinal); var racks = new HashSet<int>();
+            var gallerySlots = new HashSet<int>();
             var occupied = new bool[WorkroomStorageState.Columns * WorkroomStorageState.Rows];
             foreach (var record in value.Items)
             {
                 if (record == null || !Guid.TryParse(record.Id, out _) || !ids.Add(record.Id) || record.Slot == null ||
                     record.Place != "box" && record.Place != "room" && record.Place != "slot" && record.Place != "rack" &&
-                    record.Place != "cleanup" && record.Place != "delivery" && record.Place != "collection_source" && record.Place != "collection")
+                    record.Place != "cleanup" && record.Place != "delivery" && record.Place != "collection_source" && record.Place != "collection" &&
+                    record.Place != GalleryCustody.DisplayPlace)
                     throw Error("储物记录身份或去向无效");
                 if (record.Item.Count != 1) throw Error("保管只支持独立单件");
                 foreach (var id in ItemSnapshotFacts.Get(record.Item).Identities) if (!native.Add(id)) throw Error("储物记录含重复原物身份");
                 if (record.Place == "slot" && (record.Slot.Length == 0 || !slots.Add(record.Slot))) throw Error("装配槽位为空或重复");
                 if (record.Place == "rack" && (!WorkroomStorageState.TryRackIndex(record.Slot, out var index) || !racks.Add(index))) throw Error("机架位置无效或重复");
+                if (record.Place == GalleryCustody.DisplayPlace && !GalleryCustody.AdmitCabinet(record, gallerySlots))
+                    throw Error("旗舰展柜编号、展品或柜位占用无效");
                 var origin = record.ReturnTo;
                 if (origin != null && (origin.Place != "room" && origin.Place != "box" && origin.Place != "shop" ||
                     origin.Orientation < 0 || origin.Orientation > 3 || origin.Inventory == null || origin.Place == "shop" && origin.Inventory.Length == 0))

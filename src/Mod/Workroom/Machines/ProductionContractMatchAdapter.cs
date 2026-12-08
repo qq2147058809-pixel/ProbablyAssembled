@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using PCExpansion.Logic.Workroom;
 
 namespace PCExpansion;
 
@@ -21,8 +22,15 @@ internal static class ProductionContractMatchAdapter
     // Only the audited synchronous negotiation signature pass shares admission.
     // Live native children remain mutable: compare the qualification inputs on
     // each hit, rather than treating a matching root/revision as immutability.
-    private sealed record NativeStamp(GameItem Item, GameInventory? Parent, string Identifier, int Identity, int Count,
-        bool Owned, bool Broken, bool Forbidden, string Part, string Composition, string Machine, string Crate);
+    private readonly record struct NativeStamp(GameItem Item, GameInventory? Parent, string Identifier, int Identity, int Count,
+        bool Owned, bool Broken, bool Forbidden, string Part, string Composition, string Machine, string Crate)
+    {
+        internal static NativeStamp Read(GameItem node) => new(node, node.parentInventory, node.identifier, node.uniqueId, node.unitCount,
+            GeneralHelper.IsItemOwned(node), node.IsTag(ComponentCatalog.BrokenTag) || node.IsTag(MachineBrokenHelper.BROKEN_MACHINE_TAG),
+            node.IsTag("NOT_FOR_RESALE") || node.IsTag("ITEM_BEHIND_LOCK_TAG") || node.IsTag(CaseUnboxing.LockedTagName),
+            Raw(node, WorkroomComponentParts.PartTag), Raw(node, WorkroomComponentParts.CompositionTag),
+            Raw(node, WorkroomMachineAssembly.Tag), Raw(node, WorkroomCrateContents.Tag));
+    }
     private sealed record DisplayEntry(ProductionContractSpec Spec, long Epoch, long Revision, NativeStamp[] Tree, bool Allowed);
     private sealed class DisplayQuery : IDisposable
     {
@@ -35,17 +43,26 @@ internal static class ProductionContractMatchAdapter
         {
             if (!enabled || owner == null || !ReferenceEquals(owner, WorkroomDriver.Current)) return MatchCurrent(spec, item);
             var state = owner.Storage.State;
-            var children = item.FindAllChildItems(); children.Insert(0, item);
-            var tree = children.Select(node => new NativeStamp(node, node.parentInventory, node.identifier, node.uniqueId, node.unitCount,
-                GeneralHelper.IsItemOwned(node), node.IsTag(ComponentCatalog.BrokenTag) || node.IsTag(MachineBrokenHelper.BROKEN_MACHINE_TAG),
-                node.IsTag("NOT_FOR_RESALE") || node.IsTag("ITEM_BEHIND_LOCK_TAG") || node.IsTag(CaseUnboxing.LockedTagName),
-                Raw(node, WorkroomComponentParts.PartTag), Raw(node, WorkroomComponentParts.CompositionTag),
-                Raw(node, WorkroomMachineAssembly.Tag), Raw(node, WorkroomCrateContents.Tag))).ToArray();
-            if (entries.TryGetValue(item, out var entry) && ReferenceEquals(entry.Spec, spec) && entry.Epoch == state.Epoch &&
-                entry.Revision == state.Revision && Enumerable.SequenceEqual(entry.Tree, tree)) return entry.Allowed;
-            entries.Remove(item);
+            var children = item.FindAllChildItems();
+            var length = children.Count + 1;
+            var reuse = entries.TryGetValue(item, out var entry) && ReferenceEquals(entry.Spec, spec) &&
+                entry.Epoch == state.Epoch && entry.Revision == state.Revision && entry.Tree.Length == length;
+            var tree = reuse ? entry!.Tree : new NativeStamp[length];
+            for (var i = 0; i < length; i++)
+            {
+                var current = NativeStamp.Read(i == 0 ? item : children[i - 1]);
+                if (reuse)
+                {
+                    if (tree[i].Equals(current)) continue;
+                    // Preserve the published entry until a changed candidate has been requalified.
+                    tree = (NativeStamp[])tree.Clone();
+                    reuse = false;
+                }
+                tree[i] = current;
+            }
+            if (reuse) return entry!.Allowed;
             var allowed = MatchCurrent(spec, item);
-            entries.Add(item, new DisplayEntry(spec, state.Epoch, state.Revision, tree, allowed));
+            entries[item] = new DisplayEntry(spec, state.Epoch, state.Revision, tree, allowed);
             return allowed;
         }
         public void Dispose() { entries.Clear(); display = previous; }
@@ -88,10 +105,29 @@ internal static class ProductionContractMatchAdapter
             if(record.Place is not ("box" or "room")||!Relevant(record.Item.Identifier,only))continue;
             Add(record.Item);
         }
-        foreach(var source in NativeInventoryAccess.Inventories())
-        foreach(var item in source.Grid.childItems.ToArray())
+        var verifiedSources = new Dictionary<GameGridInventory, bool>();
+        foreach(var source in WorkroomStorage.Sources())
+        foreach(var item in source.childItems.ToArray())
         {
-            if(item==null||seen.Contains(item.uniqueId)||!Relevant(item.identifier,only)||!NativeInventoryAccess.CanTransfer(item))continue;
+            if(item==null||seen.Contains(item.uniqueId)||!Relevant(item.identifier,only))continue;
+            // A legacy loose die stack can be split on this owned inventory. Count its
+            // real units for forecasting; CanTransfer still admits only single originals.
+            if (only == null && ProductionCatalog.IsDieSupply(item.identifier) && item.unitCount > 1)
+            {
+                if (!driver.Storage.State.Ready || item.uniqueId == 0 || !WorkroomStorage.Contains(source, item) ||
+                    !GeneralHelper.IsItemOwned(item) || item.IsTag(ComponentCatalog.BrokenTag) || item.IsTag(MachineBrokenHelper.BROKEN_MACHINE_TAG) ||
+                    item.IsTag("NOT_FOR_RESALE") || item.IsTag("ITEM_BEHIND_LOCK_TAG") || item.IsTag(CaseUnboxing.LockedTagName) ||
+                    item.IsTag(WorkroomComponentParts.CompositionTag) || item.IsTag(WorkroomMachineAssembly.Tag) ||
+                    item.FindAllChildItems().Count != 0 || CollectionProtection.ProtectedDisposition(item)) continue;
+                if (!verifiedSources.TryGetValue(source, out var verified))
+                    verifiedSources[source] = verified = NativeInventoryAccess.InventoryKey(source).Length != 0;
+                if (!verified) continue;
+                seen.Add(item.uniqueId);
+                result.Materials.TryGetValue(item.identifier, out var previous);
+                result.Materials[item.identifier] = checked(previous + item.unitCount);
+                continue;
+            }
+            if(!NativeInventoryAccess.CanTransfer(item))continue;
             if(ProductionCycleMachine.IsMachine(item.identifier))
             {seen.Add(item.uniqueId);machines[item.uniqueId]=item.identifier;continue;}
             if(CollectionProtection.ProtectedDisposition(item)||item.IsTag("NOT_FOR_RESALE")||item.IsTag("ITEM_BEHIND_LOCK_TAG")||item.IsTag(CaseUnboxing.LockedTagName))continue;
@@ -105,6 +141,7 @@ internal static class ProductionContractMatchAdapter
             {
                 if(ProductionCycleMachine.Kind(owned.Value) is not { } kind)continue;
                 var hasSchedule=schedules.TryGetValue(owned.Key,out var schedule);
+                if (schedule?.Unavailable == true) continue;
                 var nights=hasSchedule?schedule!.Queue.Sum(x=>(Math.Max(0,x.Required-x.Progress)+99)/100):0;
                 if(!result.MachineReadyDays.TryGetValue(kind,out var current)||nights<current)result.MachineReadyDays[kind]=nights;
                 if(kind==ProductionMachine.CaseFormer)result.MetalBalances.Add(hasSchedule?schedule!.MetalPoints:0);
@@ -116,6 +153,14 @@ internal static class ProductionContractMatchAdapter
         {
             if(item.Nodes.Count==0||!seen.Add(item.Nodes[0].UniqueId))return;
             if(ProductionCycleMachine.IsMachine(item.Identifier)){machines[item.Nodes[0].UniqueId]=item.Identifier;return;}
+            if (ProductionCatalog.IsDieSupply(item.Identifier) && item.Count > 1 && item.Nodes.Count == 1 &&
+                item.Nodes[0].Composition == null && item.Nodes[0].Machine == null && item.Nodes[0].SlotItems.Count == 0 &&
+                Unrestricted(item))
+            {
+                result.Materials.TryGetValue(item.Identifier, out var prior);
+                result.Materials[item.Identifier] = checked(prior + item.Count);
+                return;
+            }
             if(!Usable(item) || item.Identifier == "metal_ingot" && ProductionRuntime.MetalValue(item) == 0)return;
             if (ProductionMaterialCrate.TryRead(item, out var material, out var quantity))
             {
@@ -151,8 +196,15 @@ internal static class ProductionContractMatchAdapter
         AddCompanyOrders(ProductionSupplyChannel.Dies,result.DieOrders);
         foreach(var order in value.Orders)
         {
+            if (!ProductionCatalog.SupplyAvailable(order.ItemId))
+            {
+                // A withdrawn early CPU line still occupies the single pre-company reservation.
+                if (ProductionSupplyRules.EarlyMix(order))
+                    result.DieBusyUntil = Math.Max(result.DieBusyUntil, ProductionSupplyRules.BasketOpeningDay);
+                continue;
+            }
             var arrival=Math.Max(day,order.DueDay);
-            if(order.BasketId.Length==0)
+            if(!ProductionSupplyRules.CompanyBatch(order))
             {
                 var supply=ProductionCatalog.Supply(order.ItemId);
                 if(supply.Channel==ProductionSupplyChannel.Dies)result.DieBusyUntil=Math.Max(result.DieBusyUntil,arrival);
@@ -171,12 +223,15 @@ internal static class ProductionContractMatchAdapter
         {
             company.NextOrderDay=ProductionSupplyRules.NextBasketDay(value,channel);
             // A mixed legacy basket still reserves a slot only for each company carrying its goods.
-            foreach(var basket in ProductionSupplyRules.ForCompany(value,channel).Where(order=>order.BasketId.Length!=0).GroupBy(order=>order.BasketId))
-                company.ReleaseDays.Add(Math.Max(day,basket.Max(order=>order.DueDay)));
+            foreach(var basket in ProductionSupplyRules.SavedCompanyOrders(value,channel).Where(ProductionSupplyRules.CompanyBatch).GroupBy(order=>order.BasketId))
+                // A single dormant row keeps its basket open until the platform returns.
+                company.ReleaseDays.Add(basket.Any(order => !ProductionCatalog.SupplyAvailable(order.ItemId))
+                    ? int.MaxValue : Math.Max(day, basket.Max(order => order.DueDay)));
         }
     }
 
-    private static bool Usable(WorkroomItemCodec.Snapshot item) => item.Count==1&&WorkroomComponentAssembly.Intact(item)&&
+    private static bool Usable(WorkroomItemCodec.Snapshot item) => item.Count == 1 && Unrestricted(item);
+    private static bool Unrestricted(WorkroomItemCodec.Snapshot item) => WorkroomComponentAssembly.Intact(item)&&
         !CollectionProtection.Contains(item)&&!WorkroomItemCodec.Identities(item).Any(CollectionAcquisition.BoxReward)&&!Forbidden(item);
     private static bool Forbidden(WorkroomItemCodec.Snapshot item)
     {
@@ -201,12 +256,13 @@ internal static class ProductionContractMatchAdapter
         var component=ComponentCatalog.Find(item.Identifier);
         if(component==null)return facts;
         facts.Family=ProductionContractRules.Family(component.Owner.Stem);
+        facts.ModelId=component.Model.IntactId;
         facts.Tier=facts.Family is "case" or "cpu" or "motherboard"?component.Tier:WorkroomComponentAssembly.Configuration(item);
         facts.Eligible=true;
         if(item.Nodes[0].Machine is { } machine)
         {
             var assessment=WorkroomMachineAssembly.Assess(machine);facts.Complete=assessment.Complete;
-            if(machine.Kind!=WorkroomMachineAssembly.Case)return facts;
+            if(machine.Kind!=WorkroomMachineAssembly.Case) { facts.AssembledBoard = true; return facts; }
             facts.Computer=true;
             foreach(var installed in machine.Parts)Collect(installed.Item);
             facts.CpuTier=facts.Components.Where(x=>x.Family=="cpu").Select(x=>x.Tier).DefaultIfEmpty(0).Max();
@@ -219,7 +275,20 @@ internal static class ProductionContractMatchAdapter
         var capacity=checked((int)WorkroomComponentAssembly.Capacity(item));
         if(facts.Family=="ram")facts.RamGB=capacity;
         if(facts.Family=="ssd")facts.StorageGB=capacity;
-        if(facts.Family=="gpu")facts.VramGB=capacity;
+        if (facts.Family == "gpu")
+        {
+            var gpu = MachineBenchmark.ReadOrdinaryGpu(item, component);
+            facts.ModelId = gpu.ModelItem.Model.IntactId;
+            facts.Tier = gpu.ModelItem.Tier;
+            facts.VramGB = checked((int)gpu.UsableMemoryGB);
+        }
+        if (facts.Family == "psu")
+        {
+            var family = ComponentRecipes.Family("psu");
+            facts.WorkingWatts = item.Nodes[0].Composition is { } parts
+                ? checked((int)ComponentAssembly.RatedPower(ComponentFacts.Parts(parts), true))
+                : family.DefaultCount("power", component.Tier) * ComponentRecipes.PsuWatts(ComponentRecipes.DefaultPart(family, "power", component.Tier).Tier);
+        }
         return facts;
         void Collect(WorkroomItemCodec.Snapshot nested)
         {

@@ -65,6 +65,17 @@ namespace PCExpansion
         private static void ValidateCollectionIdentity(JObject node)
         {
             var id = (string)node["Identifier"]!; var state = (JObject)node["State"]!;
+            var gallery = GalleryCatalog.IsItem(id);
+            if (gallery || id.StartsWith(GalleryCatalog.Prefix, StringComparison.Ordinal) ||
+                CollectionTagActive(state, GalleryItemDefinitions.MarkerTag) || CollectionTagActive(state, GalleryItemDefinitions.ExhibitTag))
+            {
+                if (!gallery || !CollectionTagActive(state, GalleryItemDefinitions.MarkerTag) ||
+                    CollectionTagActive(state, GalleryItemDefinitions.ExhibitTag) != (id != GalleryCatalog.BoxId) ||
+                    CollectionTagActive(state, CollectionMarker) || node["Machine"] is JObject || node["Part"] is JObject ||
+                    node["Composition"] is JArray || ((JArray)node["SlotItems"]!).Count != 0)
+                    throw Error("旗舰藏品或封盒的身份、标记或原物结构不符");
+                return;
+            }
             var definition = CollectionCatalog.Find(id);
             if (definition == null)
             {
@@ -176,7 +187,7 @@ namespace PCExpansion
                 {
                     ["Version"] = 2, ["NativeTarget"] = NativeTarget,
                     ["Payload"] = ParseObject(JsonUtility.ToJson(new SaveState { saveItems = saved })),
-                    ["Identifier"] = root.identifier, ["Name"] = root.GetDisplayName(), ["Count"] = root.unitCount,
+                    ["Identifier"] = root.identifier, ["Name"] = NativeItemInteraction.NameForCapture(root), ["Count"] = root.unitCount,
                     ["Value"] = root.unitValue, ["Sprite"] = root.spritePath ?? "", ["Atlas"] = root.spriteAtlasPath ?? "",
                     ["Broken"] = root.IsTag("PCREPAIR_BROKEN") || root.IsTag("BROKEN_MACHINE"),
                     ["Orientation"] = shape.orientation, ["Flipped"] = shape.flipped,
@@ -470,8 +481,8 @@ namespace PCExpansion
                 var counts = new Dictionary<string, int>(StringComparer.Ordinal);
                 foreach (var token in slots)
                 {
-                    var item = (JObject)token; var spec = PCExpansion.ComponentCatalog.Find(Text(item, "Identifier")); var inner = RequireArray(item["Nodes"], "箱内节点");
-                    if (spec == null || spec.Owner.IsCase || Int(item, "Count") != 1 || inner.Count != 1 || HasAnyNested((JObject)inner[0])) throw Error("箱内容不是独立整件");
+                    var item = (JObject)token; var inner = RequireArray(item["Nodes"], "箱内节点");
+                    if (ComponentCatalog.FindSaved(Text(item, "Identifier")) is not { } spec || spec.Owner.IsCase || Int(item, "Count") != 1 || inner.Count != 1 || HasAnyNested((JObject)inner[0])) throw Error("箱内容不是独立整件");
                     var key = spec.Owner.Tag; counts[key] = counts.TryGetValue(key, out var count) ? count + 1 : 1;
                     var maximum = key == PCExpansion.ComponentCatalog.RamTag ? 4 : key == PCExpansion.ComponentCatalog.HddTag ? 2 : 1;
                     if (counts[key] > maximum) throw Error("箱内容类别超额");
@@ -512,8 +523,7 @@ namespace PCExpansion
                 ValidateSnapshot(body, new HashSet<int>());
                 var bodyNodes = RequireArray(body["Nodes"], "本体节点");
                 if (bodyNodes.Count != 1 || Text(body, "Identifier") != Text(node, "Identifier") || Int((JObject)bodyNodes[0], "UniqueId") != Int(node, "UniqueId") || OptionalObject(bodyNodes[0]["Machine"], "本体机器") != null || OptionalArray(bodyNodes[0]["Composition"], "本体组成") != null || RequireArray(bodyNodes[0]["SlotItems"], "本体内容").Count != 0) throw Error("机器本体不是根实体镜像");
-                var bodySpec = PCExpansion.ComponentCatalog.Find(Text(body, "Identifier"));
-                if (bodySpec == null || bodySpec.Owner.Tag != (family == "case" ? PCExpansion.ComponentCatalog.CaseTag : PCExpansion.ComponentCatalog.MotherboardTag)) throw Error("机器本体类别不符");
+                if (ComponentCatalog.FindSaved(Text(body, "Identifier")) is not { } bodySpec || bodySpec.Owner.Tag != (family == "case" ? PCExpansion.ComponentCatalog.CaseTag : PCExpansion.ComponentCatalog.MotherboardTag)) throw Error("机器本体类别不符");
                 var parts = RequireArray(machine["Parts"], "安装件"); if (parts.Count == 0) throw Error("机器缺少安装件");
                 var slotsSeen = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var item in parts)
@@ -521,7 +531,7 @@ namespace PCExpansion
                     var installed = RequireObject(item, "安装件"); var kind = Text(installed, "Kind"); var index = Int(installed, "Index");
                     if (kind.Length == 0 || index < 0 || !slotsSeen.Add(kind + "." + index.ToString(CultureInfo.InvariantCulture))) throw Error("安装槽重复或无效");
                     var partItem = RequireObject(installed["Item"], "内部物品"); ValidateSnapshot(partItem, identities);
-                    var spec = PCExpansion.ComponentCatalog.Find(Text(partItem, "Identifier"));
+                    var spec = ComponentCatalog.FindSaved(Text(partItem, "Identifier"));
                     var stem = kind == "ssd" ? "component_hdd" : kind == "motherboard" ? "component_motherboard" : "component_" + kind;
                     var allowed = family == "motherboard" ? new[] { "cpu", "cooler", "gpu", "ram", "ssd" } : new[] { "motherboard", "psu", "fan" };
                     var maximum = family == "motherboard" ? kind == "gpu" || kind == "ssd" ? bodySpec.Tier >= 4 ? 2 : 1 : kind == "ram" ? bodySpec.Tier >= 3 ? 4 : 2 : 1 : kind == "fan" ? Math.Max(1, bodySpec.Tier - 1) : 1;
@@ -537,19 +547,25 @@ namespace PCExpansion
                         !Active(inner[0]["ModifiedState"], "PCREPAIR_COLLECTION_BROKEN") &&
                         !Active(inner[0]["State"], PCExpansion.ComponentCatalog.BrokenTag) &&
                         !Active(inner[0]["ModifiedState"], PCExpansion.ComponentCatalog.BrokenTag);
-                    var matches = spec != null && spec.Owner.Stem == stem || collection;
+                    var matches = spec?.Owner.Stem == stem || collection;
                     if (!allowed.Contains(kind) || index >= maximum || !matches || Int(partItem, "Count") != 1 || inner.Count != 1 || RequireArray(inner[0]["SlotItems"], "内部箱内容").Count != 0 || kind != "motherboard" && inner[0]["Machine"] is JObject) throw Error("机器内部物品与槽位不符");
                 }
             }
         }
+
 
         private static bool HasAnyNested(JObject node) => node["Composition"] is JArray || node["Machine"] is JObject || RequireArray(node["SlotItems"], "箱内容").Count != 0;
         internal static void RequireFactories(JObject snapshot)
         {
             foreach (var record in snapshot.DescendantsAndSelf().OfType<JObject>().Where(record => record["Nodes"] is JArray))
                 foreach (var token in (JArray)record["Nodes"]!)
-                    if (!DirectoryMaster.Has<GameItem>((string)token["Identifier"]!))
-                        throw Error("完整物品图含尚未接入的工厂：" + token["Identifier"]);
+                {
+                    var id = (string)token["Identifier"]!;
+                    if (!DirectoryMaster.Has<GameItem>(id) || !ComponentCatalog.AmdEnabled &&
+                        (id.StartsWith(ComponentCatalog.AmdCpuPrefix, StringComparison.Ordinal) || id.StartsWith(ComponentCatalog.AmdBoardPrefix, StringComparison.Ordinal) ||
+                         id.StartsWith(ComponentCatalog.AmdDiePrefix, StringComparison.Ordinal) && ProductionCatalog.SavedSupplyLimits(id)?.Cpu != null))
+                        throw Error("完整物品图含尚未接入的工厂：" + id);
+                }
         }
         private static bool SnapshotBroken(JObject snapshot)
         {

@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
@@ -55,7 +56,9 @@ internal static class MarketQuoteHooks
         }
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
-            var code = new List<CodeInstruction>(instructions);
+            var source = instructions.ToList();
+            var result = new List<CodeInstruction>();
+            var code = source.Select(op => new CodeInstruction(op)).ToList();
             // ComposeItemValue already has the current item, even for refreshed container children.
             // Its nonempty-liquid event path never calls ComposeStagedValue and stays native.
             CodeInstruction? itemLoad = ItemComposer == null ? null : new CodeInstruction(OpCodes.Ldarg_0);
@@ -65,20 +68,21 @@ internal static class MarketQuoteHooks
                 var instruction = code[index];
                 // COMPAT_REV13_QUOTE: recover the receiver of the outer method's complex-value call.
                 if (ItemComposer == null && instruction.Calls(AccessTools.Method(typeof(GameItem), nameof(GameItem.GetComplexeItemValue))))
-                    itemLoad = code[index - 1];
+                    itemLoad = index > 0 ? code[index - 1] : null;
                 if (instruction.Calls(AccessTools.Method(typeof(GameItem), "ComposeStagedValue")))
                 {
-                    if (itemLoad == null) throw new InvalidOperationException("Native quote item load is missing.");
+                    if (itemLoad == null) return PatchCompatibility.Keep(source, "market configuration quote");
                     var load = new CodeInstruction(itemLoad.opcode, itemLoad.operand);
                     load.labels.AddRange(instruction.labels); instruction.labels.Clear();
-                    yield return load;
+                    result.Add(load);
                     instruction = new CodeInstruction(System.Reflection.Emit.OpCodes.Call,
                         AccessTools.Method(typeof(ConfigurationValuePatch), nameof(ComposeForItem)));
                     replaced++;
                 }
-                yield return instruction;
+                result.Add(instruction);
             }
-            if (replaced != 1) throw new InvalidOperationException("Native quote staged-value call count changed: " + replaced);
+            if (replaced != 1) return PatchCompatibility.Keep(source, "market configuration quote");
+            return result;
         }
         private static long ComposeForItem(long totalBaseValue, long innateMult, long marketMult,
             double finalFactor, int miscValue, int marketScaledValue, GameItem item)
@@ -95,21 +99,24 @@ internal static class MarketQuoteHooks
     {
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
+            var source = instructions.ToList();
+            var result = new List<CodeInstruction>();
             var replaced = 0;
-            foreach (var instruction in instructions)
+            foreach (var instruction in source.Select(op => new CodeInstruction(op)))
             {
                 if (instruction.Calls(AccessTools.PropertyGetter(typeof(GameItem), "unitValue")))
                 {
                     var vendorLoad = new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_2);
                     vendorLoad.labels.AddRange(instruction.labels); instruction.labels.Clear();
-                    yield return vendorLoad;
+                    result.Add(vendorLoad);
                     instruction.opcode = System.Reflection.Emit.OpCodes.Call;
                     instruction.operand = AccessTools.Method(typeof(BarterConfigurationPatch), nameof(ConfigurationBase));
                     replaced++;
                 }
-                yield return instruction;
+                result.Add(instruction);
             }
-            if (replaced != 1) throw new InvalidOperationException("Native barter base-value call count changed: " + replaced);
+            if (replaced != 1) return PatchCompatibility.Keep(source, "market barter quote");
+            return result;
         }
         private static long ConfigurationBase(GameItem item, GameCharacterItem vendor)
         {

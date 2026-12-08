@@ -1,5 +1,7 @@
 #nullable disable
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using PCExpansion.Presentation.Workroom;
 using PCExpansion.Logic.Workroom;
 using TMPro;
@@ -14,7 +16,10 @@ internal sealed class WorkroomPanels : IDisposable
     private readonly WorkroomDriver owner;
     private readonly WorkroomUiState uiState;
     private readonly WorkroomUiContext uiContext;
-    internal WorkroomPanels(WorkroomDriver owner) { this.owner = owner; uiState = owner.UiState; uiContext = owner.UiContext; }
+    internal WorkroomPanels(WorkroomDriver owner)
+    {
+        this.owner = owner; uiState = owner.UiState; uiContext = owner.UiContext;
+    }
     internal enum Kind { Storage, Components, Motherboard, Case }
     internal static PlacementSurface PlacementSurfaceFor(Kind kind) => kind switch {
         Kind.Components => PlacementSurface.Components, Kind.Motherboard => PlacementSurface.Motherboard,
@@ -33,7 +38,7 @@ internal sealed class WorkroomPanels : IDisposable
     private bool titleDragging, pointerOwned, placed;
     private int pointerFrame = -1, neutralFrames, escapeFrame = -1;
     private Vector2 pressed, panelStart, storagePosition;
-    private bool outsidePressed;
+    private bool outsidePressed, roomPanelsActive;
     private Vector2 outsideStart;
 
     internal bool BlocksInput => state.BlocksInput || service?.Visible == true;
@@ -59,24 +64,68 @@ internal sealed class WorkroomPanels : IDisposable
         return storageIndex >= 0 ? 0 : -1;
     }
     private bool ComponentInFront(Vector2 point) => FrontGroup(point) is 1 or 3;
-    internal string HitAssembly(Vector2 point) => (WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState)) ? null : FrontGroup(point) switch
+    // Geometry stays live. Only slot decisions for this drag and logical hit are reused.
+    private (WorkroomStorageState.Record Source, WorkroomAssemblyWindow Window, WorkroomAssemblySlotUi Direct,
+        long Epoch, long Revision, long Interaction, long Layout, long Generation, IReadOnlyList<ComponentCatalog.Model> Models, bool Ready, bool Repair) hover;
+    private readonly Dictionary<WorkroomAssemblySlotUi, string> hoverDecisions = new();
+
+    internal (string Slot, bool Fits, bool Repair) ResolveAssembly(Vector2 point, WorkroomStorageState.Record source)
     {
-        1 => components.HitSlot(point),
-        2 => machines.HitSlot(point),
-        _ => null
-    };
-    internal string ResolveAssembly(Vector2 point, WorkroomItemCodec.Snapshot item)
-    {
-        if ((WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState))) { uiState.PreviewSlot = null; return null; }
-        var direct = HitAssembly(point);
-        var target = direct ?? (FrontGroup(point) switch
+        var front = WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState) ? -1 : FrontGroup(point);
+        var window = front switch { 1 => components.TopAt(point), 2 => machines.TopAt(point), _ => null };
+        var direct = front switch { 1 => components.SlotAt(window, point), 2 => machines.SlotAt(window, point), _ => null };
+        if (window == null || direct == null && (!window.HitBody(point) || front == 1 && components.Recycling.Open))
         {
-            1 => components.ResolveBody(point, item),
-            2 => machines.ResolveBody(point, item),
-            _ => null
-        });
-        uiState.PreviewSlot = target != null && WorkroomComponentAssembly.Accepts(target, item, uiState.Driver.Storage.State.FindSlot) ? target : null;
-        return target;
+            ResetAssemblyHover();
+            return (null, false, false);
+        }
+        var state = owner.Storage.State;
+        var routeBody = front == 1 && (direct == null || direct.Target == WorkroomComponentAssembly.EntryBoard);
+        var ready = !routeBody || uiState.Ready(state.Epoch) && !owner.Placement.Pending;
+        var repair = window.Picker.RepairSelection;
+        var key = (source, window, direct, state.Epoch, state.Revision, uiState.InteractionVersion,
+            uiState.SlotLayoutVersion, owner.Placement.Generation, ComponentCatalog.Models, ready, repair);
+        if (key != hover)
+        {
+            hoverDecisions.Clear();
+            hover = key;
+        }
+
+        var target = direct;
+        var fits = direct != null && HoverRefusal(direct).Length == 0;
+        if (direct == null)
+        {
+            var visible = front == 1 ? components.ExposedSlots(window) : machines.ExposedSlots(window);
+            foreach (var candidate in visible)
+            {
+                if (uiState.At(candidate.Slot) != null) continue;
+                var refusal = HoverRefusal(candidate);
+                if (refusal.Length == 0) { target = candidate; fits = true; break; }
+                // Keep an exposed CPU socket as a drop target so Stage can explain a platform mismatch.
+                if (refusal == "platform_mismatch") target = candidate;
+            }
+        }
+        uiState.PreviewSlot = fits ? target.Target : null;
+        return (target?.Target, fits, repair);
+    }
+
+    private string HoverRefusal(WorkroomAssemblySlotUi slot)
+    {
+        // Returning the previous body to a shop grid depends on its live native locks.
+        // Share this result between highlight and ghost for this pointer sample only.
+        if (slot.Target == WorkroomComponentAssembly.EntryBoard)
+            return owner.Placement.CanRouteBody(hover.Source) ? "" : "incompatible";
+        if (hoverDecisions.TryGetValue(slot, out var refusal)) return refusal;
+        refusal = owner.Placement.HoverRefusal(slot.Target, hover.Source.Item, hover.Repair);
+        hoverDecisions.Add(slot, refusal);
+        return refusal;
+    }
+
+    private void ResetAssemblyHover()
+    {
+        hover = default;
+        hoverDecisions.Clear();
+        uiState.PreviewSlot = null;
     }
     internal WorkroomStorageState.Record HoveredAssembly(Vector2 point) => (WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState)) ? null : FrontGroup(point) switch
     {
@@ -132,36 +181,48 @@ internal sealed class WorkroomPanels : IDisposable
     internal bool HitStorage(Vector2 point) => !(WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState)) && StorageOpen && FrontGroup(point) == 0 && storage.Hit(point);
     internal bool HitRecycling(Vector2 point) => !(WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState)) && FrontGroup(point) == 3 && recycling.HitDrop(point);
     internal bool AddRecycling(System.Collections.Generic.IReadOnlyList<string> ids, long epoch) => recycling?.Add(ids, epoch) ?? false;
+    private WorkroomDragPreview activeRoomPreview;
+    private bool previewRequested;
+
+    internal void ClearRoomPreview()
+    {
+        ResetAssemblyHover();
+        activeRoomPreview?.Hide();
+        activeRoomPreview = null;
+        previewRequested = false;
+    }
+
+    internal void FinishRoomPreviewFrame()
+    {
+        if (!previewRequested && (activeRoomPreview != null || hover.Source != null || uiState.PreviewSlot != null)) ClearRoomPreview();
+        previewRequested = false;
+    }
+
+    private WorkroomDragPreview PreviewAt(Vector2 point)
+    {
+        var front = FrontGroup(point);
+        if (front == 3) return recycling.Preview;
+        if (MachinesOpen && (front == 2 || !ComponentsOpen && front != 0)) return machines.Preview;
+        if (ComponentsOpen && front != 0) return components.Preview;
+        return StorageOpen ? storage.RoomPreview : null;
+    }
+
     internal void RoomPreview(Sprite sprite, Vector2 position, Vector2 size, Color color,
         int orientation, bool flipped, bool visible)
     {
-        if (!visible || (WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState)))
+        if (!visible || WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState))
         {
-            uiState.PreviewSlot = null;
-            storage?.Cancel(); components?.CancelPreview(); machines?.CancelPreview(); recycling?.CancelPreview(); return;
+            ClearRoomPreview();
+            return;
         }
-        var front = FrontGroup(Input.mousePosition);
-        if (front == 3)
+        var next = UiElements.Alive(sprite) ? PreviewAt(Input.mousePosition) : null;
+        if (!ReferenceEquals(activeRoomPreview, next))
         {
-            storage.Cancel(); components.CancelPreview(); machines.CancelPreview();
-            recycling.RoomPreview(sprite, position, size, color, orientation, flipped, visible); return;
+            activeRoomPreview?.Hide();
+            activeRoomPreview = next;
         }
-        recycling?.CancelPreview();
-        if (MachinesOpen && (front == 2 || (!ComponentsOpen && front != 0)))
-        {
-            storage.Cancel(); components.CancelPreview();
-            machines.RoomPreview(sprite, position, size, color, orientation, flipped, visible);
-        }
-        else if (ComponentsOpen && front != 0)
-        {
-            storage.Cancel(); machines.CancelPreview();
-            components.RoomPreview(sprite, position, size, color, orientation, flipped, visible);
-        }
-        else if (StorageOpen)
-        {
-            components.CancelPreview(); machines.CancelPreview();
-            storage.RoomPreview(sprite, position, size, color, orientation, flipped, visible);
-        }
+        next?.Show(sprite, position, size, color, orientation, flipped);
+        previewRequested = true;
     }
 
     internal static string Name(Kind kind) => LanguageText.Get("workroom.layout." + kind.ToString().ToLowerInvariant());
@@ -180,7 +241,8 @@ internal sealed class WorkroomPanels : IDisposable
             var wasOpen = ComponentsOpen;
             storage.Blur();
             storage.CloseFilters();
-            components.Show(); canvas.gameObject.SetActive(true);
+            canvas.gameObject.SetActive(true);
+            components.Show();
             if (!wasOpen) owner.RoomAudio.Play("component_open");
             return;
         }
@@ -191,8 +253,8 @@ internal sealed class WorkroomPanels : IDisposable
             var wasOpen = machines.IsOpen(family);
             storage.Blur();
             storage.CloseFilters();
-            machines.Show(family);
             canvas.gameObject.SetActive(true);
+            machines.Show(family);
             if (!wasOpen) owner.RoomAudio.Play(kind == Kind.Motherboard ? "motherboard_open" : "case_open");
             return;
         }
@@ -329,6 +391,13 @@ internal sealed class WorkroomPanels : IDisposable
     internal void Render(bool inRoom, bool stable, Rect viewport, bool roomDragging)
     {
         if (!UiElements.Alive(canvas)) return;
+        if (inRoom && stable) roomPanelsActive = true;
+        else if (roomPanelsActive || ComponentsOpen || MachinesOpen || recycling.Open)
+        {
+            components.Close();
+            machines.Close();
+            roomPanelsActive = false;
+        }
         if (service?.Visible == true)
         {
             if (stable)
@@ -342,6 +411,17 @@ internal sealed class WorkroomPanels : IDisposable
             }
             service.Close();
         }
+        if (!PreviewOpen)
+        {
+            // A hidden canvas can still own the release of an earlier gesture.
+            if (pointerOwned) SamplePointer();
+            if (uiState.PressTracked || uiState.ClickedSlot != null) WorkroomAssemblySlotUi.SamplePointer(uiState);
+            if (state.BlocksInput) state.Tick(inRoom, stable, false, WorkroomNativeContext.InputNeutral());
+            var releasing = OwnsTextInput || state.BlocksInput;
+            if (canvas.gameObject.activeSelf != releasing) canvas.gameObject.SetActive(releasing);
+            uiState.Highlight.UpdateNative(stable && !inRoom);
+            return;
+        }
         WorkroomAssemblySlotUi.SamplePointer(uiState);
         SamplePointer();
         storage.UpdateInput(!roomDragging && !(WorkroomAutoFillUi.OwnsInput(uiState) || WorkroomPickerUi.OwnsInput(uiState)) && (!Input.GetMouseButtonDown(0) || FrontGroup(Input.mousePosition) == 0));
@@ -350,8 +430,7 @@ internal sealed class WorkroomPanels : IDisposable
         var escape = OwnsEscape && !roomDragging && !storage.Composing && !WorkroomPickerUi.Composing(uiState) && Input.GetKeyDown(KeyCode.Escape);
         if (escape) escapeFrame = Time.frameCount;
         if (escape && (WorkroomPickerUi.CloseTop(uiState) || WorkroomAutoFillUi.CloseActive(uiState) || storage.CloseFilters())) escape = false;
-        if (!inRoom || !stable) { components.Close(); machines.Close(); recycling.Close(); }
-        else if (escape) CloseTop();
+        if (inRoom && stable && escape) CloseTop();
         state.Tick(inRoom, stable, escape && !inRoom, WorkroomNativeContext.InputNeutral());
         if (wasOpen && !state.IsOpen)
         {
@@ -441,16 +520,16 @@ internal sealed class WorkroomPanels : IDisposable
         placed = true;
     }
 
-    internal void EnsureOverlay()
+    internal void EnsureOverlay(LetterboxCanvasBatch batch = null)
     {
         WorkroomView.Overlay(canvas);
-        storage?.EnsureOverlay();
+        storage?.EnsureOverlay(batch);
     }
     internal Canvas Canvas => canvas;
 
     public void Dispose()
     {
-        uiState.PreviewSlot = null;
+        ResetAssemblyHover();
         titleDragging = pointerOwned = outsidePressed = false;
         pointerFrame = escapeFrame = -1;
         neutralFrames = 0;
@@ -475,6 +554,8 @@ internal sealed class WorkroomPanels : IDisposable
                 UiElements.Destroy(canvas);
             }
             canvas = null;
+            activeRoomPreview = null;
+            previewRequested = false;
             reference = face = header = closeButton = footer = null;
             title = context = null;
             state.Reset();

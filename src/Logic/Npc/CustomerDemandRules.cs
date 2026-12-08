@@ -19,10 +19,11 @@ internal sealed class HardwareRequirement
     internal bool Matches(BenchmarkHardware part) => Valid && part.Kind == Kind &&
         (Mode == HardwareRequirementMode.ExactModel ? part.ModelId == ModelId && part.Tier == Tier : part.Tier >= Tier);
 }
-internal enum DemandRefusal { None, InvalidDemand, AlgorithmMismatch, UnavailableMachine, BelowScore, HardwareMismatch }
+internal enum DemandRefusal { None, InvalidDemand, AlgorithmMismatch, UnavailableMachine, BelowScore, HardwareMismatch, MissingWorkload }
 // Immutable generated demand. Persist it once per visit; never regenerate it on load.
 internal sealed class ComputerDemand
 {
+    internal BenchmarkWorkload Workload { get; init; }
     internal readonly string VisitId, Faction;
     internal readonly int RequiredTier;
     internal readonly int MinimumScore, AlgorithmVersion, PremiumBasisPoints;
@@ -38,7 +39,7 @@ internal sealed class ComputerDemand
     internal bool Valid => !string.IsNullOrWhiteSpace(VisitId) && AlgorithmVersion > 0 &&
         Requirements.All(requirement => requirement.Valid) &&
         Requirements.Select(requirement => requirement.Kind).Distinct(StringComparer.Ordinal).Count() == Requirements.Count &&
-        (Procurement ? PremiumBasisPoints == 3000 + Requirements.Count * 1000 :
+        (Procurement ? Workload == BenchmarkWorkload.Overall && PremiumBasisPoints == 3000 + Requirements.Count * 1000 :
             MinimumScore > 0 && PremiumBasisPoints >= 0 && PremiumBasisPoints <= BenchmarkCandidateV1.MaximumPremiumBasisPoints &&
             (Requirements.Count > 0 || PremiumBasisPoints == 0)) &&
         (RequiredTier == 0 ? Faction == FactionCommerceRules.Lower :
@@ -48,7 +49,7 @@ internal sealed class ComputerDemand
 internal static class CustomerDemandRules
 {
     internal static DemandRefusal Accepts(ComputerDemand demand, BenchmarkConfiguration configuration)
-        => AcceptsReport(demand, new BenchmarkReport(ComputerBenchmark.Evaluate(configuration), configuration.Hardware));
+        => AcceptsReport(demand, new BenchmarkReport(ComputerBenchmark.EvaluateNew(configuration), configuration.Hardware));
 
     internal static DemandRefusal AcceptsReport(ComputerDemand demand, BenchmarkReport report)
     {
@@ -56,7 +57,9 @@ internal static class CustomerDemandRules
         var result = report.Result;
         if (!demand.Procurement && demand.AlgorithmVersion != result.AlgorithmVersion) return DemandRefusal.AlgorithmMismatch;
         if (!result.Available) return DemandRefusal.UnavailableMachine;
-        if (!demand.Procurement && result.Score < demand.MinimumScore) return DemandRefusal.BelowScore;
+        var score = result.ScoreFor(demand.Workload);
+        if (!score.HasValue) return DemandRefusal.MissingWorkload;
+        if (!demand.Procurement && score.Value < demand.MinimumScore) return DemandRefusal.BelowScore;
         if (!demand.Requirements.All(requirement => report.Hardware.Any(requirement.Matches))) return DemandRefusal.HardwareMismatch;
         return DemandRefusal.None;
     }

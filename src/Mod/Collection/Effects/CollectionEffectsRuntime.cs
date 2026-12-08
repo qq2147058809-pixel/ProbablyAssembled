@@ -142,7 +142,7 @@ internal sealed class CollectionEffectsRuntime
         owner = null; writer = null; run = ""; slot = 0; epoch = -1;
         facts = null; collectionRevision = -1; Sale = null;
         // Publish unavailable before optional native call cleanup. A failing
-        // StopCall leaves its exact phone/graph references inside Phone.
+        // StopCall keeps the exact original resources until cleanup or a new storage epoch.
         var failures = new List<Exception>();
         try { Unavailable(); } catch (Exception error) { failures.Add(error); }
         try { Phone.ResetSession(); } catch (Exception error) { failures.Add(error); }

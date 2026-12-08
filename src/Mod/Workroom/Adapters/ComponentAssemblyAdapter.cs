@@ -85,7 +85,9 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
         var input = new ComponentAssemblyInput(context.Mode, key, source != null, whole,
             source != null && CollectionProtection.Contains(source), broken, existing != null,
             source?.Count ?? 0, source?.Nodes.Count ?? 0, node?.SlotItems.Count ?? 0, tier, node?.UniqueId ?? 0,
-            source?.Value ?? 0, residual, baseline, node?.DamageSeed, parts, WorkroomComponentTemplates.Prices);
+            source?.Value ?? 0, residual, baseline, node?.DamageSeed, parts, WorkroomComponentTemplates.Prices,
+            ComponentCatalog.Find(source?.Identifier)?.Model, node == null || existing != null ? null :
+                WorkroomComponentParts.ReadFactorySplit(node, baseline));
         var facts = new Facts(context, input, records);
         return SourcesCurrent(facts) ? facts : null;
     }
@@ -144,7 +146,7 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
             else
                 foreach (var part in plan.CreatedParts)
                     rows.Add(WorkroomComponentTemplates.Text("split_row",
-                        WorkroomComponentParts.PartName(WorkroomComponentTemplates.Definition(part.Definition.Identifier)),
+                        WorkroomComponentParts.PartName(WorkroomComponentTemplates.Definition(part.Definition.Identifier), part.Broken),
                         Text(part.Broken ? "broken" : "intact"), part.Broken ? ComponentAssembly.BrokenValue(part.Intact) : part.Intact));
             header = WorkroomComponentTemplates.Text("split_header", rows.Count, plan.Value);
         }
@@ -157,14 +159,17 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
                 var hasCore = inputs.Any(part => family.Key == "ram" ? part.Kind == "memory" : family.PerformanceKind(part.Kind));
                 var tier = hasCore ? ComponentAssembly.EffectiveTier(inputs) : 0;
                 var configuration = tier == 0 ? "—" : tier.ToString();
-                var quote = family.Key == "gpu" && plan.Allowed
+                var configuredGpu = family.Key == "gpu" && plan.ProductIdentifier.Length != 0;
+                var quote = configuredGpu
                     ? ComponentAssembly.GraphicsQuote(inputs) : ComponentAssembly.Value(inputs);
                 summary = family.Key == "psu" ? WorkroomComponentTemplates.Text("assembly_power_summary", inputs.Count,
                     family.Kinds.Sum(family.MinCount), quote, configuration) :
                     WorkroomPanelSkin.Text("component_summary", inputs.Count, family.Kinds.Sum(family.MinCount),
                         quote, configuration);
                 capacity = WorkroomComponentParts.CapacityText(value.Sources.Select(record => record.Item));
-                header = WorkroomPanelSkin.Text("summary");
+                header = configuredGpu
+                    ? ComponentItemText.Name(ComponentCatalog.Find(plan.ProductIdentifier)!)
+                    : WorkroomPanelSkin.Text("summary");
             }
         }
         var labels = new RepairLabels(WorkroomPanelSkin.Text("object"), WorkroomPanelSkin.Text("materials"),
@@ -278,6 +283,8 @@ internal sealed class ComponentAssemblyAdapter : IComponentAssemblyAdapter
             }
             if (!current()) return null;
             var result = candidate.Root;
+            if (result.IsTag(WorkroomComponentParts.FactorySplitTag))
+                result.DisableTag(WorkroomComponentParts.FactorySplitTag, false);
             result.EnableTag(WorkroomComponentParts.CompositionTag, false);
             result.state.GetTag(WorkroomComponentParts.CompositionTag).SetString(ItemSnapshotCodec.Encode(parts));
             WorkroomComponentParts.EnsureSeed(result, WorkroomComponentTemplates.Definition(parts[0].Identifier).Family.Key);

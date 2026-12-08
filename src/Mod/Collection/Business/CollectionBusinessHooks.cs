@@ -79,10 +79,12 @@ internal static class CollectionBusinessHooks
         {
             __state = null;
             if (!(NativeSaveHooks.Active?.Current(__instance) == true)) return true;
-            var owner = WorkroomDriver.Current?.CollectionBusiness;
-            if (owner == null) return true;
+            var driver = WorkroomDriver.Current;
+            if (driver?.CollectionBusiness is not { } owner) return true;
+            // SessionReady can stop this driver while the native store remains live.
+            if (driver.SessionAdmissionFailure != null && !driver.Enabled) return true;
             try {
-                var stories=WorkroomDriver.Current?.NpcStories;
+                var stories = driver.NpcStories;
                 if (stories != null && !stories.BeforeTrade(__instance,__instance.currentClientInstance?.GetClientBlueprint())) return false;
                 return owner.BeginTrade(__instance, __originalMethod, out __state);
             }

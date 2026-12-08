@@ -8,12 +8,27 @@ namespace PCExpansion;
 /// <summary>Read native tooltip content once; use snapshot facts only when fallback is requested.</summary>
 internal static class WorkroomItemInformation
 {
+    private static string? previewMachine;
+
+    internal static PixelWindow? PreviewWindow(GameItem item, GameSlotInventory power, GameGridInventory modules)
+    {
+        if (item.identifier != previewMachine) return null;
+        // Native decoding and tooltips locate these two inventories by their position in the window.
+        var window = MachineHelper.CreateMachineryWindow(false, MachineHelper.PowerPanel(power),
+            MachineHelper.Panel(LanguageText.Get("production.service.modules"), modules, "module"));
+        window.SetTitle(item.name);
+        return window;
+    }
+
     internal static ItemInformationPresentation.Content ReadNative(WorkroomItemCodec.Snapshot snapshot)
     {
         WorkroomItemCodec.Candidate? candidate = null;
         try
         {
-            candidate = WorkroomItemCodec.Restore(snapshot);
+            var previous = previewMachine;
+            previewMachine = BatchServiceWorkroomHost.IsMachine(snapshot.Identifier) ? snapshot.Identifier : null;
+            try { candidate = WorkroomItemCodec.Restore(snapshot); }
+            finally { previewMachine = previous; }
             var element = candidate.Root.As<GameItemElement>()
                 ?? throw new InvalidOperationException("物品不支持原版信息接口。");
             var basic = element.GetTooltip();
@@ -44,6 +59,12 @@ internal static class WorkroomItemInformation
             LongDescription = ScalarText(root, "longDescription"),
             Flavor = ScalarText(root, "flavorText"),
         };
+        PresentCustomDescription(item, root, facts);
+        if (GalleryCatalog.IsItem(item.Identifier))
+        {
+            facts.TypeMarkup = "[" + ItemInformationPresentation.Escape(LanguageText.Get("workroom.storage.category.gallery")) + "]";
+            return ItemInformationPresentation.FromFacts(facts);
+        }
         // Add the collection display category, then read the unchanged native type list.
         try
         {
@@ -67,6 +88,36 @@ internal static class WorkroomItemInformation
         catch (Exception ex) { Core.Debug("读取储存物品分类提示：" + ex.Message); }
         if (item.Broken) facts.BrokenText = WorkroomStorage.Text("broken");
         return ItemInformationPresentation.FromFacts(facts);
+    }
+
+    internal static void PresentCustomDescription(WorkroomItemCodec.Snapshot item, WorkroomItemCodec.Node? root,
+        ItemInformationPresentation.Facts facts)
+    {
+        var galleryModel = GalleryCatalog.Find(item.Identifier);
+        if (galleryModel != null || item.Identifier == GalleryCatalog.BoxId)
+        {
+            facts.ShortDescription = facts.LongDescription = GalleryItemDefinitions.Description(galleryModel);
+            facts.GalleryItem = true;
+            facts.SealedGalleryBox = galleryModel == null;
+            facts.Flavor = "";
+        }
+        else if (ComponentCatalog.Find(item.Identifier) is { } spec)
+        {
+            var description = ComponentItemText.Description(spec);
+            facts.ShortDescription = facts.LongDescription = root?.Machine is { } machine
+                ? WorkroomMachineAssembly.AssembledDescription(description, machine, WorkroomMachineAssembly.Assess(machine))
+                : ComponentItemText.WithDetails(description, spec, root?.Composition);
+            facts.Flavor = ComponentItemText.Flavor(spec);
+        }
+        else if (WorkroomComponentTemplates.TryPart(item.Identifier, out _, out _, out _))
+        {
+            var definition = WorkroomComponentTemplates.Definition(item.Identifier);
+            facts.ShortDescription = facts.LongDescription = WorkroomComponentParts.PartDescription(definition,
+                item.Identifier.EndsWith("_broken", StringComparison.Ordinal), root?.Part?.Intact);
+            facts.Flavor = WorkroomComponentParts.PartFlavor(item.Identifier);
+        }
+        else if (!SpecialHardwareText.TrySnapshot(item, facts)) return;
+        facts.HardwareDescription = true;
     }
 
     private static string ScalarText(WorkroomItemCodec.Node? root, string name) =>

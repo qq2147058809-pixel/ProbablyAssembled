@@ -26,14 +26,33 @@ internal sealed partial class ServerRoomRuntime
     private void InitializeMarket()
     {
         if (!adapter.Enabled || initializationFailed || executing || operation != null || !OwnerCurrent() || error != null ||
-            NightPending || document == null || document.Market.Initialized || !adapter.DayAvailable) return;
+            NightPending || document == null) return;
+        int today;
+        try { if (!adapter.DayAvailable) return; today = adapter.Day; }
+        catch (Exception failure)
+        {
+            LastFailure = failure; nightError = failure.Message;
+            adapter.Report("market-day", failure);
+            return;
+        }
+        if (document.Market.Initialized)
+        {
+            if (document.Market.QuoteDay == today) { nightError = null; return; }
+            if (document.Market.QuoteDay > today) return;
+        }
         var completed = Run(source =>
         {
-            var day = adapter.Day; var boom = adapter.MarketEvent();
-            var next = ServerRoomState.Advance(source);
-            next.Market = ServerRoomMarket.Initialize(source.Market, source.Run, source.Slot, day, boom.Active, boom.Identity);
-            next.Network = ServerRoomNetworkModel.Initialize(day, source.Run, source.Slot,
-                ServerRoomState.CompletedStages(source) >= 1);
+            var boom = adapter.MarketEvent();
+            var market = ServerRoomMarket.Advance(source.Market, source.Run, source.Slot, today, boom.Active, boom.Identity);
+            ServerRoomState.Document next;
+            if (source.Market.Initialized)
+                next = ServerRoomEconomy.AdvanceCalendar(source, market, out _);
+            else
+            {
+                next = ServerRoomState.Advance(source);
+                next.Market = market;
+                next.Network = ServerRoomNetworkModel.Initialize(today, source.Run, source.Slot, ServerRoomState.CompletedStages(source) >= 1);
+            }
             ServerRoomState.Validate(next);
             return new PreparedChange(new ServerRoomState.Change(next, 0));
         }, false);
@@ -46,12 +65,13 @@ internal sealed partial class ServerRoomRuntime
     internal bool BeforeSleep()
     {
         if (!adapter.Enabled || sleepRequested || night != null || AssetPending ||
-            !OwnerCurrent() || error != null || nightError != null)
+            !OwnerCurrent() || error != null)
         { adapter.SleepRejected("night-pending"); return false; }
-        sleepRequested = true;
         try
         {
-            if (!ValidateCurrent() || document == null || !document.Market.Initialized || !adapter.DayAvailable ||
+            InitializeMarket();
+            sleepRequested = true;
+            if (nightError != null || !ValidateCurrent() || document == null || !document.Market.Initialized || !adapter.DayAvailable ||
                 document.Market.QuoteDay != adapter.Day || !adapter.AssetsReadyForSleep())
             {
                 sleepRequested = false; adapter.SleepRejected("assets-or-market-not-ready"); return false;

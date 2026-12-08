@@ -32,7 +32,7 @@ internal sealed class WorkroomStorageUi
     }
     private readonly Row[] rows = new Row[5];
     private readonly List<GameObject> filterHeadings = new();
-    private readonly GameObject body, face, ghostRoot, filterLayer, filterPopup, clearFilters;
+    private readonly GameObject body, face, filterLayer, filterPopup, clearFilters;
     private int filterGroup = -1; // -1: comprehensive; 0: category; 1: condition; 2: type; 3: assembly.
     private readonly TextMeshProUGUI summary, page, empty;
     private readonly TextMeshProUGUI[] headings = new TextMeshProUGUI[5];
@@ -43,7 +43,8 @@ internal sealed class WorkroomStorageUi
     private readonly TextMeshProUGUI hint, collectLabel;
     private readonly Button collect, previous, next;
     private readonly Canvas canvas;
-    private readonly Image ghost;
+    private readonly WorkroomDragPreview preview;
+    internal WorkroomDragPreview? RoomPreview => inRoom && body.activeInHierarchy ? preview : null;
     private readonly TMP_InputField search;
     private readonly TextMeshProUGUI searchHint, clearLabel, filterLabel;
     private readonly Button filterButton;
@@ -52,9 +53,7 @@ internal sealed class WorkroomStorageUi
     private readonly TMP_FontAsset font;
     private readonly WorkroomItemInfo information;
     private int offset;
-    private string? clickedCrate;
-    private float crateClickTime;
-    private long crateClickEpoch;
+    private readonly StorageCrateClicks crateClicks = new();
     private bool inRoom;
     private IReadOnlyList<WorkroomStorageCatalog.Group> catalog = Array.Empty<WorkroomStorageCatalog.Group>();
     private readonly WorkroomStorageCatalog.Index catalogIndex = new();
@@ -188,7 +187,7 @@ internal sealed class WorkroomStorageUi
             row.Icon.preserveAspect = true; row.Icon.enabled = false;
             iconGround.raycastTarget = true;
             iconGround.gameObject.AddComponent<ProductionStorageRowDrag>().Bind(owner, () => row.Id, () => row.Epoch,
-                () => body.activeInHierarchy && !popupOwned && !FiltersOpen, row.Icon);
+                () => body.activeInHierarchy && !popupOwned && !FiltersOpen, row.Icon, crateClicks.Cancel);
             row.Label = Label(row.Face.transform, "Item", "", 40, 0, 230, 38, 13, ink);
             row.Label.overflowMode = TextOverflowModes.Ellipsis;
             row.State = WorkroomPanelSkin.Tag(row.Face.transform, "State", "", font, WorkroomPanelSkin.TagKind.Pending);
@@ -214,10 +213,7 @@ internal sealed class WorkroomStorageUi
         UiElements.Place(up, 414, 344, 26, 24); UiElements.Place(down, 496, 344, 26, 24);
         filterLayer.transform.SetAsLastSibling();
         filterLayer.SetActive(false);
-        ghostRoot = UiElements.New("StorageDragPreview", canvas.transform);
-        ghostRoot.SetActive(false);
-        ghost = UiElements.Image(ghostRoot.transform, "ItemIcon", Color.white, false);
-        ghost.preserveAspect = true;
+        preview = new WorkroomDragPreview(canvas.transform, "StorageDragPreview", "ItemIcon", false);
         body.SetActive(false);
     }
 
@@ -226,6 +222,9 @@ internal sealed class WorkroomStorageUi
         if (!body.activeSelf) information.Reopen();
         uiState.ActiveStorage = this;
         Cancel(); inRoom = room; renderedOffset = -1; StyleWindow(); body.SetActive(true); Update();
+#if FORMAL_R04
+        if (!room) StartingGiftClaims.TryClaim(owner);
+#endif
     }
 
     private static void Typography(TextMeshProUGUI label, float size, Color color,
@@ -316,7 +315,7 @@ internal sealed class WorkroomStorageUi
         while (branch != null && branch.parent != parent) branch = branch.parent;
         return branch != null && branch.GetSiblingIndex() > current.face.transform.GetSiblingIndex();
     }
-    internal void EnsureOverlay() => information.EnsureOverlay();
+    internal void EnsureOverlay(LetterboxCanvasBatch? batch = null) => information.EnsureOverlay(batch);
     internal void Release()
     {
         if (ReferenceEquals(uiState.ActiveStorage, this)) uiState.ActiveStorage = null;
@@ -375,22 +374,40 @@ internal sealed class WorkroomStorageUi
         if (!body.activeInHierarchy) return;
         if (Input.GetMouseButtonDown(0) && (!allowFocus || !RectTransformUtility.RectangleContainsScreenPoint(
                 UiElements.Rect(search.gameObject), Input.mousePosition, null))) Blur();
-        if (allowFocus && !FiltersOpen && Input.GetMouseButtonDown(0))
-        {
-            var row = rows.FirstOrDefault(entry => entry.Face.activeInHierarchy &&
-                RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(entry.Face), Input.mousePosition, null) &&
-                !RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(entry.Button), Input.mousePosition, null));
-            var crate = row == null ? null : owner.Storage.State.Find(row.Id);
-            var now = Time.unscaledTime;
-            if (crate?.Item.Identifier != ProductionMaterialCrate.Id) clickedCrate = null;
-            else if (crate.Id == clickedCrate && crateClickEpoch == owner.Storage.State.Epoch &&
-                now - crateClickTime <= (ItemMouseDoubleClickHandler.current?.doubleclickTimeThresholdSeconds ?? .3f))
-            { clickedCrate = null; ProductionMaterialCrate.Open(owner, crate.Id); }
-            else { clickedCrate = crate.Id; crateClickTime = now; crateClickEpoch = owner.Storage.State.Epoch; }
-        }
+        UpdateCrateClicks(allowFocus);
         search.interactable = allowFocus && !FiltersOpen;
         filterButton.interactable = allowFocus && !(global::ItemMouseDragHandler.current?.Native().isDragging ?? false);
         foreach (var chip in chipButtons) chip.interactable = filterButton.interactable;
+    }
+
+    private void UpdateCrateClicks(bool allowed)
+    {
+        if (!allowed || FiltersOpen || popupOwned || Input.GetKeyDown(KeyCode.Escape))
+        { crateClicks.Cancel(); return; }
+        Vector2 point = Input.mousePosition;
+        if (crateClicks.Pending)
+            crateClicks.Move(point, Math.Max(1, EventSystem.current?.pixelDragThreshold ?? 5));
+        var down = Input.GetMouseButtonDown(0);
+        var up = Input.GetMouseButtonUp(0);
+        if (!down && !(up && crateClicks.Pending))
+        {
+            if (crateClicks.Pending && !Input.GetMouseButton(0)) crateClicks.Cancel();
+            return;
+        }
+        var target = UiPointer.Target();
+        var row = target != null && target.transform.IsChildOf(face.transform) ? rows.FirstOrDefault(entry =>
+            entry.Face.activeInHierarchy && RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(entry.Face), point, null) &&
+            !RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(entry.Button), point, null)) : null;
+        var generation = owner.Storage.State.Epoch;
+        var crate = row != null && row.Epoch == generation ? owner.Storage.State.Find(row.Id) : null;
+        if (crate?.Item.Identifier is not (ProductionMaterialCrate.Id or GalleryCatalog.BoxId))
+        { crateClicks.Cancel(); return; }
+        if (down) crateClicks.Press(crate.Id, generation, point);
+        if (!up) return;
+        var interval = ItemMouseDoubleClickHandler.current?.doubleclickTimeThresholdSeconds ?? .3f;
+        if (!crateClicks.Release(crate.Id, generation, Time.unscaledTime, interval)) return;
+        if (crate.Item.Identifier == GalleryCatalog.BoxId) GalleryUnboxing.Open(owner, crate.Id, generation);
+        else ProductionMaterialCrate.Open(owner, crate.Id);
     }
 
     internal void Blur()
@@ -505,14 +522,26 @@ internal sealed class WorkroomStorageUi
         var columns = all ? 6 : group == 0 ? 3 : 1;
         var count = group == 0 ? categories.Length : group == 1 ? conditions.Length : group == 2 ? types.Length : assemblies.Length;
         var width = all ? 508 : group == 0 ? 262 : 130;
-        var height = all ? 218 : 20 + ((count + columns - 1) / columns) * 32 - 4;
+        var conditionTop = 10 + ((categories.Length + 5) / 6) * 32;
+        var typeTop = conditionTop + 36;
+        var assemblyTop = typeTop + 36;
+        var clearTop = assemblyTop + 40;
+        var height = all ? clearTop + 32 : 20 + ((count + columns - 1) / columns) * 32 - 4;
         UiElements.Place(filterPopup, all ? 16 : 16 + group * 94, all ? 120 : 124, width, height);
         clearFilters.SetActive(all);
         foreach (var heading in filterHeadings) heading.SetActive(all);
+        if (all)
+        {
+            UiElements.Place(filterHeadings[0], 10, 8, 86, 26);
+            UiElements.Place(filterHeadings[1], 10, conditionTop, 86, 26);
+            UiElements.Place(filterHeadings[2], 10, typeTop, 86, 26);
+            UiElements.Place(filterHeadings[3], 10, assemblyTop, 86, 26);
+            UiElements.Place(clearFilters, 370, clearTop, 126, 26);
+        }
         LayoutFilterChoices(categoryButtons, all || group == 0, columns, 10, all ? 63 : 78, all ? 100 : 10);
-        LayoutFilterChoices(conditionButtons, all || group == 1, all ? 6 : 1, all ? 74 : 10, all ? 106 : 110, all ? 100 : 10);
-        LayoutFilterChoices(typeButtons, all || group == 2, all ? 6 : 1, all ? 110 : 10, all ? 106 : 110, all ? 100 : 10);
-        LayoutFilterChoices(assemblyButtons, all || group == 3, all ? 6 : 1, all ? 146 : 10, all ? 106 : 110, all ? 100 : 10);
+        LayoutFilterChoices(conditionButtons, all || group == 1, all ? 6 : 1, all ? conditionTop : 10, all ? 106 : 110, all ? 100 : 10);
+        LayoutFilterChoices(typeButtons, all || group == 2, all ? 6 : 1, all ? typeTop : 10, all ? 106 : 110, all ? 100 : 10);
+        LayoutFilterChoices(assemblyButtons, all || group == 3, all ? 6 : 1, all ? assemblyTop : 10, all ? 106 : 110, all ? 100 : 10);
     }
     private static void LayoutFilterChoices(GameObject[] choices, bool visible, int columns, int top, int width, int left = 10)
     {
@@ -560,7 +589,7 @@ internal sealed class WorkroomStorageUi
 
     internal void Update()
     {
-        if (!inRoom) Cancel();
+        if (!inRoom) preview.Hide();
         if (!body.activeInHierarchy) return;
         var state = owner.Storage.State;
         var newLocale = LanguageText.LocaleCode;
@@ -671,10 +700,7 @@ internal sealed class WorkroomStorageUi
 
     private static void SetIcon(Image image, WorkroomItemCodec.Snapshot item)
     {
-        // Collection identity owns its art even for old snapshots whose sprite
-        // path still points to a native template. Never restore an item to draw it.
-        var sprite = CollectionCatalog.Find(item.Identifier) != null
-            ? ItemSprites.Get(item.Identifier) : WorkroomInventoryUi.Icon(item);
+        var sprite = WorkroomInventoryUi.Icon(item);
         var unknown = global::RenderHandler.unknownSprite;
         if (!UiElements.Alive(sprite) || UiElements.Alive(unknown) && sprite!.ReferenceKey() == unknown.ReferenceKey())
         { image.sprite = null; image.enabled = false; return; }
@@ -682,19 +708,6 @@ internal sealed class WorkroomStorageUi
         if (UiElements.Alive(sprite!.texture)) sprite.texture.filterMode = FilterMode.Point;
     }
 
-    internal void Cancel()
-    { if (UiElements.Alive(ghostRoot)) ghostRoot.SetActive(false); }
+    internal void Cancel() { crateClicks.Cancel(); preview?.Hide(); }
 
-    internal void RoomPreview(Sprite? sprite, Vector2 position, Vector2 size, Color color,
-        int orientation, bool flipped, bool visible)
-    {
-        if (!visible || !inRoom || !body.activeInHierarchy || !UiElements.Alive(sprite))
-        { Cancel(); return; }
-        ghost.sprite = sprite; ghost.color = color;
-        var rect = UiElements.Rect(ghostRoot);
-        rect.anchorMin = rect.anchorMax = new Vector2(.5f,.5f); rect.pivot = new Vector2(0,1);
-        rect.sizeDelta = size; rect.anchoredPosition = position;
-        WorkroomItemSprite.Pose(ghost, orientation, flipped, size);
-        ghostRoot.SetActive(true);
-    }
 }

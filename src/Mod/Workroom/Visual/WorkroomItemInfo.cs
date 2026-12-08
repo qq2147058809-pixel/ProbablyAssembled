@@ -226,9 +226,9 @@ internal sealed class WorkroomItemInfo : IDisposable
         cache.Reopen();
         faulted = false;
     }
-    internal void EnsureOverlay()
+    internal void EnsureOverlay(LetterboxCanvasBatch? batch = null)
     {
-        WorkroomNativeContext.ForgetLetterboxCanvases(canvas!, null!, null!);
+        LetterboxCanvasBatch.CollectOrForget(batch, canvas);
         WorkroomView.Overlay(canvas!);
     }
     public void Dispose()

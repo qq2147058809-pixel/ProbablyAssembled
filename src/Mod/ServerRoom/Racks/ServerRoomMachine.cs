@@ -16,7 +16,11 @@ internal static class ServerRoomMachine
     {
         internal readonly ServerRoomMachineCatalog.Model Model;
         internal Definition(ServerRoomMachineCatalog.Model model)
-        { Model = model; BaseValue = model.DoctorBody ? 0 : HardwareEconomyPrices.DedicatedBody(model.Kind, model.Tier); }
+        {
+            Model = model;
+            BaseValue = model.Identifier == ServerRoomMachineCatalog.DoctorProduction ? 20000 :
+                model.DoctorBody ? 0 : HardwareEconomyPrices.DedicatedBody(model.Kind, model.Tier);
+        }
         internal string Identifier => Model.Identifier;
         internal string Kind => Model.Kind;
         internal int Tier => Model.Tier;
@@ -28,7 +32,8 @@ internal static class ServerRoomMachine
     }
     private static readonly IReadOnlyList<Definition> definitions =
         Array.AsReadOnly(ServerRoomMachineCatalog.Ordinary.Select(model => new Definition(model)).ToArray());
-    private static readonly IReadOnlyDictionary<string, Definition> byId = definitions.Concat(
+    internal static Definition Production { get; } = new(ServerRoomMachineCatalog.Production);
+    private static readonly IReadOnlyDictionary<string, Definition> byId = definitions.Append(Production).Concat(
         new[] { ServerRoomMachineCatalog.Doctor, ServerRoomMachineCatalog.Doctor + "_broken" }.Select(identifier =>
         {
             ServerRoomMachineCatalog.TryFind(identifier, out var model); return new Definition(model);
@@ -115,10 +120,10 @@ internal static class ServerRoomMachine
     private static void ValidateComponent(string kind, WorkroomItemCodec.Snapshot item, string machineKind)
     {
         var node = Single(item);
-        var facts = PartFacts(item);
+        var spec = ComponentCatalog.FindSaved(item.Identifier);
+        var facts = DescribePart(item, spec?.Owner.Tag, spec?.Tier ?? 0, true);
         if (!ServerRoomRackRules.ValidComponent(facts, kind, machineKind))
             throw new InvalidOperationException("专用机器只接受对应完整配件，收藏品须完好且支持该插槽。");
-        var spec = ComponentCatalog.Find(item.Identifier);
         if (node.Composition is { } composition)
         {
             if (composition.Count == 0) throw new InvalidOperationException("完整配件的组成为空。");
@@ -129,7 +134,7 @@ internal static class ServerRoomMachine
                     throw new InvalidOperationException("专用机器配件的组成不是叶子件。");
             }
             WorkroomComponentParts.ValidateComposition(composition);
-            if (WorkroomComponentParts.EffectiveTier(composition) != spec!.Tier ||
+            if (WorkroomComponentParts.EffectiveTier(composition) != facts.Tier ||
                 composition.Aggregate(0L, (sum, part) => checked(sum + part.Value)) != item.Value)
                 throw new InvalidOperationException("专用机器配件身份或价格与真实组成不符。");
         }
@@ -138,14 +143,22 @@ internal static class ServerRoomMachine
 
     internal static ServerRoomRackRules.Part PartFacts(WorkroomItemCodec.Snapshot item, bool inspectCondition = true)
     {
+        // New installations and operating assessments need an active model.
+        var spec = ComponentCatalog.Find(item.Identifier);
+        return DescribePart(item, spec?.Owner.Tag, spec?.Tier ?? 0, inspectCondition);
+    }
+
+    private static ServerRoomRackRules.Part DescribePart(WorkroomItemCodec.Snapshot item, string? tag, int tier, bool inspectCondition)
+    {
         var node = item.Nodes.Count == 1 ? item.Nodes[0] : null;
         var profile = CollectionHardwareProfiles.TryComponent(item.Identifier, out var found) ? found : null;
-        var spec = ComponentCatalog.Find(item.Identifier);
-        var tag = spec?.Owner.Tag;
-        var kind = profile?.Kind ?? (tag == ComponentCatalog.GpuTag ? "gpu" : tag == ComponentCatalog.CpuTag ? "cpu" : tag == ComponentCatalog.RamTag ? "ram" : "");
-        return new ServerRoomRackRules.Part(kind, item.Count, item.Nodes.Count, profile?.Tier ?? spec?.Tier ?? 0,
+        var coprocessor = item.Identifier == ServerRoomMiningModel.ArrayCoprocessor;
+        var kind = profile?.Kind ?? (coprocessor || tag == ComponentCatalog.GpuTag ? "gpu" :
+            tag == ComponentCatalog.CpuTag ? "cpu" : tag == ComponentCatalog.RamTag ? "ram" : "");
+        var collection = CollectionCatalog.Find(item.Identifier) != null;
+        return new ServerRoomRackRules.Part(kind, item.Count, item.Nodes.Count, profile?.Tier ?? (coprocessor ? 1 : tier),
             !inspectCondition || IntactComponent(item), node?.Part != null, node?.Machine != null, node?.SlotItems.Count ?? 0,
-            node != null && HasAssemblyTag(node), CollectionCatalog.Find(item.Identifier) != null, node?.Composition != null);
+            node != null && HasAssemblyTag(node), collection, node?.Composition != null, !collection && !coprocessor);
     }
     internal static long Value(WorkroomMachineAssembly.MachineInfo info)
     {
@@ -155,6 +168,9 @@ internal static class ServerRoomMachine
             ? throw new InvalidOperationException("专用机器配件保存价值无效。") : part.Item.Value));
     }
 
+    internal static long SaleValue(WorkroomMachineAssembly.MachineInfo info) =>
+        ServerRoomRackRules.Value(info.Body.Value, info.Parts.Select(part => WorkroomMachineAssembly.SaleValue(part.Item)));
+
     private static bool SnapshotBroken(WorkroomItemCodec.Snapshot item) => ItemSnapshotFacts.SnapshotBroken(item) || ComponentCatalog.Find(item.Identifier)?.Broken == true ||
         item.Nodes.Any(node => Active(node.State, ComponentCatalog.BrokenTag) || Active(node.ModifiedState, ComponentCatalog.BrokenTag) ||
             Active(node.State, "BROKEN_MACHINE") || Active(node.ModifiedState, "BROKEN_MACHINE") || node.Part?.Broken == true ||
@@ -163,24 +179,42 @@ internal static class ServerRoomMachine
     internal static bool Broken(WorkroomMachineAssembly.MachineInfo info) =>
         SnapshotBroken(info.Body) || info.Parts.Any(part => SnapshotBroken(part.Item));
 
-    internal static List<CaseEconomy.PartRecord> Flatten(WorkroomMachineAssembly.MachineInfo info)
+    internal static List<CaseEconomy.PartRecord> Flatten(WorkroomMachineAssembly.MachineInfo info) => FlattenCore(info, false);
+    internal static List<CaseEconomy.PartRecord> FlattenSale(WorkroomMachineAssembly.MachineInfo info) => FlattenCore(info, true);
+
+    private static List<CaseEconomy.PartRecord> FlattenCore(WorkroomMachineAssembly.MachineInfo info, bool sale)
     {
         ValidateInfo(info, info.Body.Identifier, info.Body.Nodes[0].UniqueId);
         return info.Parts.Select(part =>
         {
+            var value = sale ? WorkroomMachineAssembly.SaleValue(part.Item) : part.Item.Value;
             if (CollectionHardwareProfiles.TryComponent(part.Item.Identifier, out var profile))
                 return new CaseEconomy.PartRecord(profile.Kind == "gpu" ? ComponentCatalog.GpuTag : ComponentCatalog.CpuTag,
-                    profile.Tier, SnapshotBroken(part.Item), part.Item.Value);
-            var spec = ComponentCatalog.Find(part.Item.Identifier)!;
+                    profile.Tier, SnapshotBroken(part.Item), value);
+            if (part.Item.Identifier == ServerRoomMiningModel.ArrayCoprocessor)
+                return new CaseEconomy.PartRecord(ServerRoomMiningModel.ArrayCoprocessor, 1, SnapshotBroken(part.Item), value);
+            var spec = ComponentCatalog.FindSaved(part.Item.Identifier)!.Value;
             var tier = part.Item.Nodes[0].Composition is { } composition ? WorkroomComponentParts.EffectiveTier(composition) : spec.Tier;
-            return new CaseEconomy.PartRecord(spec.Owner.Tag, tier, SnapshotBroken(part.Item), part.Item.Value);
+            return new CaseEconomy.PartRecord(spec.Owner.Tag, tier, SnapshotBroken(part.Item), value);
         }).ToList();
     }
 
     internal static ServerRoomRackRules.Assessment Assess(WorkroomMachineAssembly.MachineInfo info)
     {
         ValidateInfo(info, info.Body.Identifier, info.Body.Nodes[0].UniqueId);
-        return ServerRoomRackRules.Assess(info.Kind, IntactComponent(info.Body),
-            info.Parts.Select(part => (part.Kind, IntactComponent(part.Item))));
+        return AssessValidated(info);
     }
+
+    // Use after reading and validating this same machine record.
+    internal static ServerRoomRackRules.Assessment AssessValidated(WorkroomMachineAssembly.MachineInfo info) =>
+        AssessParts(info, PartsAvailable(info));
+
+    // A validated server may still hold a published CPU that is no longer installable.
+    internal static bool PartsAvailable(WorkroomMachineAssembly.MachineInfo? info) =>
+        info == null || ComponentCatalog.AmdEnabled || info.Parts.All(part => part.Kind != "cpu" || PartFacts(part.Item, false).Kind == "cpu");
+
+    internal static ServerRoomRackRules.Assessment AssessParts(WorkroomMachineAssembly.MachineInfo info, bool available) =>
+        ServerRoomRackRules.Assess(info.Kind, IntactComponent(info.Body),
+            info.Parts.Select(part => (part.Item.Identifier == ServerRoomMiningModel.ArrayCoprocessor
+                ? ServerRoomMiningModel.ArrayCoprocessor : part.Kind, IntactComponent(part.Item))), available);
 }

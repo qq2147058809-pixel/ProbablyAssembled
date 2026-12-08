@@ -19,8 +19,9 @@ internal sealed class CrateLootPlanner
         internal readonly string Identifier;
         internal readonly int Tier, Value;
         internal readonly bool Broken;
-        internal Model(string identifier, int tier, bool broken, int value)
-        { Identifier = identifier; Tier = tier; Broken = broken; Value = value; }
+        internal readonly double ModelShare;
+        internal Model(string identifier, int tier, bool broken, int value, double modelShare = 1)
+        { Identifier = identifier; Tier = tier; Broken = broken; Value = value; ModelShare = modelShare; }
     }
     internal sealed class Plan
     {
@@ -87,7 +88,7 @@ internal sealed class CrateLootPlanner
                     var chance = TierChance(tier, model.Tier);
                     if (chance <= 0) continue;
                     list.Add(new Choice(model.Identifier, model.Value,
-                        LootChance * chance * (model.Broken ? BrokenChance : 1 - BrokenChance),
+                        LootChance * chance * (model.Broken ? BrokenChance : 1 - BrokenChance) * model.ModelShare,
                         model.Tier == 5 ? model.Broken ? 1 : 2 : 0));
                 }
                 choices[slot] = list.ToArray();

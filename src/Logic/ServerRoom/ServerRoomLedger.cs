@@ -124,7 +124,7 @@ internal static class ServerRoomLedger
         {
             if (day == null || day.Date <= previous || day.Notices == null ||
                 day.Notices.Any(note => string.IsNullOrWhiteSpace(note) || note.Length > 512) ||
-                day.MiningWatts < 0 || day.MiningWatts > ServerRoomMiningModel.MaxFleetWatts || day.ElectricityFactor < .85m || day.ElectricityFactor > 1.15m ||
+                day.MiningWatts < 0 || day.ElectricityFactor < .85m || day.ElectricityFactor > 1.15m ||
                 day.ProductionFromDay != null && (day.ProductionFromDay < 0 || (long)day.ProductionFromDay + 1 != day.Date) ||
                 day.ProductionFromDay == null && day.MiningWatts != 0 || !NetworkValues(day.NetworkN) || !NetworkValues(day.Difficulty))
                 throw new InvalidOperationException("经营账本日期或状态无效。");

@@ -1,5 +1,6 @@
 using System;
 using Newtonsoft.Json.Linq;
+using PCExpansion.Logic.Benchmark;
 
 namespace PCExpansion;
 
@@ -8,7 +9,10 @@ namespace PCExpansion;
 internal static class MachineSnapshot
 {
     internal static WorkroomItemCodec.Snapshot? Assemble(WorkroomItemCodec.Snapshot source,
-        WorkroomMachineAssembly.MachineInfo info, Func<bool> current)
+        WorkroomMachineAssembly.MachineInfo info, Func<bool> current) => Assemble(source, info, current, null);
+
+    internal static WorkroomItemCodec.Snapshot? Assemble(WorkroomItemCodec.Snapshot source,
+        WorkroomMachineAssembly.MachineInfo info, Func<bool> current, BenchmarkReport? preview)
     {
         if (source.Identifier != info.Body.Identifier || source.Nodes[0].UniqueId != info.Body.Nodes[0].UniqueId)
             throw new InvalidOperationException("机器本体与装配记录身份不一致。");
@@ -19,6 +23,7 @@ internal static class MachineSnapshot
         try
         {
             if (!current()) return null;
+            MachineBenchmarkRecord.RecordNew(info, preview);
             candidate.Root.EnableTag(WorkroomMachineAssembly.Tag, false);
             candidate.Root.state.GetTag(WorkroomMachineAssembly.Tag).SetString(ItemSnapshotCodec.Encode(info));
             WorkroomMachineAssembly.Refresh(candidate.Root);

@@ -16,7 +16,8 @@ internal static class CollectionShops
         client.identifier = MerchantId; client.displayName = Text("name"); client.realName = client.displayName;
         var portrait = SpriteDict.Instance?.GetSprite("wanted3");
         if (portrait != null) ItemSprites.SetPortraitReference(MerchantSpriteKey, portrait);
-        client.spriteName = MerchantSpriteKey; client.clientIntent = StoreClient.ClientIntent.SELL;
+        client.spriteName = MerchantSpriteKey;
+        ConfigureTrade(client);
         var greeting = new Dialogue().SetText(client.displayName, Text("greeting")); greeting.isMainDialog = true;
         greeting.SetStartAction((System.Action)(Action)(() =>
         {
@@ -25,9 +26,17 @@ internal static class CollectionShops
             { var store = NativeGameAccess.ExistingStore; if (store != null) owner.ClientStarted(store); }
         }));
         client.mainDialogue = greeting; client.repeatDialogue = greeting;
-        client.isIntroduced = true; client.isMainDialogueStarted = false;
+        client.isIntroduced = false; client.isMainDialogueStarted = false;
         return client;
     }
+    internal static void ConfigureTrade(StoreClient client)
+    {
+        client.clientIntent = StoreClient.ClientIntent.SELL;
+        client.isBargainAvailable = true;
+        client.isMultiBuyDisabled = false;
+        client.isOfferWholesale = false;
+    }
+
     private static string Text(string key) => LanguageText.Get("collection.shops." + key);
     [HarmonyPatch(typeof(SpriteDict), nameof(SpriteDict.GetSprite), new[] { typeof(string) })]
     private static class Portrait

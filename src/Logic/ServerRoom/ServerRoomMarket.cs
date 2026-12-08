@@ -83,8 +83,8 @@ internal static class ServerRoomMarket
         Validate(source);
         if (!source.Initialized) return Initialize(source, run, slot, day, boomActive, boomIdentity);
         if (source.QuoteDay == day) return Copy(source);
-        if ((long)source.QuoteDay!.Value + 1 != day)
-            throw new InvalidOperationException("行情必须逐日推进，不能回退或补抽未知事件历史。");
+        if (day < source.QuoteDay) throw new InvalidOperationException("行情日期不能回退。");
+        // Only today's event is known after a gap. Draw once from the last actual quote.
         var next = Copy(source);
         next.QuoteDay = day;
         next.RandomState = Context(source.RandomState, run, slot, day, boomActive, boomIdentity);
@@ -140,8 +140,8 @@ internal static class ServerRoomMarket
         for (var i = 0; i < value.History.Count; i++)
         {
             var quote = value.History[i];
-            if (quote == null || quote.Day < 0 || i > 0 && (long)value.History[i - 1].Day + 1 != quote.Day)
-                throw new InvalidOperationException("行情历史日期不连续。");
+            if (quote == null || quote.Day < 0 || i > 0 && value.History[i - 1].Day >= quote.Day)
+                throw new InvalidOperationException("行情历史日期必须递增。");
             ValidatePrices(quote.Prices);
         }
         var last = value.History[value.History.Count - 1];
@@ -192,7 +192,7 @@ internal static class ServerRoomMarket
     private static void AppendHistory(ServerRoomState.MarketState state, int day)
     {
         state.History.Add(new ServerRoomState.Quote { Day = day, Prices = new List<decimal>(state.Prices) });
-        if (state.History.Count > 30) state.History.RemoveAt(0);
+        state.History.RemoveAll(quote => quote.Day < day - 29);
     }
     private static ServerRoomState.MarketState Copy(ServerRoomState.MarketState state) => new()
     {

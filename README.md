@@ -1,11 +1,11 @@
-# PC expansion · 1.5.3
+# PC expansion · 1.5.8
 
 作者 / Author: 阿铭  
 游戏 / Game: Probably Stolen
 
 [Steam 工坊 / Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3829413447)
 
-这里提供深空装机正式版 **1.5.3** 的源码，供阅读和兼容适配参考。正式版支持深空装机 1.4.1.2 存档，以及 Probably Stolen 正式版 0.46D 和 Steam open_beta 1.0.0.16。本体内置中文、英文和俄文。切换游戏语言后，请完全退出并重启游戏。
+这里提供深空装机正式版 **1.5.8** 的源码，供阅读和兼容适配参考。正式版支持深空装机 1.4.1.2 存档，以及 Probably Stolen 正式版 0.46D 和 Steam open_beta 1.0.0.16、1.0.1.2。本体内置中文、英文和俄文。切换游戏语言后，请完全退出并重启游戏。
 
 | 路径 | 内容 |
 | --- | --- |
@@ -23,7 +23,7 @@
 
 ## English
 
-This repository contains the **PC expansion 1.5.3** source for reference and compatibility work. The mod supports saves from PC expansion 1.4.1.2, Probably Stolen stable 0.46D, and Steam open_beta 1.0.0.16. Chinese, English, and Russian are built in. Fully exit and restart the game after switching languages.
+This repository contains the **PC expansion 1.5.8** source for reference and compatibility work. The mod supports saves from PC expansion 1.4.1.2, Probably Stolen stable 0.46D, and Steam open_beta versions 1.0.0.16 and 1.0.1.2. Chinese, English, and Russian are built in. Fully exit and restart the game after switching languages.
 
 The snapshot includes the Logic, Presentation, and Mod source layers, localization keys and catalogs, the NPC story structure, project metadata, and the FormalR04 manifest. Install the mod through the Steam Workshop. This snapshot excludes media, binaries, game dependencies, local settings, player data, internal documents, and build, deployment, packaging, and test tools.
 
@@ -31,6 +31,6 @@ Prior written permission from 阿铭 is required to reuse, modify, or adapt this
 
 ## Русский
 
-Репозиторий содержит исходный код PC expansion **1.5.3** для ознакомления и работы над совместимостью. Поддерживаются сохранения PC expansion 1.4.1.2, стабильная версия Probably Stolen 0.46D и Steam open_beta 1.0.0.16. В мод встроены китайский, английский и русский языки. После смены языка полностью закройте и перезапустите игру.
+Репозиторий содержит исходный код PC expansion **1.5.8** для ознакомления и работы над совместимостью. Поддерживаются сохранения PC expansion 1.4.1.2, стабильная версия Probably Stolen 0.46D и версии Steam open_beta 1.0.0.16 и 1.0.1.2. В мод встроены китайский, английский и русский языки. После смены языка полностью закройте и перезапустите игру.
 
 Установить мод можно через мастерскую Steam. Для использования, изменения или адаптации кода требуется предварительное письменное разрешение автора 阿铭. При разрешённом использовании укажите автора, проект PC expansion и ссылку на репозиторий в материалах, доступных игрокам. Полные условия приведены в [LICENSE](LICENSE) и [COPYRIGHT.md](COPYRIGHT.md).

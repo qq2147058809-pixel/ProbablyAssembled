@@ -22,6 +22,7 @@ internal sealed class WorkroomView : IDisposable
     private Canvas noticeCanvas, roomCanvas, blackCanvas;
     private ShopEntrySurface shopSurface;
     private GameObject noticeSpace, roomSpace, shopSpace, hint, retryDeskGrant;
+    private (Rect Notice, int Width, int Height)? fittedSurfaces;
     private GameObject shopCrate;
     private ShopEntryButton shopEntry;
     private GameObject exitEntry, serverEntry, collectionEntry, audioSpeaker;
@@ -371,10 +372,7 @@ internal sealed class WorkroomView : IDisposable
             serviceEscapeFrame = Time.frameCount;
             WindowsHandler.CloseWindow(hosted);
         }
-        // Native camera activation can change independently of canvas conversion.
-        // Observe only this entry's mode while in the shop; stable frames perform no writes or list scans.
-        Fit(noticeSpace, home ? storeViewport : new Rect(0, 0, Screen.width, Screen.height));
-        Fit(roomSpace, new Rect(0, 0, Screen.width, Screen.height));
+        FitSurfaces(home, storeViewport, Screen.width, Screen.height);
         // This exception-only button is a Unity UI action, independent of the
         // ordinary native input gate held by the unfinished physical ticket.
         var retryGrant = home && owner.StoryTransfers.NeedsGrantRetry && WorkroomNativeContext.InventoryTransferAllowed();
@@ -436,11 +434,13 @@ internal sealed class WorkroomView : IDisposable
         if (hint.activeSelf && NativeGameAccess.Clock >= hintUntil) hint.SetActive(false);
     }
 
-    internal void EnsureOverlay()
+    internal void EnsureOverlay(LetterboxCanvasBatch batch = null)
     {
-        WorkroomNativeContext.ForgetLetterboxCanvases(noticeCanvas, roomCanvas, blackCanvas);
-        WorkroomNativeContext.ForgetLetterboxCanvases(panels.Canvas, null, null);
-        foreach (var canvas in new[] { noticeCanvas, roomCanvas, blackCanvas }) Overlay(canvas);
+        LetterboxCanvasBatch.CollectOrForget(batch, noticeCanvas, roomCanvas, blackCanvas);
+        LetterboxCanvasBatch.CollectOrForget(batch, panels.Canvas);
+        Overlay(noticeCanvas);
+        Overlay(roomCanvas);
+        Overlay(blackCanvas);
         roomCanvas.sortingOrder = RoomOrder;
         blackCanvas.sortingOrder = BlackOrder;
         // Keep our cover opaque and first in its own Canvas after UI conversion.
@@ -455,8 +455,8 @@ internal sealed class WorkroomView : IDisposable
             if (backdrop.transform.GetSiblingIndex() != 0) backdrop.transform.SetAsFirstSibling();
         }
         shopSurface.Configure(WorkroomNativeContext.StoreViewport());
-        panels.EnsureOverlay();
-        inventory?.EnsureOverlay();
+        panels.EnsureOverlay(batch);
+        inventory?.EnsureOverlay(batch);
     }
 
     internal static void Overlay(Canvas canvas)
@@ -465,6 +465,19 @@ internal sealed class WorkroomView : IDisposable
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
         canvas.worldCamera = null;
         canvas.overrideSorting = true;
+    }
+
+    private void FitSurfaces(bool home, Rect storeViewport, int width, int height)
+    {
+        var full = new Rect(0, 0, width, height);
+        var notice = home ? storeViewport : full;
+        if (fittedSurfaces is { } previous && previous.Width == width && previous.Height == height)
+        {
+            if (previous.Notice.Equals(notice)) return;
+        }
+        else Fit(roomSpace, full);
+        Fit(noticeSpace, notice);
+        fittedSurfaces = (notice, width, height);
     }
 
     internal static void Fit(GameObject space, Rect viewport)
@@ -569,6 +582,7 @@ internal sealed class WorkroomView : IDisposable
         });
         cleanup.ThrowIfFailed();
         hint = retryDeskGrant = noticeSpace = roomSpace = shopSpace = null;
+        fittedSurfaces = null;
         shopEntry = null;
         shopCrate = exitEntry = serverEntry = collectionEntry = null; roomEntries.Clear(); hintText = null; backdrop = black = null; font = null;
         exitRoom = enterServerRoom = enterCollection = null; roomBuilt = false;

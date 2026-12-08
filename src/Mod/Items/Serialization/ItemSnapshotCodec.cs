@@ -23,6 +23,13 @@ namespace PCExpansion
             ValidateSnapshot(raw);
             return SnapshotFrom(raw);
         }
+        // A private, parsed save record can be converted after its original graph is validated.
+        internal static Snapshot ReadStoredSnapshot(JObject raw, out bool changed)
+        {
+            ValidateSnapshot(raw);
+            changed = CollectionMaterialMigration.NormalizeSnapshot(raw);
+            return SnapshotFrom(raw);
+        }
         internal static JObject WriteSnapshot(Snapshot value)
         {
             return EncodeSnapshot(value);

@@ -54,16 +54,22 @@ internal static class StoryContent
     internal static Content Validate(string json)
     {
         if (json.Length > 1024 * 1024) throw new FormatException("剧情配置超过限制。");
-        var result = ParseShape(json);
         var baseline = Defaults.Value;
+        var result = ReferenceEquals(json, DefaultJson.Value) ? baseline : ParseShape(json);
         if (result.schemaVersion != 1) throw new FormatException("未知剧情配置版本。");
-        ExactKeys(result.texts, baseline.texts.Keys);
-        ExactKeys(result.parameters, baseline.parameters.Keys);
-        ExactKeys(result.smallGraph, baseline.smallGraph.Keys);
+        var external = !ReferenceEquals(result, baseline);
+        if (external)
+        {
+            ExactKeys(result.texts, baseline.texts.Keys);
+            ExactKeys(result.parameters, baseline.parameters.Keys);
+            ExactKeys(result.smallGraph, baseline.smallGraph.Keys);
+        }
         foreach (var entry in result.texts)
         {
-            if (string.IsNullOrWhiteSpace(entry.Value) || entry.Value.Length > 8192 || entry.Value.Contains('\0') || entry.Value.Contains('\uFFFD') ||
-                !TextTemplate.Arguments(entry.Value).SetEquals(TextTemplate.Arguments(baseline.texts[entry.Key])))
+            if (string.IsNullOrWhiteSpace(entry.Value) || entry.Value.Length > 8192 || entry.Value.Contains('\0') || entry.Value.Contains('\uFFFD'))
+                throw new FormatException("剧情文本或模板参数无效：" + entry.Key);
+            var arguments = TextTemplate.Arguments(entry.Value);
+            if (external && !arguments.SetEquals(TextTemplate.Arguments(baseline.texts[entry.Key])))
                 throw new FormatException("剧情文本或模板参数无效：" + entry.Key);
         }
         foreach (var entry in result.parameters)

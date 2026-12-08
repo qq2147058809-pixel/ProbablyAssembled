@@ -24,11 +24,14 @@ internal sealed class WorkroomInputLease
     private readonly HashSet<UiReference> shopWindows = new(), shopInventories = new(), shopFixtures = new();
     private long refreshAt, discoverAt, interactionNoticeAt;
     internal bool LeaseHeld => capturedEvents != null || controls.Held || hitTargets.Held;
-    internal bool SameStore() => capturedStore != null && OwnedUiCleanup.IsAlive(capturedEntry) &&
-        PlayerStore.IsInstanceExist() && NativeGameAccess.ExistingStore != null &&
-        NativeGameAccess.ExistingStore.ReferenceKey() == capturedStore.ReferenceKey() && NativeGameAccess.ExistingStore.runID == capturedRun &&
-        NativeGameAccess.ExistingStore.saveSlotId == capturedSlot && EmporiumEntry.Instance != null &&
-        EmporiumEntry.Instance.ReferenceKey() == capturedEntry.ReferenceKey();
+    internal bool SameStore()
+    {
+        if (capturedStore == null || !OwnedUiCleanup.IsAlive(capturedEntry)) return false;
+        var store = NativeGameAccess.ExistingStore;
+        var entry = EmporiumEntry.Instance;
+        return ReferenceEquals(store, capturedStore) && store.runID == capturedRun && store.saveSlotId == capturedSlot &&
+            entry != null && entry.ReferenceKey() == capturedEntry.ReferenceKey();
+    }
 
     internal void Acquire(EventSystem events)
     {
@@ -43,13 +46,14 @@ internal sealed class WorkroomInputLease
         capturedRun = capturedStore.runID;
         capturedSlot = capturedStore.saveSlotId;
         capturedEvents = events;
+        controls.RestoreContext = hitTargets.RestoreContext = SameStore;
         refreshAt = discoverAt = 0;
         // The Driver owns cleanup after any failure, including setters that mutate then throw.
         ClearStoreHighlights("acquire");
         CaptureControl(capturedEntry);
         CaptureControl(StoreUIManager.Instance);
         CaptureStoreObjects();
-        controls.Suspend();
+        if (SameStore()) controls.Suspend();
         SetSharedInputBlocked(true);
         events.SetSelectedGameObject(null);
     }
@@ -57,8 +61,7 @@ internal sealed class WorkroomInputLease
     private void CaptureControl(Behaviour control)
     {
         if (!UiElements.Alive(control)) return;
-        controls.Add(control.ReferenceKey(), () => control.enabled, value => control.enabled = value,
-            () => OwnedUiCleanup.IsAlive(control) && SameStore());
+        CaptureFlag(controls, control, target => target.enabled, (target, value) => target.enabled = value);
     }
 
     private long highlightWarnAt;
@@ -129,7 +132,16 @@ internal sealed class WorkroomInputLease
             throw new InvalidOperationException("原版窗口根未就绪。");
         // Refresh ownership from current roots; old leased flags remain held
         // for restoration but do not grant ownership to a reused native pointer.
-        shopRoots.Clear(); shopWindows.Clear(); shopInventories.Clear(); shopFixtures.Clear();
+        var now = NativeGameAccess.Clock;
+        var full = now >= discoverAt;
+        passRoots.Clear();
+        scanNodes.Clear();
+        visitedGraph.Clear();
+        if (full)
+        {
+            dirtyObjects.Clear();
+            shopRoots.Clear(); shopWindows.Clear(); shopInventories.Clear(); shopFixtures.Clear();
+        }
         // SetActive(false) stops native coroutines. In particular the shutter's
         // OpenShutter timer must reach its unlock callback after a workroom visit.
         // The workroom's opaque Overlay covers the shop. Lease only hit targets;
@@ -142,71 +154,84 @@ internal sealed class WorkroomInputLease
             if (commonWindowRoot.transform.IsChildOf(node.transform)) return;
             shopRoots.Add(node.transform.ReferenceKey());
             foreach (var raycaster in node.GetComponentsInChildren<BaseRaycaster>(true))
-                hitTargets.Add(raycaster.ReferenceKey(), () => raycaster.enabled, value => raycaster.enabled = value,
-                    () => OwnedUiCleanup.IsAlive(raycaster) && SameStore());
-            // Native Image/TMP nodes can share the common window canvas.
-            // Disable their hit targets without snapshotting transient visuals.
+                CaptureFlag(hitTargets, raycaster, target => target.enabled, (target, value) => target.enabled = value);
             foreach (var graphic in node.GetComponentsInChildren<Graphic>(true))
-            {
-                hitTargets.Add(graphic.ReferenceKey(), () => graphic.raycastTarget, value => graphic.raycastTarget = value,
-                    () => OwnedUiCleanup.IsAlive(graphic) && SameStore(), 1);
-            }
+                CaptureFlag(hitTargets, graphic, target => target.raycastTarget, (target, value) => target.raycastTarget = value, 1);
             foreach (var collider in node.GetComponentsInChildren<Collider>(true))
-                hitTargets.Add(collider.ReferenceKey(), () => collider.enabled, value => collider.enabled = value,
-                    () => OwnedUiCleanup.IsAlive(collider) && SameStore());
+                CaptureFlag(hitTargets, collider, target => target.enabled, (target, value) => target.enabled = value);
             foreach (var collider in node.GetComponentsInChildren<Collider2D>(true))
-                hitTargets.Add(collider.ReferenceKey(), () => collider.enabled, value => collider.enabled = value,
-                    () => OwnedUiCleanup.IsAlive(collider) && SameStore());
+                CaptureFlag(hitTargets, collider, target => target.enabled, (target, value) => target.enabled = value);
         }
-        Track(capturedEntry.storePhysical);
-        Track(capturedEntry.storeInteractables);
-        Track(ui.worldInteractCanvas);
-        Track(ui.clientGameObjectParent);
-        Track(ui.clientCounter);
-        Track(ui.pcScreenObject);
-        Track(ui.paperUICanvasObject);
-        Track(ui.arm);
-        Track(ui.body);
-        Track(ui.controlHintOverlay);
-        if (ui.primaryCanvas != null) Track(ui.primaryCanvas.gameObject);
-        if (ui.secondaryCanvas != null) Track(ui.secondaryCanvas.gameObject);
-        if (ui.additionalCanvas != null) Track(ui.additionalCanvas.gameObject);
-        // These closed inventory windows need explicit ownership too. They can
-        // live outside the physical shop hierarchy and open via independent clicks.
-        // Start only from concrete scene fixtures and native shop inventories.
-        // Their content/examine windows are separately parented to windowRoot.
-        var visited = new HashSet<UiReference>();
-        foreach (var window in new[] { capturedEntry.docInvWindow, capturedEntry.invWindow,
-            capturedEntry.showcaseWindow, capturedEntry.trashInvWindow, capturedEntry.drainInvWindow,
-            capturedEntry.frontInvWindow, capturedEntry.backInvWindow, capturedEntry.bazarLeftInvWindow,
-            capturedEntry.hiddenWindow, capturedEntry.faucetWindow, capturedEntry.cassettePlayerWindow,
-            capturedEntry.vendingMachineWindow, capturedEntry.vendingFountainWindow,
-            capturedEntry.hirelingWindow, capturedEntry.responseWindow, capturedEntry.responseWindowClosable,
-            capturedEntry.afterhourWindow }) TrackGraph(window);
-        foreach (var inventory in new GameInventory[] { capturedStore.Native().gridInv, capturedEntry.invElement,
-            capturedEntry.showcaseElement, capturedEntry.docInvElement, capturedEntry.trashInvElement,
-            capturedEntry.swapBufferElement, capturedEntry.drainInvElement, capturedEntry.frontInvinvElement,
-            capturedEntry.backInvinvElement, capturedEntry.backInvinvElementCounter,
-            capturedEntry.bazarLeftinvElement, capturedEntry.hiddenElement, capturedEntry.faucetElement,
-            capturedEntry.cassettePlayerElement, capturedEntry.vendingMachineElement,
-            capturedEntry.vendingFountainElement, capturedEntry.soldElement, capturedEntry.trashcanInvElement,
-            capturedEntry.hirelingInv, capturedEntry.responseInventory, capturedEntry.responseInventoryClosable,
-            capturedEntry.afterhourInventory, capturedEntry.afterhourPocketSlotInvLeft,
-            capturedEntry.afterhourPocketSlotInvBackpack, capturedEntry.afterhourPocketSlotInvRight }) TrackGraph(inventory);
-        // The Mono property is a normal getter; there is no shared IL2CPP body.
-        foreach (var fixture in new[] { capturedEntry.dossier, capturedEntry.trashcan, capturedEntry.drain,
-            capturedEntry.faucet, capturedEntry.cassettePlayer })
+
+        void QueueRoot(GameObject node)
         {
-            if (fixture == null) continue;
-            var element = fixture.As<GameItemElement>();
-            if (element != null && element.IsDestroyed()) continue;
-            shopFixtures.Add(fixture.ReferenceKey());
-            TrackGraph(fixture);
+            if (!OwnedUiCleanup.IsAlive(node) || commonWindowRoot.transform.IsChildOf(node.transform)) return;
+            var key = node.transform.ReferenceKey();
+            if (!passRoots.Add(key)) return;
+            shopRoots.Add(key); // Ownership includes nested roots even when their component walk is covered.
+            scanNodes.Add(node);
+        }
+        if (full)
+        {
+            QueueRoot(capturedEntry.storePhysical);
+            QueueRoot(capturedEntry.storeInteractables);
+            QueueRoot(ui.worldInteractCanvas);
+            QueueRoot(ui.clientGameObjectParent);
+            QueueRoot(ui.clientCounter);
+            QueueRoot(ui.pcScreenObject);
+            QueueRoot(ui.paperUICanvasObject);
+            QueueRoot(ui.arm);
+            QueueRoot(ui.body);
+            QueueRoot(ui.controlHintOverlay);
+            if (ui.primaryCanvas != null) QueueRoot(ui.primaryCanvas.gameObject);
+            if (ui.secondaryCanvas != null) QueueRoot(ui.secondaryCanvas.gameObject);
+            if (ui.additionalCanvas != null) QueueRoot(ui.additionalCanvas.gameObject);
+            // These closed inventory windows need explicit ownership too. They can
+            // live outside the physical shop hierarchy and open via independent clicks.
+            // Start only from concrete scene fixtures and native shop inventories.
+            // Their content/examine windows are separately parented to windowRoot.
+            foreach (var window in new[] { capturedEntry.docInvWindow, capturedEntry.invWindow,
+                capturedEntry.showcaseWindow, capturedEntry.trashInvWindow, capturedEntry.drainInvWindow,
+                capturedEntry.frontInvWindow, capturedEntry.backInvWindow, capturedEntry.bazarLeftInvWindow,
+                capturedEntry.hiddenWindow, capturedEntry.faucetWindow, capturedEntry.cassettePlayerWindow,
+                capturedEntry.vendingMachineWindow, capturedEntry.vendingFountainWindow,
+                capturedEntry.hirelingWindow, capturedEntry.responseWindow, capturedEntry.responseWindowClosable,
+                capturedEntry.afterhourWindow }) TrackGraph(window);
+            foreach (var inventory in new GameInventory[] { capturedStore.Native().gridInv, capturedEntry.invElement,
+                capturedEntry.showcaseElement, capturedEntry.docInvElement, capturedEntry.trashInvElement,
+                capturedEntry.swapBufferElement, capturedEntry.drainInvElement, capturedEntry.frontInvinvElement,
+                capturedEntry.backInvinvElement, capturedEntry.backInvinvElementCounter,
+                capturedEntry.bazarLeftinvElement, capturedEntry.hiddenElement, capturedEntry.faucetElement,
+                capturedEntry.cassettePlayerElement, capturedEntry.vendingMachineElement,
+                capturedEntry.vendingFountainElement, capturedEntry.soldElement, capturedEntry.trashcanInvElement,
+                capturedEntry.hirelingInv, capturedEntry.responseInventory, capturedEntry.responseInventoryClosable,
+                capturedEntry.afterhourInventory, capturedEntry.afterhourPocketSlotInvLeft,
+                capturedEntry.afterhourPocketSlotInvBackpack, capturedEntry.afterhourPocketSlotInvRight }) TrackGraph(inventory);
+            // The Mono property is a normal getter; there is no shared IL2CPP body.
+            foreach (var fixture in new[] { capturedEntry.dossier, capturedEntry.trashcan, capturedEntry.drain,
+                capturedEntry.faucet, capturedEntry.cassettePlayer })
+            {
+                if (fixture == null) continue;
+                var element = fixture.As<GameItemElement>();
+                if (element != null && element.IsDestroyed()) continue;
+                shopFixtures.Add(fixture.ReferenceKey());
+                TrackGraph(fixture);
+            }
+        }
+        else
+        {
+            var changed = new List<UiReference>(dirtyObjects);
+            dirtyObjects.Clear();
+            foreach (var key in changed)
+            {
+                if (key.Value is GameInventory inventory && shopInventories.Contains(key)) TrackGraph(inventory);
+                else if (key.Value is PixelWindow window && IsShopWindow(window)) TrackGraph(window);
+            }
         }
 
         void TrackGraph(object node)
         {
-            if (node == null || !visited.Add(node.ReferenceKey())) return;
+            if (node == null || !visitedGraph.Add(node.ReferenceKey())) return;
             var item = node.As<GameItem>();
             if (item != null)
             {
@@ -214,13 +239,17 @@ internal sealed class WorkroomInputLease
                 if (element != null)
                 {
                     if (element.IsDestroyed()) return;
-                    if (OwnedUiCleanup.IsAlive(element.handler)) Track(element.handler.gameObject);
+                    if (OwnedUiCleanup.IsAlive(element.handler)) QueueRoot(element.handler.gameObject);
                 }
                 TrackGraph(item.contentWindow);
                 TrackGraph(item.examineWindow);
             }
             var inventory = node.As<GameInventory>();
-            if (inventory != null) shopInventories.Add(inventory.ReferenceKey());
+            if (inventory != null)
+            {
+                shopInventories.Add(inventory.ReferenceKey());
+                WatchInventory(inventory);
+            }
             var window = node.As<PixelWindow>();
             if (window != null)
             {
@@ -238,14 +267,14 @@ internal sealed class WorkroomInputLease
             var root = window?.handler;
             if (!OwnedUiCleanup.IsAlive(root)) return;
             shopWindows.Add(window.ReferenceKey());
-            Track(root.gameObject);
+            QueueRoot(root.gameObject);
             // Mono canMove is readonly construction data. Protect this owned
             // root through native input gates rather than rewriting that flag.
         }
 
         // Capture existing window hit targets without Hide/Close or moving items.
         // Leave the common window canvas alive for future workroom inventories.
-        var windows = WindowsHandler.current?.visibleWindows;
+        var windows = full ? WindowsHandler.current?.visibleWindows : null;
         if (windows != null)
             for (var i = 0; i < windows.Count; i++)
             {
@@ -259,10 +288,73 @@ internal sealed class WorkroomInputLease
                     TrackGraph(window);
                 }
             }
+        // Consider the complete set first: a child can be discovered before its window.
+        // The shared warehouse binds this captured GameObject callback on the compiled assembly.
+        Action<GameObject> trackRoot = Track;
+        foreach (var node in scanNodes)
+        {
+            var parent = node.transform.parent;
+            while (parent != null && !passRoots.Contains(parent.ReferenceKey())) parent = parent.parent;
+            if (parent == null) trackRoot(node);
+        }
+        scanNodes.Clear();
+        visitedGraph.Clear();
+        passRoots.Clear();
+        if (full)
+        {
+            ForgetRemovedInventories();
+            discoverAt = now + 1000;
+        }
         // A display-only node need not have a leased hit target. Validate current
         // inventory ownership instead of a count that includes older leases.
         if (!shopInventories.Contains(capturedStore.Native().gridInv.ReferenceKey()))
             throw new InvalidOperationException("未找到可隔离的店铺主库存。");
+    }
+
+    private readonly HashSet<UiReference> dirtyObjects = new(), passRoots = new(), visitedGraph = new();
+    private readonly List<GameObject> scanNodes = new();
+    private readonly List<GameInventory> subscriptions = new();
+    private readonly HashSet<UiReference> subscribed = new();
+
+    private static void CaptureFlag<T>(NativeFlagLease lease, T target, Func<T, bool> read, Action<T, bool> write,
+        int property = 0) where T : UnityEngine.Object
+    {
+        var key = target.ReferenceKey();
+        if (!lease.Contains(key, property)) RegisterFlag(lease, key, target, read, write, property);
+    }
+
+    // Keep the captured delegates in the new-registration path of the compiled assembly.
+    private static void RegisterFlag<T>(NativeFlagLease lease, UiReference key, T target, Func<T, bool> read,
+        Action<T, bool> write, int property) where T : UnityEngine.Object =>
+        lease.AddNew(key, () => read(target), value => write(target, value), () => OwnedUiCleanup.IsAlive(target), property);
+
+    private void InventoryChanged(GameItem item, GameInventory inventory, SlotMarker slot) =>
+        dirtyObjects.Add(inventory.ReferenceKey());
+
+    internal void WindowOpened(PixelWindow window)
+    {
+        if (regionIsolated) dirtyObjects.Add(window.ReferenceKey());
+    }
+
+    private void WatchInventory(GameInventory inventory)
+    {
+        if (!subscribed.Add(inventory.ReferenceKey())) return;
+        subscriptions.Add(inventory);
+        inventory.onSlotAddItemEndFunc += InventoryChanged;
+        inventory.onSlotRemoveItemEndFunc += InventoryChanged;
+    }
+
+    private void ForgetRemovedInventories()
+    {
+        for (var i = subscriptions.Count - 1; i >= 0; i--)
+        {
+            var inventory = subscriptions[i];
+            if (shopInventories.Contains(inventory.ReferenceKey())) continue;
+            inventory.onSlotAddItemEndFunc -= InventoryChanged;
+            inventory.onSlotRemoveItemEndFunc -= InventoryChanged;
+            subscribed.Remove(inventory.ReferenceKey());
+            subscriptions.RemoveAt(i);
+        }
     }
 
     internal void SetRegionVisible(bool inside)
@@ -280,7 +372,7 @@ internal sealed class WorkroomInputLease
             ClearStoreHighlights("reveal");
         }
         regionIsolated = inside;
-        refreshAt = discoverAt = 0;
+        refreshAt = 0;
         Core.Debug(inside ? "[工作间遮盖] mode=opaque-overlay; native-visual-leases=none; hit-flags=" + hitTargets.Count :
             "[工作间遮盖] Overlay即将退出；店铺命中已恢复，等待出口输入释放。");
     }
@@ -290,11 +382,7 @@ internal sealed class WorkroomInputLease
         var now = NativeGameAccess.Clock;
         if (now < refreshAt) return;
         refreshAt = now + 250;
-        if (now >= discoverAt)
-        {
-            discoverAt = now + 1000;
-            CaptureStoreObjects();
-        }
+        if (now >= discoverAt || dirtyObjects.Count != 0) CaptureStoreObjects();
         // Native coroutines may enable a formerly disabled target while away.
         // Remember that requested state for exit, then suspend it again.
         hitTargets.Suspend();
@@ -484,6 +572,8 @@ internal sealed class WorkroomInputLease
         cleanup.ThrowIfFailed();
         hitTargets.Clear(); controls.Clear(); shopRoots.Clear();
         shopWindows.Clear(); shopInventories.Clear(); shopFixtures.Clear();
+        ForgetRemovedInventories();
+        dirtyObjects.Clear(); visitedGraph.Clear(); scanNodes.Clear(); passRoots.Clear();
         capturedEvents = null; capturedStore = null; capturedEntry = null; capturedRun = null;
         capturedSlot = 0; regionIsolated = false; refreshAt = discoverAt = 0;
     }

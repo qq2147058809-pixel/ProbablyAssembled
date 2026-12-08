@@ -15,6 +15,8 @@ internal static class CollectionItemDefinitions
 
     internal const string MarkerTag = "PCREPAIR_COLLECTION";
     internal const string BrokenTag = "PCREPAIR_COLLECTION_BROKEN";
+    internal const string MaterialType = "MATERIAL";
+    internal const string MaterialTag = "MATERIAL_TAG";
 
     private static readonly ItemAttachment[] behavior = { new PassiveMaterialAttachment(), new CollectionPresentationAttachment() };
     internal static IEnumerable<ItemDefinition> All()
@@ -32,9 +34,9 @@ internal static class CollectionItemDefinitions
     {
         item.identifier = id; item.unitCount = 1; item.SetValue(0);
         item.SetShape(new GridShapeBuilder(model.Width, model.Height).SetDataFill(1).Build());
-        item.RemoveAllGameItemType(); item.SetGameItemType("MATERIAL");
         item.EnableTag(MarkerTag, false);
         if (CollectionCatalog.IsBroken(id)) item.EnableTag(BrokenTag, false);
+        RemoveMaterialClassification(item);
         ApplyHardware(item);
         ApplyArtwork(item);
         UpdateText(item, model);
@@ -51,41 +53,84 @@ internal static class CollectionItemDefinitions
         // The caller restores a private candidate and commits its capture with material debit and ledger history.
         // Do not replace the item, shape, price, native identity, count, or unrelated saved tags.
         item.identifier = definition.IntactId;
-        item.DisableTag(BrokenTag, false);
+        // COMPAT_REV13_154: inspect the saved tag dictionaries without creating missing tags.
+        if (item.state.dict.TryGetValue(BrokenTag, out var originalBrokenTag)) originalBrokenTag.Disable();
+        item.modifiedState.dict[BrokenTag].Disable();
+        RemoveMaterialClassification(item);
         ApplyHardware(item);
         UpdateText(item, definition);
         ApplyArtwork(item);
     }
 
-    internal static void ApplyHardware(GameItem item)
+    private static void RemoveMaterialClassification(GameItem item)
     {
-        if (CollectionHardwareProfiles.TryComponent(Core.Clean(item.identifier), out var profile))
+        item.itemTypes.RemoveAll(type => type == MaterialType);
+        RemoveMaterialTags(item.state);
+        RemoveMaterialTags(item.modifiedState);
+    }
+
+    private static void RemoveMaterialTags(TagSystem tags)
+    {
+        tags.dict.Remove(MaterialType);
+        tags.dict.Remove(MaterialTag);
+        if (tags.dict.TryGetValue(GameItem.ITEM_TYPE_STRING, out var itemType) && itemType.valueString == MaterialTag)
+            tags.dict.Remove(GameItem.ITEM_TYPE_STRING);
+    }
+
+    private static void ApplyHardware(GameItem item)
+    {
+        var identifier = Core.Clean(item.identifier);
+        if (CollectionHardwareProfiles.TryComponent(identifier, out var profile))
         {
-            item.RemoveAllGameItemType(); item.SetGameItemType("MATERIAL");
-            item.SetGameItemType(ComponentNative.SuppliesType);
-            item.EnableTag(profile.Kind == "gpu" ? ComponentCatalog.GpuTag : ComponentCatalog.CpuTag, false);
-            item.EnableTag(ComponentCatalog.TierTags[profile.Tier - 1], false);
+            AddHardwareType(item, ComponentNative.SuppliesType);
+            EnableHardwareTag(item, profile.Kind == "gpu" ? ComponentCatalog.GpuTag : ComponentCatalog.CpuTag);
+            EnableHardwareTag(item, ComponentCatalog.TierTags[profile.Tier - 1]);
         }
-        else if (CollectionHardwareProfiles.IsDoctorBody(Core.Clean(item.identifier)))
+        else if (CollectionHardwareProfiles.IsDoctorBody(identifier))
         {
-            item.RemoveAllGameItemType(); item.SetGameItemType("MACHINE");
-            item.SetGameItemType(ComponentNative.SuppliesType);
-            item.EnableTag(ServerRoomHardware.MarkerTag, false);
-            item.EnableTag("PCEXPANSION_MINING_BODY", false);
-            item.EnableTag(ComponentCatalog.TierTags[4], false);
+            AddHardwareType(item, "MACHINE");
+            AddHardwareType(item, ComponentNative.SuppliesType);
+            EnableHardwareTag(item, ServerRoomHardware.MarkerTag);
+            EnableHardwareTag(item, "PCEXPANSION_MINING_BODY");
+            EnableHardwareTag(item, ComponentCatalog.TierTags[4]);
         }
+    }
+
+    private static void AddHardwareType(GameItem item, string type)
+    {
+        EnableHardwareTag(item, type);
+        if (!item.itemTypes.Contains(type)) item.itemTypes.Add(type);
+    }
+
+    private static void EnableHardwareTag(GameItem item, string tag)
+    {
+        // GameItem.EnableTag can rebuild modifiedState from state.
+        item.state.EnableTag(tag);
+        item.modifiedState.EnableTag(tag);
     }
 
     internal static void UpdateText(GameItem item, CollectionCatalog.Definition definition)
     {
-        const string prefix = "pcrepair.collection.";
-        var key = "collection." + definition.TypeId.Substring(prefix.Length);
+        var key = TextKey(definition);
         var name = LanguageText.Get(key + ".name");
         item.identifierName = name;
         item.SetName(name);
-        var effect = LanguageText.Get(key + ".effect");
-        item.shortDescription = effect;
-        item.longDescription = effect;
-        item.flavorText = LanguageText.Get(key + ".description");
+        item.shortDescription = item.longDescription = SpecialHardwareText.CollectionDescription(Core.Clean(item.identifier), definition);
+        item.flavorText = Flavor(definition);
     }
+
+    internal static string Effect(CollectionCatalog.Definition definition)
+    {
+        var key = TextKey(definition);
+        return LanguageText.Get(key + ".effect");
+    }
+
+    internal static string Flavor(CollectionCatalog.Definition definition)
+    {
+        var key = TextKey(definition);
+        return LanguageText.Get(key + ".description");
+    }
+
+    private static string TextKey(CollectionCatalog.Definition definition) =>
+        "collection." + definition.TypeId.Substring("pcrepair.collection.".Length);
 }

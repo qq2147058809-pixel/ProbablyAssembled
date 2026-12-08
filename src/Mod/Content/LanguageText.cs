@@ -54,6 +54,8 @@ public static class LanguageText
         LanguageChanged?.Invoke();
     }
 
+    internal static bool HasKey(string id) => Keys.ContainsKey(id);
+
     internal static string Get(string id, params object[] arguments)
     {
         if (!Keys.TryGetValue(id, out var key))

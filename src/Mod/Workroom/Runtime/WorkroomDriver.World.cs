@@ -73,18 +73,19 @@ internal sealed partial class WorkroomDriver
     }
     internal bool BeforeWorldSave()
     {
-        // Business documents publish at their own operation boundary. Saving
-        // never retries a reward, payment, refund or story transfer.
+        // Persist an observed merchant departure before the writer encodes the save.
+        CollectionBusiness.PersistMerchantDepartureBeforeSave();
         return true;
     }
     internal void WorldSessionLeaving()
     {
-        CollectionRewards.SessionLeaving();
-        CollectionBusiness.SessionLeaving();
-        CollectionEffects.SessionLeaving();
-        NpcCommerce.InvalidateIntroductions();
-        StoryTransfers.SessionLeaving();
-        // Driver clears its story owner only after all session cleanup succeeds.
+        var cleanup = new OwnedUiCleanup();
+        cleanup.Run("world.rewards", CollectionRewards.SessionLeaving);
+        cleanup.Run("world.business", CollectionBusiness.SessionLeaving);
+        cleanup.Run("world.effects", CollectionEffects.SessionLeaving);
+        cleanup.Run("world.introductions", NpcCommerce.InvalidateIntroductions);
+        cleanup.Run("world.story-transfers", StoryTransfers.SessionLeaving);
+        cleanup.ThrowIfFailed();
     }
     internal void WakeWorld(PlayerStore store)
     {

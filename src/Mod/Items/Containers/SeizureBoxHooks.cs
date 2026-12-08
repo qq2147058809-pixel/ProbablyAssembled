@@ -6,6 +6,39 @@ namespace PCExpansion;
 /// <summary>Original seizure-box visibility, quote hiding and native ownership boundaries.</summary>
 internal static class SeizureBoxHooks
 {
+    // Better Item Tooltips builds both its preview fingerprint and its list inside the basic tooltip finalizer.
+    [HarmonyPatch(typeof(GameItemElement), "GetTooltipBasic", new Type[0])]
+    internal static class SealedPreviewScope
+    {
+        [ThreadStatic] internal static GameItem? Current;
+
+        [HarmonyPriority(Priority.First)]
+        private static void Prefix(GameItemElement __instance, out (bool Entered, GameItem? Previous) __state)
+        {
+            __state = default;
+            if (!SeizureBoxItemDetails.SkinLoaded) return;
+            __state = (true, Current);
+            Current = SeizureBoxItemDetails.IsSealedBox(__instance) ? __instance : null;
+        }
+
+        [HarmonyAfter("mod.amres.sectioned_tooltips")]
+        [HarmonyPriority(Priority.Last)]
+        private static void Finalizer((bool Entered, GameItem? Previous) __state)
+        {
+            if (__state.Entered) Current = __state.Previous;
+        }
+    }
+
+    [HarmonyPatch(typeof(LockHelper), nameof(LockHelper.IsCurrentlyLocked), new[] { typeof(GameItem) })]
+    internal static class PreviewLockPatch
+    {
+        private static void Postfix(GameItem item, ref bool __result)
+        {
+            var preview = SealedPreviewScope.Current;
+            if (preview != null && ReferenceEquals(item, preview)) __result = true;
+        }
+    }
+
     [HarmonyPatch(typeof(ItemMouseDoubleClickHandler), nameof(ItemMouseDoubleClickHandler.OpenContentAction), new[] { typeof(GameItem), typeof(UnityEngine.Vector2) })]
     internal static class OpenGuardPatch
     {

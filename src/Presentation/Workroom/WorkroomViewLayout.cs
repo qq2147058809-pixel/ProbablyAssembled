@@ -10,6 +10,27 @@ internal static class WorkroomViewLayout
         internal Frame(float x, float y, float width, float height)
         { X = x; Y = y; Width = width; Height = height; }
     }
+    // Native rotation preserves the item's graphics centre relative to the pointer.
+    internal readonly struct DragGrip
+    {
+        internal readonly float X, Y;
+        internal DragGrip(float x, float y) { X = x; Y = y; }
+
+        internal DragGrip Turn(int width, int height, float cell) =>
+            new(X + (height - width) * (cell * .5f), Y + (width - height) * (cell * .5f));
+
+        // Only a grip displaced outside the rotated footprint can reach past that rim.
+        internal bool ReachesPastMat(float x, float y, float matWidth, float matHeight, float width, float height) =>
+            (x < 0 || x >= matWidth || y < 0 || y >= matHeight) &&
+            (x >= 0 || X < 0) && (x < matWidth || X >= width) &&
+            (y >= 0 || Y < 0) && (y < matHeight || Y >= height);
+
+        internal (int X, int Y) Drop(float pointerX, float pointerY, float cell) =>
+            (DropCell(pointerX - X, cell), DropCell(pointerY - Y, cell));
+    }
+
+    internal static int DropCell(float topLeft, float cell) => (int)Math.Round(topLeft / cell);
+
     internal readonly struct SpritePose
     {
         internal readonly float Width, Height, ScaleX, Rotation;

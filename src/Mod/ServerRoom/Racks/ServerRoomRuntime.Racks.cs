@@ -20,6 +20,12 @@ internal sealed partial class ServerRoomRuntime
         if (reason == ServerRoomRackRules.Refusal.None) return true;
         LastFailure = new InvalidOperationException(ServerRoomRackNative.Refusal(reason)); return false;
     }
+    private bool HardwareAvailable(WorkroomStorageState.Record body)
+    {
+        if (ServerRoomMachine.PartsAvailable(body.Item.Nodes[0].Machine)) return true;
+        LastFailure = new InvalidOperationException(LanguageText.Get("workroom.component.unavailable"));
+        return false;
+    }
     private WorkroomStorageState.Record? MovableRack(ServerRoomState.Document current, int rack)
     {
         var reference = current.Racks.SingleOrDefault(entry => entry.RackIndex == rack);
@@ -33,6 +39,7 @@ internal sealed partial class ServerRoomRuntime
     internal bool RackBody(int rack, string recordId) => Run(current =>
     {
         var source = adapter.Storage.Find(recordId);
+        if (source != null && !HardwareAvailable(source)) return null;
         var definition = source != null && ServerRoomMachine.TryDefinition(source.Item.Identifier, out var found) ? found : null;
         var reason = ServerRoomRackRules.Rack(rack, ServerRoomState.UnlockedSlots(current),
             current.Racks.Any(entry => entry.RackIndex == rack) || adapter.Storage.FindRack(rack) != null,
@@ -70,7 +77,7 @@ internal sealed partial class ServerRoomRuntime
     internal bool Install(int rack, string sourceId) => Run(current =>
     {
         var body = MovableRack(current, rack);
-        if (body == null) return null;
+        if (body == null || !HardwareAvailable(body)) return null;
         var source = adapter.Storage.Find(sourceId);
         if (source == null) { RackAllowed(ServerRoomRackRules.Refusal.PartSource); return null; }
         if (!ServerRoomMachine.TryDefinition(body.Item.Identifier, out var definition))
@@ -92,7 +99,7 @@ internal sealed partial class ServerRoomRuntime
     internal bool Remove(int rack, string kind, int index) => Run(current =>
     {
         var body = MovableRack(current, rack);
-        if (body == null) return null;
+        if (body == null || !HardwareAvailable(body)) return null;
         if (!ServerRoomMachine.TryDefinition(body.Item.Identifier, out var definition))
             throw new InvalidOperationException("机架本体型号无效。");
         var info = ServerRoomRackNative.Draft(body.Item, definition);

@@ -17,8 +17,11 @@ internal sealed partial class WorkroomDriver
     private readonly WorkroomTransition flow;
     private WorkroomView view;
     private ServerRoomView serverView;
+    private bool laptopRequested;
+    private bool LaptopVisible => serverView?.LaptopVisible == true;
     private CollectionRoomView collectionView;
     private readonly StoreEntryKey storeKey;
+    private readonly LetterboxCanvasBatch overlayCanvases = new();
     internal ShopEntryPositions ShopEntries { get; } = new();
     internal RoomAudioSettingsUi AudioSettings { get; }
     internal WorkroomInputLease InputLease { get; }
@@ -160,10 +163,22 @@ internal sealed partial class WorkroomDriver
             flow.RoomVisible || (view?.IsDragging ?? false));
         WorkroomNativeContext.RecoverIdleQuickTransfer();
         if (!WorkroomNativeContext.EventsReady(EventSystem.current) || !InputLease.SameEvents(EventSystem.current) ||
-            view == null || !view.Alive || (serverView != null && !serverView.Alive) ||
+            view == null || !view.Alive ||
             (collectionView != null && !collectionView.Alive))
             throw new InvalidOperationException("工作间活动界面已失效。");
         ProcessEntryRequest(); ProcessStorageRequest(); ProcessRegionRequest();
+        if (laptopRequested)
+        {
+            laptopRequested = false;
+            if (CanOpenLaptop)
+            {
+                BeginUiBuild();
+                try { EnsureServerView(); }
+                finally { EndUiBuild(); }
+                if (uiContext?.IsCurrent == true && !serverView.OpenDesktop(true)) view.Notify("busy");
+            }
+            else view.Notify("busy");
+        }
         if (RegionInputHeld)
         {
             flow.Tick(Time.unscaledDeltaTime, WorkroomNativeContext.InputNeutral());
@@ -179,9 +194,9 @@ internal sealed partial class WorkroomDriver
             !view.IsDragging && !WorkroomNativeContext.PendingGesture() && !Storage.Busy);
         if (UiStatus != UiPhase.Active) return;
         uiFrameStage = "render";
-        view.Render(flow, WorkroomNativeContext.StoreViewport());
-        serverView?.Render(flow.ServerRoomVisible,
-            flow.IsStable && flow.CurrentRegion == WorkroomTransition.Region.ServerRoom);
+        if (!LaptopVisible) view.Render(flow, WorkroomNativeContext.StoreViewport());
+        serverView?.Render(flow.ServerRoomVisible || LaptopVisible,
+            flow.IsStable && (flow.CurrentRegion == WorkroomTransition.Region.ServerRoom || LaptopVisible));
         collectionView?.Render(flow.CollectionVisible, flow.IsStable && flow.CollectionVisible);
         InputLease.SetSharedInputBlocked(BlocksSharedInput);
 
@@ -207,7 +222,7 @@ internal sealed partial class WorkroomDriver
         UiGeneration++;
         UiStatus = UiPhase.CleanupPending; cleanupPending = true; recoveryArmed = false;
         languageRefreshRequested = false;
-        entryRequested = regionRequested = storageRequested = false;
+        entryRequested = regionRequested = storageRequested = laptopRequested = false;
         if (uiBuildDepth != 0) throw new InvalidOperationException("界面正在创建；已撤销本次资格，保留原实例供显式清理。");
         requestNeutralFrames = regionNeutralFrames = storageNeutralFrames = 0;
         var cleanup = new OwnedUiCleanup();
@@ -247,9 +262,9 @@ internal sealed partial class WorkroomDriver
         Time.timeScale > 0 && !global::Interactable.isPaused && !WorkroomNativeContext.PendingGesture() &&
         !Storage.Busy && !Storage.CandidateCleanupPending;
     internal bool ServerRoomInputAllowed => uiBuildDepth == 0 && ContextCurrent() && !AudioSettings.BlocksInput && UiStatus == UiPhase.Active && !regionRequested &&
-        flow.IsStable && flow.CurrentRegion == WorkroomTransition.Region.ServerRoom &&
+        flow.IsStable && (flow.CurrentRegion == WorkroomTransition.Region.ServerRoom || LaptopVisible) &&
         WorkroomNativeContext.InventoryTransferAllowed() && NativeUiHooks.Ready &&
-        Time.timeScale > 0 && !global::Interactable.isPaused && !WorkroomNativeContext.PendingGesture();
+        Time.timeScale > 0 && !global::Interactable.isPaused && !WorkroomNativeContext.PendingGesture(allowStableSelection: LaptopVisible);
     internal bool ServerCommandsAllowed => ServerRoomInputAllowed && !Storage.Busy && !Storage.CandidateCleanupPending;
     internal bool RoomSelectionActive => UiStatus == UiPhase.Active && (view?.HasRoomSelection ?? false);
     internal bool OwnsTextInput => UiStatus == UiPhase.Active && ((view?.OwnsTextInput ?? false) ||
@@ -261,10 +276,10 @@ internal sealed partial class WorkroomDriver
             flow.CurrentRegion is WorkroomTransition.Region.ServerRoom or WorkroomTransition.Region.Collection)) ||
         (view?.BlocksPanelInput ?? false) ||
         (serverView?.BlocksPanelInput ?? false);
-    internal bool OwnsPanelMouse => AudioSettings.BlocksInput || UiStatus == UiPhase.Active &&
+    internal bool OwnsPanelMouse => LaptopVisible || AudioSettings.BlocksInput || UiStatus == UiPhase.Active &&
         (storeKey.OwnsMousePress || (view?.OwnsMousePress ?? false));
-    internal bool OwnsPanelScroll => AudioSettings.BlocksInput || UiStatus == UiPhase.Active && (view?.OwnsScroll ?? false);
-    internal bool OwnsPanelEscape => AudioSettings.BlocksInput || UiStatus == UiPhase.Active && (view?.OwnsEscape ?? false);
+    internal bool OwnsPanelScroll => LaptopVisible || AudioSettings.BlocksInput || UiStatus == UiPhase.Active && (view?.OwnsScroll ?? false);
+    internal bool OwnsPanelEscape => LaptopVisible || AudioSettings.BlocksInput || UiStatus == UiPhase.Active && (view?.OwnsEscape ?? false);
     internal bool ShopEntryVisible => view != null && UiStatus == UiPhase.Active &&
         flow.IsStable && flow.CurrentRegion == WorkroomTransition.Region.Shop &&
         StoreUIManager.Instance?.isMagnifyingMode != true && WorkroomNativeContext.InventoryTransferAllowed();
@@ -395,6 +410,30 @@ internal sealed partial class WorkroomDriver
             !WorkroomNativeContext.PendingGesture();
     }
 
+    internal bool CanOpenLaptop => UiStatus == UiPhase.Active && ContextCurrent() && flow.IsStable &&
+        flow.CurrentRegion is WorkroomTransition.Region.Shop or WorkroomTransition.Region.Workroom &&
+        !entryRequested && !storageRequested && !regionRequested && !StoryTransferPending && !Storage.Busy &&
+        !AudioSettings.BlocksInput && !LaptopVisible && serverView?.BlocksPanelInput != true && NativeUiHooks.Ready &&
+        WorkroomNativeContext.InventoryTransferAllowed() && Time.timeScale > 0 && !Interactable.isPaused;
+
+    internal void RequestLaptop()
+    {
+        // An incomplete cleanup retains the old view only for disposal.
+        if (UiStatus != UiPhase.Active || uiBuildDepth != 0) return;
+        if (CanOpenLaptop) laptopRequested = true;
+        else view.Notify("busy");
+    }
+
+    private void EnsureServerView()
+    {
+        if (serverView == null)
+        {
+            serverView = new ServerRoomView(this);
+            serverView.Build(RequestServerExit);
+        }
+        else serverView.EnsureOverlay();
+    }
+
     internal void RequestServerEntry() => RequestRegion(WorkroomTransition.Region.ServerRoom);
     private void RequestCollectionEntry() => RequestRegion(WorkroomTransition.Region.Collection);
     private void RequestServerExit() => RequestRegion(WorkroomTransition.Region.Workroom);
@@ -491,13 +530,8 @@ internal sealed partial class WorkroomDriver
         {
             if (target == WorkroomTransition.Region.ServerRoom)
             {
-                if (serverView == null)
-                {
-                    serverView = new ServerRoomView(this);
-                    serverView.Build(RequestServerExit);
-                }
-                if (!serverView.Alive) throw new InvalidOperationException("机房占位区域创建失败。");
-                serverView.EnsureOverlay();
+                EnsureServerView();
+                serverView.PrepareRoom();
             }
             else if (target == WorkroomTransition.Region.Collection)
             {
@@ -554,7 +588,6 @@ internal sealed partial class WorkroomDriver
             if (ReferenceEquals(view, prepared) && !cleanupPending) InputLease.Release();
             return;
         }
-        if (CollectionShopOpen) CloseCollectionShop();
         if (!flow.Enter()) { InputLease.Release(); return; }
         view.Render(flow, WorkroomNativeContext.StoreViewport());
         Core.Debug("[工作间试作] 店内钥匙进入；原版出门业务未调用。");
@@ -582,12 +615,21 @@ internal sealed partial class WorkroomDriver
     internal void EnsureOverlay()
     {
         if (cleanupPending) return;
-        try { view?.EnsureOverlay(); storeKey.EnsureOverlay(); serverView?.EnsureOverlay(); collectionView?.EnsureOverlay(); AudioSettings.EnsureOverlay(); }
+        try
+        {
+            view?.EnsureOverlay(overlayCanvases);
+            storeKey.EnsureOverlay();
+            if (flow.ServerRoomVisible || LaptopVisible) serverView?.EnsureOverlay(overlayCanvases);
+            collectionView?.EnsureOverlay(overlayCanvases);
+            AudioSettings.EnsureOverlay(overlayCanvases);
+            overlayCanvases.Flush();
+        }
         catch (Exception ex)
         {
             // Don't throw back into the game's Letterbox conversion callback.
             FaultUi(ex, "overlay");
         }
+        finally { overlayCanvases.Clear(); }
     }
 
 

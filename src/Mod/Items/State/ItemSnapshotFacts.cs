@@ -1,8 +1,10 @@
 using System;
 using Newtonsoft.Json.Linq;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Text;
 namespace PCExpansion;
 
 internal static class ItemSnapshotFacts
@@ -13,11 +15,27 @@ internal static class ItemSnapshotFacts
         internal readonly bool Groupable;
         internal readonly int[] Identities;
         internal readonly string[] Identifiers;
+        private readonly WorkroomItemCodec.Snapshot item;
+        private readonly bool needsGroupSignature;
+        private string? groupSignature, signatureLocale;
+
         internal Entry(WorkroomItemCodec.Snapshot item)
         {
+            this.item = item;
+            if (item.Nodes is not { Count: > 0 } nodes)
+            {
+                Collections = Array.Empty<(CollectionCatalog.Definition, int, bool)>();
+                Identities = Array.Empty<int>();
+                Identifiers = Array.Empty<string>();
+                return;
+            }
             Collections = ScanCollections(item).ToArray();
-            Groupable = WorkroomItemCodec.HasDisplayGroupShape(item);
-            var identities = new List<int>(item.Nodes.Count);
+            Groupable = WorkroomItemCodec.HasDisplayGroupShape(item) && Collections.Length == 0 && !ContainsGallery(item);
+            var root = nodes[0];
+            needsGroupSignature = Groupable && (nodes.Count != 1 || root.SlotItems.Count != 0 ||
+                root.Composition != null || root.Machine != null || root.Part != null ||
+                root.Effects is { Count: > 0 });
+            var identities = new List<int>(nodes.Count);
             var identifiers = new HashSet<string>(StringComparer.Ordinal);
             foreach (var node in WorkroomItemCodec.StoredNodes(item))
             {
@@ -27,7 +45,118 @@ internal static class ItemSnapshotFacts
             Identities = identities.ToArray();
             Identifiers = identifiers.ToArray();
         }
+
+        // Published snapshots are immutable. Projected names change with the locale.
+        internal string GroupSignature
+        {
+            get
+            {
+                if (!needsGroupSignature) return "";
+                var locale = LanguageText.LocaleCode;
+                if (groupSignature == null || signatureLocale != locale)
+                {
+                    groupSignature = BuildGroupSignature(item);
+                    signatureLocale = locale;
+                }
+                return groupSignature;
+            }
+        }
     }
+
+    private static bool ContainsGallery(WorkroomItemCodec.Snapshot item)
+    {
+        foreach (var node in item.Nodes)
+        {
+            if (GalleryCatalog.IsItem(node.Identifier) || node.SlotItems.Any(ContainsGallery) ||
+                node.Composition?.Any(ContainsGallery) == true ||
+                node.Machine is { } machine && (ContainsGallery(machine.Body) ||
+                    machine.Parts.Any(part => ContainsGallery(part.Item))))
+                return true;
+        }
+        return false;
+    }
+
+    private static string BuildGroupSignature(WorkroomItemCodec.Snapshot item)
+    {
+        var signature = new StringBuilder();
+        // Length-prefixed text and counted lists keep arbitrary names and nested
+        // item boundaries unambiguous without including physical identity.
+        void Number(long value) => signature.Append(value.ToString(CultureInfo.InvariantCulture)).Append(':');
+        void Text(string? value)
+        {
+            Number(value?.Length ?? -1);
+            signature.Append(value);
+        }
+        void Flag(bool value) => signature.Append(value ? '1' : '0');
+        void Items(List<WorkroomItemCodec.Snapshot>? items)
+        {
+            Number(items?.Count ?? -1);
+            if (items != null)
+                foreach (var child in items) Snapshot(child);
+        }
+        void Snapshot(WorkroomItemCodec.Snapshot value)
+        {
+            Text(value.Identifier);
+            Text(value.DisplayName);
+            Number(value.Value);
+            Flag(value.Broken);
+            Number(value.Count);
+            Number(value.Nodes.Count);
+            for (var i = 0; i < value.Nodes.Count; i++)
+            {
+                var node = value.Nodes[i];
+                Text(node.Identifier);
+                if (i != 0)
+                {
+                    node.Scalars.TryGetValue("name", out var name);
+                    node.Scalars.TryGetValue("unitValue", out var unitValue);
+                    node.Scalars.TryGetValue("unitCount", out var unitCount);
+                    Text(name?.Value<string>());
+                    Number(unitValue?.Value<long>() ?? 0);
+                    Number(unitCount?.Value<int>() ?? 0);
+                    Flag(Active(node.State, ComponentCatalog.BrokenTag) || Active(node.ModifiedState, ComponentCatalog.BrokenTag) ||
+                        Active(node.State, "BROKEN_MACHINE") || Active(node.ModifiedState, "BROKEN_MACHINE"));
+                }
+                Items(node.SlotItems);
+                Items(node.Composition == null ? null : node.Composition
+                    .OrderBy(c => c.Identifier, StringComparer.Ordinal)
+                    .ThenBy(c => c.DisplayName, StringComparer.Ordinal)
+                    .ThenBy(c => c.Value)
+                    .ToList());
+                Flag(node.Machine != null);
+                if (node.Machine is { } machine)
+                {
+                    Number(machine.Version);
+                    Text(machine.Kind);
+                    Snapshot(machine.Body);
+                    Number(machine.Parts.Count);
+                    foreach (var installed in machine.Parts.OrderBy(part => part.Kind, StringComparer.Ordinal).ThenBy(part => part.Index))
+                    {
+                        Text(installed.Kind);
+                        Number(installed.Index);
+                        Snapshot(installed.Item);
+                    }
+                }
+                Flag(node.Part != null);
+                if (node.Part is { } part)
+                {
+                    Number(part.Version);
+                    Text(part.Family);
+                    Text(part.Kind);
+                    Number(part.Tier);
+                    Number(part.CapacityGB);
+                    Text(part.Specification);
+                    Flag(part.Broken);
+                }
+                Number(node.Effects?.Count ?? 0);
+                if (node.Effects is { } effects)
+                    foreach (var effect in effects) Text(effect?.Identifier);
+            }
+        }
+        Snapshot(item);
+        return signature.ToString();
+    }
+
     private sealed class Validated { }
     private static readonly ConditionalWeakTable<WorkroomItemCodec.Snapshot, Entry> entries = new();
     private static readonly ConditionalWeakTable<WorkroomItemCodec.Snapshot, Validated> validated = new();

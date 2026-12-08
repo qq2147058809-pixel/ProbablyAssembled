@@ -45,27 +45,42 @@ internal static class MachineBenchmark
         }
     }
 
+    internal static (ComponentCatalog.Item ModelItem, long MemoryGB, long UsableMemoryGB) ReadOrdinaryGpu(
+        WorkroomItemCodec.Snapshot item, ComponentCatalog.Item catalogItem)
+    {
+        if (item.Nodes[0].Composition is not { } parts)
+        {
+            var standard = catalogItem.Model.Gpu!.StandardMemoryGB;
+            return (catalogItem, standard, standard);
+        }
+
+        // A saved assembly can retain its original shell ID. The installed core selects the model.
+        var core = parts.Single(part => part.Nodes[0].Part?.Kind == "core");
+        var model = ComponentCatalog.ForCore(core.Identifier)!;
+        var modelItem = ComponentCatalog.Find(model.Identifier(catalogItem.Broken))!;
+        long memory = 0, usableMemory = 0;
+        foreach (var part in parts)
+        {
+            if (part.Nodes[0].Part is not { Kind: "memory" } chip) continue;
+            memory += chip.CapacityGB;
+            if (!part.Broken) usableMemory += chip.CapacityGB;
+        }
+        return (modelItem, memory, usableMemory);
+    }
+
     private static void Add(WorkroomItemCodec.Snapshot item, List<BenchmarkHardware> hardware,
         ref double memory, ref double storage, ref double watts)
     {
-        var kind = CollectionHardwareProfiles.TryComponent(item.Identifier, out var profile) ? profile.Kind :
-            WorkroomMachineAssembly.KindForTag(ComponentCatalog.Find(item.Identifier)?.Owner.Tag ?? "unknown");
-        var effectiveTier = WorkroomComponentAssembly.Configuration(item);
-        var modelId = item.Identifier;
-        // A rebuilt GPU retains its old outer identifier. Its actual core selects
-        // the catalog model for demands; cosmetic shells cannot satisfy a model.
-        // Collection GPUs keep their distinct profile identity and are not recipes.
-        if (kind == "gpu" && item.Nodes[0].Composition != null && effectiveTier >= 1 && effectiveTier <= 5 &&
-            WorkroomComponentTemplates.TryWhole(item.Identifier, out var gpuFamily, out _, out _) && gpuFamily.Key == "gpu")
-            modelId = WorkroomComponentTemplates.WholeId(gpuFamily, effectiveTier, false);
-        var graphicsFactor = 1.0;
-        if (kind == "gpu" && item.Nodes[0].Composition is { } gpuParts)
+        var catalog = ComponentCatalog.Find(item.Identifier);
+        if (catalog?.Owner.Tag == ComponentCatalog.GpuTag)
         {
-            var memoryGb = gpuParts.Where(part => !part.Broken && part.Nodes[0].Part?.Kind == "memory")
-                .Sum(part => (long)part.Nodes[0].Part!.CapacityGB);
-            graphicsFactor = ComponentAssembly.GraphicsPerformance(effectiveTier, memoryGb);
+            var gpu = ReadOrdinaryGpu(item, catalog);
+            hardware.Add(BenchmarkHardware.FromGpu(gpu.ModelItem, gpu.UsableMemoryGB));
+            return;
         }
-        hardware.Add(new BenchmarkHardware(kind, modelId, effectiveTier, graphicsFactor));
+        var kind = CollectionHardwareProfiles.TryComponent(item.Identifier, out var profile) ? profile.Kind :
+            WorkroomMachineAssembly.KindForTag(catalog?.Owner.Tag ?? "unknown");
+        hardware.Add(new BenchmarkHardware(kind, item.Identifier, WorkroomComponentAssembly.Configuration(item)));
         if (kind == "ram") memory += WorkroomComponentAssembly.Capacity(item);
         if (kind == "storage") storage += WorkroomComponentAssembly.Capacity(item);
         if (kind != "psu") return;
@@ -84,10 +99,30 @@ internal static class MachineBenchmark
         var result = MachineBenchmarkRecord.Read(info, assessment).Result;
         if (!result.Available) return result.Refusal == BenchmarkRefusal.Incomplete
             ? LanguageText.Get("benchmark.incomplete") : LanguageText.Get("benchmark.unknown");
-        if (!detailed) return LanguageText.Get("benchmark.compact", result.Score);
-        var text = LanguageText.Get("benchmark.total", result.Score);
-        if (result.PowerLimited) text += "\n" + LanguageText.Get("benchmark.power_limited");
-        if (result.CoolingLimited) text += "\n" + LanguageText.Get("benchmark.cooling_limited");
+        var text = detailed ? LanguageText.Get("benchmark.total", result.Score) : LanguageText.Get("benchmark.compact", result.Score);
+        var scores = result.Workloads;
+        if (scores != null && scores.Limits == null)
+        {
+            text += "\n" + LanguageText.Get("benchmark.workloads", scores.Gaming, scores.Rendering);
+            if (detailed && scores.BoardLimited) text += "\n" + LanguageText.Get("benchmark.board_limited");
+        }
+        if (detailed && result.PowerLimited) text += "\n" + LanguageText.Get("benchmark.power_limited");
+        if (detailed && result.CoolingLimited) text += "\n" + LanguageText.Get("benchmark.cooling_limited");
+        if (scores?.Limits is { } limits) text += "\n" + DescribeWorkloads(scores, limits);
         return text;
+    }
+
+    internal static string DescribeWorkloads(WorkloadScores scores, WorkloadLimits limits) =>
+        LanguageText.Get("benchmark.workload_detail", LanguageText.Get("benchmark.gaming"), scores.Gaming, DescribeLimits(limits.Gaming)) +
+        "\n" + LanguageText.Get("benchmark.workload_detail", LanguageText.Get("benchmark.rendering"), scores.Rendering, DescribeLimits(limits.Rendering));
+
+    private static string DescribeLimits(BenchmarkLimit factors)
+    {
+        if (factors == BenchmarkLimit.None) return LanguageText.Get("benchmark.limit_none");
+        var names = new List<string>(3);
+        if ((factors & BenchmarkLimit.Motherboard) != 0) names.Add(LanguageText.Get("workroom.machine.motherboard"));
+        if ((factors & BenchmarkLimit.Power) != 0) names.Add(LanguageText.Get("workroom.machine.psu"));
+        if ((factors & BenchmarkLimit.Cooling) != 0) names.Add(LanguageText.Get("benchmark.limit_cooling"));
+        return string.Join(LanguageText.Get("list.separator"), names);
     }
 }

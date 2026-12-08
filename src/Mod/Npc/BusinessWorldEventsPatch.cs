@@ -10,6 +10,7 @@ internal static class BusinessWorldEventsPatch
     private struct Observation
     {
         internal UiReference Store, Client, Head;
+        internal CollectionBusinessRuntime.MerchantDismissal? Dismissing;
         internal bool Arrived;
         internal int Queued;
         internal bool Same(Observation other) => Store == other.Store && Client == other.Client &&
@@ -26,9 +27,15 @@ internal static class BusinessWorldEventsPatch
             Head = queue != null && queue.Count != 0 ? queue[0]?.ReferenceKey() ?? UiReference.Zero : UiReference.Zero };
     }
 
-    private static void Prefix(MethodBase __originalMethod, out Observation? __state)
+    private static void Prefix(object __instance, MethodBase __originalMethod, out Observation? __state)
     {
         __state = null;
+        if (__originalMethod.Name == "DismissCurrentClient")
+        {
+            var business = WorkroomDriver.Current?.CollectionBusiness;
+            __state = new Observation { Dismissing = business?.CaptureMerchantDismissal((PlayerStore)__instance) };
+            return;
+        }
         // TryCallNextClient can be an idle native poll. Its no-op calls (and
         // repeated UI hide/leave calls) must not restart every business module.
         if (__originalMethod.Name != "TryCallNextClient" && __originalMethod.Name != "GetNextClient" &&
@@ -53,12 +60,13 @@ internal static class BusinessWorldEventsPatch
 
     private static IEnumerable<MethodBase> TargetMethods()
     {
-        // Signatures verified in the installed Assembly-CSharp interop assembly.
+        // Signatures verified in the installed Assembly-CSharp assembly.
         // These callbacks wake a later observation; leaving-start is not proof
         // that the visitor is gone, and SaveGame completion is not inferred here.
         // Dismiss clears currentClientInstance before the nested UI callbacks;
         // their unchanged snapshots can suppress Wake, so observe dismissal itself.
-        foreach (var name in new[] { "BeginDay", "OnShutterOpened", "GetNextClient", "TryCallNextClient",
+        // BuyOutStore and OnMortgagePaidOff both set IsPropertyPaid before calling OnStoreOwned.
+        foreach (var name in new[] { "BeginDay", "OnShutterOpened", "OnStoreOwned", "GetNextClient", "TryCallNextClient",
             "OnItemBought", "OnItemsSold", "DismissCurrentClient" })
         {
             var arguments = name switch
@@ -78,21 +86,36 @@ internal static class BusinessWorldEventsPatch
                 name == "HideClient" ? Type.EmptyTypes : new[] { typeof(bool) }) ?? throw new MissingMethodException(name);
     }
 
+    private static void Postfix(object __instance, MethodBase __originalMethod)
+    {
+        if (__originalMethod.Name == "OnStoreOwned")
+            WorkroomDriver.Current?.CollectionBusiness.OnPropertyOwned((PlayerStore)__instance);
+        if (__originalMethod.Name is "OnArrived" or "SetImmediatlyArrive")
+        {
+            var store = WorkroomNativeContext.ExistingStore();
+            if (store != null) WorkroomDriver.Current?.CollectionBusiness.ClientStarted(store);
+        }
+    }
+
     private static Exception? Finalizer(Exception? __exception, Observation? __state, MethodBase __originalMethod)
     {
-        if (__originalMethod.Name == "OnShutterOpened")
+        var name = __originalMethod.Name;
+        if (name == "OnShutterOpened" && __exception == null)
             try { var store = WorkroomNativeContext.ExistingStore(); if (store != null) WorkroomDriver.Current?.CollectionBusiness.OnOpenDay(store); }
             catch (Exception error) { Core.Log?.Warning("收藏开店安排失败：" + error); }
-        if (__originalMethod.Name is "HideClient" or "OnClientStartLeaving" or "QueueClientLeaveAnimation" or "DismissCurrentClient")
-            try { WorkroomDriver.Current?.CollectionBusiness.ClientEnded(); }
+        var dismissal = __state?.Dismissing;
+        var departed = dismissal != null && dismissal.Runtime.MerchantDismissalCurrent(dismissal);
+        if (departed || name is "HideClient" or "OnClientStartLeaving" or "QueueClientLeaveAnimation")
+            try { (dismissal?.Runtime ?? WorkroomDriver.Current?.CollectionBusiness)?.ClientEnded(); }
             catch (Exception error) { Core.Log?.Warning("来客结束观察失败：" + error); }
         var changed = true;
-        if (__state.HasValue)
+        if (__state.HasValue && name != "DismissCurrentClient")
             try { changed = !__state.Value.Same(Observe()); }
             catch (Exception error) { Core.Log?.Warning("来客事件后读取队列失败：" + error); }
         if (changed || __exception != null)
             try { BusinessRuntime.Wake(); }
             catch (Exception error) { Core.Log?.Warning("来客变化通知失败：" + error); }
+        if (departed) dismissal!.Runtime.MerchantDismissed(dismissal);
         return __exception;
     }
 }

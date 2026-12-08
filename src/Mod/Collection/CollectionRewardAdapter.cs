@@ -118,10 +118,10 @@ internal sealed class CollectionRewardAdapter
             throw new InvalidOperationException("收藏交付形状不符合单件实心合同。");
         return NativeInventoryAccess.TryPlanBatch(new[] { target }, new[] { snapshot }, out _, out _);
     }
-    internal SlotMarker? Marker(GameGridInventory target, WorkroomItemCodec.Candidate candidate, WorkroomItemCodec.Snapshot snapshot, bool allowRotation = false)
+    internal SlotMarker? Marker(GameGridInventory target, WorkroomItemCodec.Candidate candidate, WorkroomItemCodec.Snapshot snapshot)
     {
         var root = candidate.Root;
-        var marker = target.TryFindOneValidInventorySlot(root, !allowRotation);
+        var marker = target.TryFindOneValidInventorySlot(root, false);
         return marker != null && marker.inventory != null && marker.inventory.ReferenceKey() == target.ReferenceKey() &&
             marker.targetItem == null && marker.numTransfer == snapshot.Count && marker.IsValid() &&
             GeneralHelper.MayOwnershipAcceptItem(root, target) &&

@@ -26,7 +26,7 @@ internal sealed partial class ServerOrdersRuntime
         internal readonly int Day;
         internal StoreClient? Visitor;
         internal string Identity = "";
-        internal bool Attempted;
+        internal bool Attempted, EnqueueFailed;
         internal QueueTicket(ServerOrderContext context, object manager, int day)
         { Context = context; Manager = manager; Day = day; }
     }
@@ -152,7 +152,7 @@ internal sealed partial class ServerOrdersRuntime
         if (existing != null) { ConfirmQueued(existing); PrioritizeQueued(store); return; }
         if (IsDelivery(adapter.Visitor(store)) || document.LastVisitDay == adapter.Day ||
             document.Orders.Any(order => order.VisitId != "")) return;
-        var due = document.Orders.Where(order => order.VisitId == "" && order.DueDay <= adapter.Day)
+        var due = document.Orders.Where(order => order.AvailableModel && order.VisitId == "" && order.DueDay <= adapter.Day)
             .Select(order => order.Id).ToArray();
         if (due.Length == 0) return;
         var ticket = new QueueTicket(bound, manager, adapter.Day);
@@ -173,6 +173,7 @@ internal sealed partial class ServerOrdersRuntime
         {
             // No queue invocation means no native insertion could have happened.
             if (!ticket.Attempted && ReferenceEquals(queueTicket, ticket)) queueTicket = null;
+            else if (ticket.Attempted) ticket.EnqueueFailed = true;
             throw;
         }
         adapter.RequireCurrent(ticket.Context);
@@ -192,7 +193,12 @@ internal sealed partial class ServerOrdersRuntime
         var found = ReferenceEquals(visitor, ticket.Visitor) || stack.Any(item => ReferenceEquals(item, ticket.Visitor));
         // An absent queue entry alone is not proof of failure: native GetNextClient
         // removes it before assigning currentClientInstance. Keep the original.
-        if (!found) return;
+        if (!found)
+        {
+            // An unsuccessful enqueue gets one day to surface in the queue or current visitor.
+            if (ticket.EnqueueFailed && adapter.Day > ticket.Day) queueTicket = null;
+            return;
+        }
         if (QueueIdentity(ticket.Visitor) != ticket.Identity)
             throw new InvalidOperationException("送货原访客批次、日期或订单已变化。");
         ConfirmQueued(ticket.Visitor);
@@ -225,7 +231,7 @@ internal sealed partial class ServerOrdersRuntime
         {
             adapter.RequireCurrent(context);
             var order = document!.Orders.SingleOrDefault(item => item.Id == original.Id);
-            if (order == null || order.Placed) continue;
+            if (order == null || order.Placed || !order.AvailableModel) continue;
             if (!expected.Contains(order.Id)) throw new InvalidOperationException("来访货单与预订快照不一致。");
             var offered = adapter.Probe(order.Id, visit);
             if (offered == NpcStockState.Present)
@@ -238,7 +244,7 @@ internal sealed partial class ServerOrdersRuntime
             try
             {
                 adapter.Stock(context.Owner, visitor, order.Id, visit,
-                    ServerOrderCatalog.Identifier(order.Kind, order.Tier), order.Directed, value => room = value);
+                    order.Identifier, order.Directed, value => room = value);
                 adapter.RequireCurrent(context);
                 if (adapter.Probe(order.Id, visit) != NpcStockState.Present)
                     throw new InvalidOperationException("预订货物上柜结果尚未确认。");
@@ -295,7 +301,7 @@ internal sealed partial class ServerOrdersRuntime
         var order = document.Orders.SingleOrDefault(value => item.IsTag(ItemOrderPrefix + value.Id));
         if (order == null || order.VisitId == "") return;
         if (!item.IsTag(ItemVisitPrefix + order.VisitId) ||
-            Core.Clean(item.identifier) != ServerOrderCatalog.Identifier(order.Kind, order.Tier))
+            Core.Clean(item.identifier) != order.Identifier)
             throw new InvalidOperationException("成交观察与原预订型号或来访不一致。");
         if (!purchases.TryGetValue(order.Id, out var previous) || purchaseCall != null &&
             !ReferenceEquals(previous.Call, purchaseCall) && previous.Call?.Completed != true)
@@ -313,8 +319,8 @@ internal sealed partial class ServerOrdersRuntime
         var orders = document.Orders.Where(order => order.VisitId != "").ToArray();
         if (orders.Length == 0) return;
         adapter.RequireCurrent(context);
-        var all = adapter.Owned(context.Owner);
-        adapter.RequireCurrent(context);
+        IReadOnlyList<GameItem>? all = null;
+        Dictionary<string, List<GameItem>>? byOrderTag = null;
         foreach (var order in orders)
         {
             purchases.TryGetValue(order.Id, out var observation);
@@ -335,14 +341,35 @@ internal sealed partial class ServerOrdersRuntime
                     purchases.Remove(order.Id);
                 continue;
             }
+            var orderTag = ItemOrderPrefix + order.Id;
+            if (all == null)
+            {
+                all = adapter.Owned(context.Owner);
+                adapter.RequireCurrent(context);
+            }
+            IReadOnlyList<GameItem> candidates = all;
+            if (orders.Length > 1)
+            {
+                if (byOrderTag == null)
+                {
+                    byOrderTag = orders.ToDictionary(row => ItemOrderPrefix + row.Id, _ => new List<GameItem>(), StringComparer.Ordinal);
+                    foreach (var item in all)
+                    {
+                        if (item == null) throw new InvalidOperationException("玩家物品列表含无效项。");
+                        foreach (var tag in item.modifiedState.dict.Keys)
+                            if (byOrderTag.TryGetValue(tag, out var matches)) matches.Add(item);
+                    }
+                }
+                candidates = byOrderTag[orderTag];
+            }
             GameItem? owned = null;
-            foreach (var item in all)
+            foreach (var item in candidates)
             {
                 if (item == null) throw new InvalidOperationException("玩家物品列表含无效项。");
-                if (!item.IsTag(ItemOrderPrefix + order.Id) || !GeneralHelper.IsItemOwned(item)) continue;
+                if (!item.IsTag(orderTag) || !GeneralHelper.IsItemOwned(item)) continue;
                 if (owned != null) throw new InvalidOperationException("同一预订出现多个已拥有实物。");
                 if (!item.IsTag(ItemVisitPrefix + order.VisitId) ||
-                    Core.Clean(item.identifier) != ServerOrderCatalog.Identifier(order.Kind, order.Tier))
+                    Core.Clean(item.identifier) != order.Identifier)
                     throw new InvalidOperationException("已拥有预订型号或来访凭据不一致。");
                 owned = item;
             }
@@ -361,6 +388,9 @@ internal sealed partial class ServerOrdersRuntime
                 throw new InvalidOperationException("已拥有实物不属于原成交观察。");
             if (!order.Placed) Commit(ServerOrderRules.PrepareMarkPlaced(document!, order.Id, order.VisitId));
             adapter.ClearRetail(owned);
+            // Native feature callbacks can move, insert or retag the other originals.
+            all = null;
+            byOrderTag = null;
             adapter.RequireCurrent(context);
             Commit(ServerOrderRules.PrepareCompletePurchased(document!, order.Id, order.VisitId));
             purchases.Remove(order.Id);
@@ -370,12 +400,21 @@ internal sealed partial class ServerOrdersRuntime
     {
         if (document == null || bound == null || document.LastVisitId == "" ||
             !document.Orders.Any(order => order.VisitId == document.LastVisitId) ||
-            VisitorLive(bound.Owner, document.LastVisitId) || adapter.StockPending || purchases.Count != 0) return;
+            VisitorLive(bound.Owner, document.LastVisitId) || adapter.StockPending) return;
+        var context = bound;
+        var visit = document.LastVisitId;
+        // A failed native purchase remains ambiguous until this exact visit and all its
+        // sale stock have gone. Other purchase observations still own their normal checks.
+        if (purchases.Values.Any(p => p.Visit != visit || p.Call?.Completed != false)) return;
         var day = adapter.Day;
         if (!document.LastVisitArrived && day <= document.LastVisitDay) return;
         foreach (var order in document.Orders.Where(order => order.VisitId == document.LastVisitId))
             if (adapter.Probe(order.Id, document.LastVisitId) != NpcStockState.Empty) return;
-        Commit(ServerOrderRules.PrepareFinishVisit(document, document.LastVisitId, day));
+        adapter.RequireCurrent(context);
+        Commit(ServerOrderRules.PrepareFinishVisit(document, visit, day));
+        if (!ReferenceEquals(bound, context)) return;
+        foreach (var id in purchases.Where(pair => pair.Value.Visit == visit).Select(pair => pair.Key).ToArray())
+            purchases.Remove(id);
     }
     private bool VisitorLive(PlayerStore store, string visit)
     {

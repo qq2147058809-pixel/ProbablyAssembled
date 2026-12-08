@@ -10,6 +10,7 @@ internal static class ServerRoomMachineCatalog
 {
     internal const string Mining = "mining", Server = "server";
     internal const string Doctor = "pcrepair.collection.doctor_machine";
+    internal const string DoctorProduction = "pcrepair.doctor_machine_production";
     internal sealed class Model
     {
         internal readonly string Identifier, Kind;
@@ -29,9 +30,10 @@ internal static class ServerRoomMachineCatalog
         new Model(Server,1,0,1,2), new Model(Server,2,0,1,4), new Model(Server,3,0,2,6),
         new Model(Server,4,0,3,8), new Model(Server,5,0,4,12)
     });
+    internal static Model Production { get; } = new Model(Mining,5,10,0,0,DoctorProduction,true);
     private static readonly IReadOnlyDictionary<string, Model> models = Ordinary.Concat(new[]
     {
-        new Model(Mining,5,10,0,0,Doctor,true), new Model(Mining,5,10,0,0,Doctor + "_broken",true)
+        new Model(Mining,5,10,0,0,Doctor,true), new Model(Mining,5,10,0,0,Doctor + "_broken",true), Production
     }).ToDictionary(model => model.Identifier, StringComparer.Ordinal);
     internal static bool IsKind(string? kind) => kind is Mining or Server;
     internal static bool TryFind(string? identifier, out Model model)

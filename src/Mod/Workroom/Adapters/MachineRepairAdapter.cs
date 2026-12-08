@@ -81,10 +81,10 @@ internal sealed class MachineRepairAdapter : IMachineRepairAdapter
         var spec = snapshot == null ? null : ComponentCatalog.Find(snapshot.Identifier);
         var tag = stamp.Family == "motherboard" ? ComponentCatalog.MotherboardTag : ComponentCatalog.CaseTag;
         var matches = spec != null && spec.Owner.Tag == tag;
-        var intactId = matches ? new ComponentCatalog.Item(spec!.Owner, spec.Tier, false).Id : "";
+        var intactId = matches ? spec!.Model.Identifier(false) : "";
         var body = new BodyFacts(snapshot != null, matches, snapshot?.Count ?? 0, snapshot != null && Bare(snapshot),
             snapshot != null && Locked(snapshot), spec?.Broken == true && snapshot?.Broken == true,
-            spec?.Tier ?? 0, intactId, intactId.Length == 0 ? 0 : ComponentCatalog.Find(intactId)!.Value);
+            spec?.Tier ?? 0, intactId, matches ? spec!.Model.Value(false) : 0);
         // Persistent capture/restore owns structural validation. Preview reads this trusted projection without creating native items.
         var before = state.Items;
         var materials = before.Where(record => WorkroomComponentParts.UsableMaterial(record, record.Item.Identifier))

@@ -57,6 +57,13 @@ internal static class CollectionRoom
             (facts.ReservedWatts * 1.15m > facts.BasePower || facts.ReservedWatts > facts.BaseHeat)) return "capacity";
         return "";
     }
+    internal static CollectionRoomPlan QuoteGallery(CollectionRoomPlace place, bool cabinetOccupied)
+    {
+        var stored = place is CollectionRoomPlace.Box or CollectionRoomPlace.Room;
+        return new(stored && !cabinetOccupied ? "" : "unavailable",
+            place == CollectionRoomPlace.Display ? "" : "unavailable");
+    }
+
     internal static CollectionRoomPlan Quote(CollectionRoomInput input)
     {
         if (!input.Owned || !input.Root) return new("store_first", "unavailable");

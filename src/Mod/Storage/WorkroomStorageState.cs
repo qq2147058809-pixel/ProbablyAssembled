@@ -141,7 +141,7 @@ internal sealed partial class WorkroomStorageState
         WorkroomComponentAssembly.ValidateSlots(value.Items);
         CollectionStateCodec.ValidateCustody(ledger,value.Items);
     }
-    private Document NewPlan(List<Record> items, CollectionLedger.Document? collection)
+    private Document NewPlan(IReadOnlyList<Record> items, CollectionLedger.Document? collection)
     {
         // Existing pure plan algorithms intentionally replace record objects.
         // Preserve metadata outside their typed view for the same custody ID.

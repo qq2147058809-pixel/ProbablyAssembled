@@ -35,6 +35,57 @@ internal static partial class WorkroomComponentParts
         item.EnableTag(SeedTag, false);
         item.state.GetTag(SeedTag).SetString(StableSeed(family, item.uniqueId).ToString(CultureInfo.InvariantCulture));
     }
+    internal const string FactorySplitTag = "PCREPAIR_GPU_FACTORY_SPLIT_V1";
+
+    // A factory card is still unopened merchandise. Freeze the leaves without allocating native identities.
+    internal static void SaveFactorySplit(GameItem item, ComponentCatalog.Item spec, long intactBudget)
+    {
+        var plan = ComponentAssembly.PlanSplit(ComponentRecipes.Family("gpu"), spec.Tier, intactBudget, true,
+            ReadSeed(item)!.Value, 1, 1, WorkroomComponentTemplates.Prices, spec.Model);
+        var saved = new JArray(plan.Select(part => new JObject
+        {
+            ["id"] = part.Definition.Identifier + (part.Broken ? "_broken" : ""),
+            ["value"] = part.Intact
+        }));
+        item.EnableTag(FactorySplitTag, false);
+        item.state.GetTag(FactorySplitTag).SetString(saved.ToString(Formatting.None));
+    }
+
+    internal static IReadOnlyList<PlannedComponentPart>? ReadFactorySplit(WorkroomItemCodec.Node node, long intactBudget)
+    {
+        if (!node.State.TryGetValue(FactorySplitTag, out var tag) || !tag["valueEnabled"].BoolValue()) return null;
+        var spec = ComponentCatalog.Find(node.Identifier);
+        if (spec?.Broken != true || spec.Model.IsLegacy || spec.Model.Gpu is not { } gpu)
+            throw new InvalidOperationException("显卡出厂拆件记录与型号不符。");
+
+        // Only the derived tag payload is recoverable. Null lets both callers use
+        // their ordinary split plan with the saved budget, seed and native identity.
+        var raw = tag["internalValueString"].ToString();
+        JArray saved;
+        try { saved = JArray.Parse(raw, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error }); }
+        catch (JsonReaderException) { return null; }
+
+        if (saved.Count != gpu.ModuleCount + 2) return null;
+        var leaves = new List<PlannedComponentPart>(saved.Count);
+        var remaining = intactBudget;
+        foreach (var token in saved)
+        {
+            if (token is not JObject row || row["id"]?.Type != JTokenType.String ||
+                !ComponentRecipes.TryPart((string)row["id"]!, out var part) ||
+                row["value"] is not { Type: JTokenType.Integer } value ||
+                !long.TryParse(value.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var intact) ||
+                intact > remaining) return null;
+            remaining -= intact;
+            leaves.Add(new PlannedComponentPart(part, intact, ((string)row["id"]!).EndsWith("_broken", StringComparison.Ordinal)));
+        }
+        if (remaining != 0 || !ComponentAssembly.IsFactoryDamageCount(leaves.Count, leaves.Count(part => part.Broken)) ||
+            leaves.Count(part => part.Definition.Identifier == "pcrepair.gpu_body") != 1 ||
+            leaves.Count(part => part.Definition.Identifier == gpu.CoreId) != 1 ||
+            leaves.Count(part => part.Definition.Family.Key == "gpu" && part.Definition.Kind == "memory" &&
+                part.Definition.CapacityGB == gpu.MemoryModuleGB) != gpu.ModuleCount) return null;
+        return leaves;
+    }
+
     internal static void WritePart(GameItem item, PartInfo info)
     {
         item.EnableTag(PartTag, false);
@@ -50,6 +101,9 @@ internal static partial class WorkroomComponentParts
 
     internal static string PartName(WorkroomComponentTemplates.PartDefinition definition, bool broken = false)
     {
+        if (ComponentItemText.TryCustomCore(WorkroomComponentTemplates.ItemId(definition, broken), out var model, out var asset) &&
+            model.TextKeyPrefix is string prefix)
+            return ComponentItemText.CustomText(prefix, asset, "name");
         var name = definition.Family.PartName(definition.Kind);
         if (definition.Family.Key == "psu" && definition.Kind == "power")
             name = WorkroomComponentTemplates.Text("power_part_name", name, WorkroomComponentTemplates.PsuWatts(definition.Tier));
@@ -59,20 +113,41 @@ internal static partial class WorkroomComponentParts
         else if (definition.Tier > 0) return WorkroomComponentTemplates.Text(broken ? "part_broken_name" : "part_name", name, definition.Tier);
         return broken ? WorkroomComponentTemplates.Text("broken_spec_name", name) : name;
     }
+    internal static string PartPurpose(string id) => ComponentItemText.TryCustomCore(id, out var model, out var asset)
+        ? ComponentItemText.CustomText(model.TextKeyPrefix!, asset, "description")
+        : HardwareCopy.Purpose(id);
+
+    internal static string PartDescription(WorkroomComponentTemplates.PartDefinition definition, bool broken, long? intact)
+    {
+        var id = WorkroomComponentTemplates.ItemId(definition, broken);
+        var description = PartPurpose(id) + "\n" + HardwareCopy.Appearance(id);
+        if (intact.HasValue) description += "\n" + HardwareCopy.PartValue(intact.Value);
+        if (definition.CapacityGB > 0)
+            description += "\n" + LanguageText.Get("hardware.part.capacity", FormatCapacity(definition.CapacityGB));
+        else if (definition.Family.Key == "cooler" && definition.Kind == "fan")
+            description += "\n" + LanguageText.Get("hardware.part.cooler_fan");
+        if (definition.Family.Key == "psu" && definition.Kind == "power")
+            description += "\n" + LanguageText.Get("hardware.part.power", WorkroomComponentTemplates.PsuWatts(definition.Tier));
+        if (definition.Family.Key == "fan" && definition.Kind == "rotor")
+            description += "\n" + LanguageText.Get("hardware.part.rotor");
+        return description;
+    }
+
+    internal static string PartFlavor(string id) => ComponentItemText.TryCustomCore(id, out var model, out var asset)
+        ? ComponentItemText.CustomText(model.TextKeyPrefix!, asset, "flavor") : "";
+
     internal static void UpdateText(GameItem item, WorkroomComponentTemplates.PartDefinition definition, bool broken, long intact)
     {
         var name = PartName(definition, broken);
-        item.identifierName = name; item.SetName(name);
-        item.shortDescription = WorkroomComponentTemplates.Text("part_description", definition.Family.Name, intact);
-        if (definition.CapacityGB > 0) item.shortDescription += "\n" + WorkroomComponentTemplates.Text("capacity_part_description", FormatCapacity(definition.CapacityGB));
-        else if (definition.Specification != "") item.shortDescription += "\n" + WorkroomComponentTemplates.Text("common_part_description");
-        if (definition.Family.Key == "psu" && definition.Kind == "power")
-            item.shortDescription += "\n" + WorkroomComponentTemplates.Text("power_part_description", WorkroomComponentTemplates.PsuWatts(definition.Tier)) +
-                "\n" + WorkroomComponentTemplates.Text("power_integrated");
-        if (definition.Family.Key == "fan" && definition.Kind == "rotor") item.shortDescription += "\n" + WorkroomComponentTemplates.Text("rotor_integrated");
-        item.longDescription = item.shortDescription; item.flavorText = "";
+        item.identifierName = name;
+        item.SetName(name);
+        item.shortDescription = item.longDescription = PartDescription(definition, broken, intact);
+        item.flavorText = PartFlavor(WorkroomComponentTemplates.ItemId(definition, broken));
     }
     internal static string FormatCapacity(long capacity) => capacity >= 1024 && capacity % 1024 == 0 ? capacity / 1024 + "TB" : capacity + "GB";
+    internal static string SpecCapacity(long capacity) =>
+        capacity >= 1024 && capacity % 1024 == 0 ? capacity / 1024 + " TB" : capacity + " GB";
+
     internal static string CapacityText(IEnumerable<WorkroomItemCodec.Snapshot> parts)
     {
         var power = parts.Where(part => WorkroomComponentTemplates.TryPart(part.Identifier, out var family, out var kind, out _) &&
@@ -147,21 +222,37 @@ internal static partial class WorkroomComponentParts
     }
     internal static int ConfigurationTier(GameItem item) => WorkroomMachineFacts.Read(item) is { } machine ?
         machine.ConfigurationTier : ReadComposition(item) is { } parts ? EffectiveTier(parts) : ComponentNative.TierOf(item);
+    internal static string CompositionDetails(int configurationTier, List<WorkroomItemCodec.Snapshot> parts)
+    {
+        var details = LanguageText.Get("hardware.composition", configurationTier, parts.Count);
+        var modules = parts.Select(part => part.Nodes[0].Part!)
+            .Where(part => part.CapacityGB > 0 || part.Family == "psu" && part.Kind == "power").ToList();
+        if (modules.Count == 0) return details;
+        if (modules[0].Kind == "power")
+        {
+            var watts = modules.Select(part => WorkroomComponentTemplates.PsuWatts(part.Tier)).ToArray();
+            var working = modules.Where(part => !part.Broken).Sum(part => WorkroomComponentTemplates.PsuWatts(part.Tier));
+            return LanguageText.Get("hardware.power.health", watts.Sum(), working) + "\n" +
+                LanguageText.Get("hardware.modules.power", string.Join(" + ", watts)) + "\n" + details;
+        }
+        var amounts = modules.Select(part => part.CapacityGB).ToArray();
+        var intact = modules.Where(part => !part.Broken).Sum(part => part.CapacityGB);
+        return LanguageText.Get("hardware.capacity.health", ComponentItemText.CapacityLabel(modules[0].Family),
+            SpecCapacity(amounts.Sum()), SpecCapacity(intact)) + "\n" +
+            LanguageText.Get("hardware.modules.memory", string.Join(" + ", amounts)) + "\n" + details;
+    }
+
     internal static void RefreshComposition(GameItem item)
     {
         var parts = ReadComposition(item); if (parts == null) return;
         var spec = ComponentCatalog.Find(item.identifier)!; var broken = parts.Any(part => part.Broken);
         if (spec.Broken != broken) throw new InvalidOperationException("成品状态与内部部件不符。");
-        var tier = EffectiveTier(parts);
-        if (tier != spec.Tier) throw new InvalidOperationException("成品身份与真实配置不符。");
-        var capacityGb = ComponentAssembly.Capacity(ComponentFacts.Parts(parts));
-        var name = ComponentItemText.Name(spec);
-        if (capacityGb > 0)
-        {
-            var capacityName = FormatCapacity(capacityGb);
-            name = System.Text.RegularExpressions.Regex.IsMatch(name, @"\d+(?:GB|TB)") ?
-                System.Text.RegularExpressions.Regex.Replace(name, @"\d+(?:GB|TB)", capacityName) : name + " " + capacityName;
-        }
+        var facts = ComponentFacts.Parts(parts);
+        var tier = ComponentAssembly.EffectiveTier(facts);
+        if (ComponentAssembly.ProductIdentifier(ComponentRecipes.Family(facts[0].Family), tier, broken, facts) != spec.Id)
+            throw new InvalidOperationException("成品身份与真实配置不符。");
+        var capacityGb = ComponentAssembly.Capacity(facts);
+        var name = ComponentItemText.ProductName(spec, capacityGb);
         var claim = item.IsTag(ClaimTag) ? WorkroomJson.Deserialize<ClaimInfo>(item.state.GetTag(ClaimTag).valueString,
             WorkroomStorageState.JsonOptions) : null;
         claim ??= new ClaimInfo { Version = 1 };
@@ -175,17 +266,25 @@ internal static partial class WorkroomComponentParts
         else if (claim.Source == "manual" && !string.IsNullOrWhiteSpace(claim.Model)) name = claim.Model;
         else throw new InvalidOperationException("商品标示来源无效。");
         item.identifierName = name; item.SetName(name);
-        var desc = ComponentItemText.Description(spec) + "\n" + WorkroomComponentTemplates.Text("configuration", spec.Tier, tier) +
-            "\n" + WorkroomComponentTemplates.Text("composition_info", parts.Count);
-        var capacity = CapacityText(parts); if (capacity != "") desc += "\n" + capacity;
+        var desc = ComponentItemText.Description(spec) + "\n" + CompositionDetails(tier, parts);
         item.shortDescription = desc; item.longDescription = desc;
-        ComponentNative.SetTradeProperties(item, !broken && ComponentCatalog.IsHighEndEligible(new ComponentCatalog.Item(spec.Owner, tier, false)), !broken && ComponentCatalog.IsHighContrabandEligible(spec));
+        ComponentNative.SetTradeProperties(item, !broken && ComponentCatalog.IsHighEndEligible(spec), !broken && ComponentCatalog.IsHighContrabandEligible(spec));
         AssemblerTrading.RefreshLowerForWorkroom(item);
         // Trade features must not change the stored base value of a composition.
-        item.SetValue(ComponentAssembly.Value(ComponentFacts.Parts(parts)));
+        item.SetValue(ComponentAssembly.Value(facts));
     }
     internal static bool IsSpriteKey(string key) => WorkroomComponentTemplates.TryPart(key, out _, out _, out _) ||
         WorkroomComponentTemplates.TryWhole(key, out var family, out _, out _) && family.Key == "ssd";
+    internal static string PartArtworkName(ComponentDefinition definition, bool broken)
+    {
+        var family = definition.Family;
+        var kind = definition.Kind;
+        var variant = "";
+        if (family.PerformanceKind(kind) || family.Key == "ram" && kind == "memory")
+            variant = definition.Tier >= 4 || family.Key == "ram" && definition.CapacityGB == 16 ? "_advanced" : "_ordinary";
+        return ComponentItemText.StateAsset("part_" + family.Key + "_" + kind + variant, broken);
+    }
+
     internal static Sprite? Sprite(string key)
     {
         var broken = key.EndsWith("_broken", StringComparison.Ordinal);
@@ -196,9 +295,9 @@ internal static partial class WorkroomComponentParts
         var advanced = tier >= 4 || family.Key == "ram" && definition?.CapacityGB == 16;
         var cacheKey = family.Key + "." + kind + (kind == "ssd_whole" ? ".t" + tier : advanced ? ".advanced" : "") + (broken ? ".broken" : "");
         if (sprites.TryGetValue(cacheKey, out var existing) && UiElements.Alive(existing)) return existing;
-        var artwork = kind == "ssd_whole" ? "component_ssd_t" + tier : "part_" + family.Key + "_" + kind +
-            (family.PerformanceKind(kind) || family.Key == "ram" && kind == "memory" ? advanced ? "_advanced" : "_ordinary" : "");
-        var formal = ItemSprites.PartArtwork(artwork + (broken ? "_broken" : ""),kind == "body" ? family.BoardWidth : kind == "ssd_whole" ? 3 : 1);
+        var artwork = definition == null ? ComponentItemText.StateAsset("component_ssd_t" + tier, broken) :
+            PartArtworkName(definition.Rule, broken);
+        var formal = ItemSprites.PartArtwork(artwork, kind == "body" ? family.BoardWidth : kind == "ssd_whole" ? 3 : 1);
         if (formal != null) { sprites[cacheKey] = formal; return formal; }
         var width = kind == "body" ? family.BoardWidth * 16 : kind == "ssd_whole" ? 48 : 16;
         var height = kind == "body" ? family.BoardHeight * 16 : 16;

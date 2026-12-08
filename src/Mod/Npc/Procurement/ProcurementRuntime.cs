@@ -15,6 +15,7 @@ internal sealed partial class ProcurementRuntime
     private int openedDay = -1;
     private bool executing;
     private readonly Dictionary<ProductionContractChannel, (StoreClient Visitor, string Stamp)> configured = new();
+    private readonly Dictionary<ProductionContractChannel, string> companyErrors = new();
     internal string Error { get; private set; } = "";
     internal ProcurementRuntime(WorkroomDriver driver) { this.driver = driver; }
     internal bool Pending => executing || sale != null;
@@ -62,7 +63,7 @@ internal sealed partial class ProcurementRuntime
         // Detached facts only: no clock-driven creation, queueing, cash or persistence.
         return new JObject { ["Schema"] = 1, ["Ready"] = Ready, ["Error"] = Error,
             ["Run"] = context?.Run ?? "", ["Slot"] = context?.Slot ?? -1,
-            ["Revision"] = document?.Revision ?? 0, ["Today"] = Current ? Today : -1,
+            ["Revision"] = document?.Revision ?? 0, ["Today"] = Current ? Today : -1, ["CompanyErrors"] = JObject.FromObject(companyErrors),
             ["Companies"] = document == null ? new JArray() : JArray.FromObject(document.Companies) };
     }
     internal void OnShutterOpened(PlayerStore owner)
@@ -84,8 +85,10 @@ internal sealed partial class ProcurementRuntime
         try
         {
             Require();
+            var binding = context;
             foreach (var snapshot in document!.Companies.ToArray())
             {
+                if (!ReferenceEquals(binding, context) || !Current) return;
                 var channel = snapshot.Channel;
                 var company = ProcurementDocument.At(document!, channel);
                 if (company.Contract is { Status: "complete", BonusClaimed: false }) PayBonus(channel);
@@ -106,7 +109,7 @@ internal sealed partial class ProcurementRuntime
                 {
                     if (company.VisitId.Length > 0) Arrange(channel, company.VisitKind);
                     else if (company.Contract is { Status: "accepted" } accepted && accepted.Offer.DueDay <= Today) Arrange(channel, "delivery");
-                    else if ((company.Contract == null || ProcurementDocument.Resolved(company.Contract)) && company.NextOfferDay <= Today &&
+                    else if ((company.Contract == null || ProcurementDocument.Resolved(company.Contract) && company.Contract is not { Status: "complete", BonusClaimed: false }) && company.NextOfferDay <= Today &&
                         FactionCommerce.SignDisplayed(context!.Owner, Today)) Arrange(channel, "offer");
                 }
             }
@@ -130,8 +133,19 @@ internal sealed partial class ProcurementRuntime
             if (newOffer) item.Contract = offer == null ? null : new ProcurementDocument.Contract
                 { Id = Guid.NewGuid().ToString("N"), Offer = offer };
         });
-        context!.Owner.storeClientManager.AddNextClient(visitor);
-        if (!Current) throw new InvalidOperationException("采购排队期间会话变化。");
+        var binding = context!;
+        try { binding.Owner.storeClientManager.AddNextClient(visitor); }
+        catch (Exception failure)
+        {
+            if (ReferenceEquals(binding, context) && Current)
+            {
+                companyErrors[channel] = failure.Message;
+                Core.Log?.Warning("采购来访排队失败：" + channel + " " + failure);
+            }
+            return;
+        }
+        if (!ReferenceEquals(binding, context) || !Current) return;
+        companyErrors.Remove(channel);
         driver.JiangbaiStory.Prioritize(context.Owner);
     }
     private void EndVisit(ProductionContractChannel channel)
@@ -185,16 +199,24 @@ internal sealed partial class ProcurementRuntime
     {
         var company = ProcurementDocument.At(document!, channel); var amount = checked((int)company.Contract!.Offer.Bonus);
         var visitor = Visitor != null && Matches(Visitor, company) ? Visitor : null;
+        var binding = context!;
+        var before = binding.Owner.GetCash();
+        if ((long)before + amount > int.MaxValue)
+        {
+            companyErrors[channel] = "采购奖金等待现金余额留出空间。";
+            return;
+        }
+        companyErrors.Remove(channel);
         Change(channel, item => item.Contract!.BonusClaimed = true);
-        var before = context!.Owner.GetCash(); context.Owner.ModCash(amount, false);
-        if (!Current || context.Owner.GetCash() - before != amount) throw new InvalidOperationException("采购奖金实际付款不一致，本次不重发。");
+        binding.Owner.ModCash(amount, false);
+        if (!ReferenceEquals(binding, context) || !Current || (long)binding.Owner.GetCash() - before != amount) throw new InvalidOperationException("采购奖金实际付款不一致，本次不重发。");
         if (visitor != null) visitor.ModBudget(-amount);
         Change(channel, item => item.Contract!.BonusPaid = true);
         var message = LanguageText.Get("production.procurement.completed", amount);
         driver.Storage.NotifyText(message);
         if (visitor != null)
         { visitor.allDoneDialogue = new Dialogue().SetText(visitor.displayName, message);
-            var binding = context!; var visit = company.VisitId;
+            var visit = company.VisitId;
             visitor.allDoneDialogue.SetEndAction((Action)(() => FinishDialogue(visitor, binding, visit))); }
     }
     internal sealed class SalePreview
@@ -218,7 +240,7 @@ internal sealed partial class ProcurementRuntime
     internal bool BeforeSessionChange() => !Pending;
     internal void SessionLeaving() => Release();
     internal void Release()
-    { BusinessWork.Cancel("production-procurement"); configured.Clear(); context = null; document = null; raw = null; Error = ""; openedDay = -1; sale = null; }
+    { BusinessWork.Cancel("production-procurement"); configured.Clear(); companyErrors.Clear(); context = null; document = null; raw = null; Error = ""; openedDay = -1; sale = null; }
     private void Fault(Exception failure)
     { Error = failure.Message; Core.Log?.Warning("采购本次操作停止：" + failure); }
 }

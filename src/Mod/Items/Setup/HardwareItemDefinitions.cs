@@ -1,31 +1,30 @@
 using System.Collections.Generic;
+using System.Linq;
 
 namespace PCExpansion;
 
 internal static class HardwareItemDefinitions
 {
     private static readonly ItemAttachment[] behavior = { new MachineContainerAttachment(), new SavedSpriteAttachment() };
+    private static readonly ItemAttachment[] coprocessorBehavior = { new PassiveMaterialAttachment(), new SavedSpriteAttachment() };
+
     internal static IEnumerable<ItemDefinition> All()
     {
-        // Only the ten ordinary dedicated bodies. Doctor bodies belong to CollectionItemDefinitions.
-        foreach (var model in ServerRoomMachine.Definitions)
-        {
-            var definition = model;
+        foreach (var definition in ServerRoomMachine.Definitions.Append(ServerRoomMachine.Production))
             yield return new ItemDefinition(definition.Identifier, "machine_bay", (item, _) => Initialize(item, definition), behavior);
-        }
+        yield return new ItemDefinition(ServerRoomMiningModel.ArrayCoprocessor, "common_electronic",
+            (item, _) => InitializeCoprocessor(item), coprocessorBehavior);
     }
     private static void Initialize(GameItem item, ServerRoomMachine.Definition definition)
     {
-        var name = LanguageText.Get(definition.Kind == ServerRoomMachine.Mining ?
-            "serverroom.item.mining" : "serverroom.item.server", definition.Tier);
-        var description = LanguageText.Get(definition.Kind == ServerRoomMachine.Mining ?
-            "serverroom.item.mining_description" : "serverroom.item.server_description", definition.Tier);
+        var name = ServerRoomHardware.Name(definition);
+        var description = SpecialHardwareText.DedicatedDescription(definition);
         item.identifier = definition.Identifier;
         item.identifierName = name;
         item.SetName(name);
         item.shortDescription = description;
         item.longDescription = description;
-        item.flavorText = LanguageText.Get("serverroom.item.flavor");
+        item.flavorText = HardwareCopy.SpecialFlavor(definition.Identifier);
         item.unitCount = 1;
         item.SetValue(definition.BaseValue);
         item.SetShape(new GridShapeBuilder(ServerRoomHardware.GridWidth, ServerRoomHardware.GridHeight).SetDataFill(1).Build());
@@ -53,5 +52,23 @@ internal static class HardwareItemDefinitions
         AssemblerTrading.RefreshPurchaseEligibility(item);
     }
 
+    internal static string CoprocessorName() => LanguageText.Get("serverroom.item.array_coprocessor");
 
+    private static void InitializeCoprocessor(GameItem item)
+    {
+        item.identifier = ServerRoomMiningModel.ArrayCoprocessor;
+        item.identifierName = CoprocessorName();
+        item.SetName(item.identifierName);
+        item.shortDescription = item.longDescription = SpecialHardwareText.ArrayDescription();
+        item.flavorText = "";
+        item.unitCount = 1;
+        item.SetValue(8000);
+        item.SetShape(new GridShapeBuilder(2, 4).SetDataFill(1).Build());
+        item.SetSpriteQuick("", item.identifier);
+        item.RemoveAllGameItemType();
+        item.DisableTag("MATERIAL_TAG", false);
+        item.SetGameItemType(ComponentNative.SuppliesType);
+        item.soundDragStart = "module_drag";
+        item.soundDragEnd = "module_drop";
+    }
 }

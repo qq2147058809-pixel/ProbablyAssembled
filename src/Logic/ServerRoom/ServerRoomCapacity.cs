@@ -51,12 +51,19 @@ internal static class ServerRoomCapacity
         internal long MemoryGB { get; }
         internal long RequiredMemoryGB { get; }
         internal decimal BaseCompute { get; }
-        internal decimal Fraction => Math.Min((decimal)MemoryGB / RequiredMemoryGB, 1m);
+        internal decimal Watts { get; }
+        internal bool IsCoprocessor { get; }
         internal decimal EffectiveCompute => Intact && MemoryGB >= 4 ? BaseCompute : 0m;
         internal GpuResult(Part part)
-        { Index = part.Index; Identifier = part.Identifier; Tier = part.Tier; Intact = part.Intact;
-          MemoryGB = part.MemoryGB; RequiredMemoryGB = part.RequiredMemoryGB ?? GpuMemory[part.Tier - 1];
-          BaseCompute = part.BaseCompute ?? Compute[part.Tier - 1]; }
+        {
+            Index = part.Index; Identifier = part.Identifier; Tier = part.Tier; Intact = part.Intact;
+            IsCoprocessor = Identifier == ServerRoomMiningModel.ArrayCoprocessor;
+            if (IsCoprocessor) return;
+            MemoryGB = part.MemoryGB;
+            RequiredMemoryGB = part.RequiredMemoryGB ?? GpuMemory[Tier - 1];
+            BaseCompute = part.BaseCompute ?? Compute[Tier - 1];
+            Watts = part.Watts ?? GpuWatts[Tier - 1];
+        }
     }
     internal sealed class Result
     {
@@ -81,7 +88,9 @@ internal static class ServerRoomCapacity
             Kind = input.Kind; Tier = input.Tier; BaseCompute = compute; EffectiveCompute = effective;
             MemoryGB = memory; RequiredMemoryGB = required; Watts = watts;
             CapacityWatts = input.DoctorBody ? 0m : watts;
-            CanRun = input.Kind == "mining" ? input.BodyIntact && cards.Any(gpu => gpu.Intact) : input.AssessmentCanRun;
+            CanRun = input.Kind == "mining"
+                ? input.BodyIntact && cards.Any(gpu => gpu.Intact && !gpu.IsCoprocessor)
+                : input.AssessmentCanRun;
             Intact = input.AssessmentIntact; MissingParts = input.MissingParts; Gpus = Array.AsReadOnly(cards);
         }
     }
@@ -98,15 +107,19 @@ internal static class ServerRoomCapacity
                 throw new ArgumentException("安装件容量事实无效。");
             if (part.Kind == "ram")
             { memory = checked(memory + part.MemoryGB); watts += RamWatts[part.Tier - 1]; continue; }
-            compute += part.BaseCompute ?? Compute[part.Tier - 1];
-            watts += part.Watts ?? (part.Kind == "gpu" ? GpuWatts[part.Tier - 1] : CpuWatts[part.Tier - 1]);
             if (part.Kind == "gpu")
             {
                 var card = new GpuResult(part); cards.Add(card);
-                memory = checked(memory + card.MemoryGB); required = checked(required + card.RequiredMemoryGB);
+                compute += card.BaseCompute;
+                watts += card.Watts;
+                memory = checked(memory + card.MemoryGB);
+                required = checked(required + card.RequiredMemoryGB);
                 effective += card.EffectiveCompute;
+                continue;
             }
-            else required = checked(required + (part.RequiredMemoryGB ?? CpuMemory[part.Tier - 1]));
+            compute += part.BaseCompute ?? Compute[part.Tier - 1];
+            watts += part.Watts ?? CpuWatts[part.Tier - 1];
+            required = checked(required + (part.RequiredMemoryGB ?? CpuMemory[part.Tier - 1]));
         }
         if (input.Kind == "server") effective = required == 0 ? 0 : compute * Math.Min((decimal)memory / required, 1m);
         if (input.Kind == "server" && !input.AssessmentCanRun || !input.BodyIntact) effective = 0;

@@ -15,7 +15,9 @@ internal interface IModLog
 
 internal interface IModPreference<T>
 {
+    // Edits use the native in-memory entry. The group owns the explicit disk commit.
     T Value { get; set; }
+    event Action<T> Changed;
     string DisplayName { get; set; }
     string Description { get; set; }
 }

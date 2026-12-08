@@ -53,10 +53,12 @@ internal interface IPartProcessingAdapter
     string Label(string key, params object[] args);
     string MaterialName(string id);
     void Notify(string key);
-    void ReturnSource(long epoch);
+    RepairReturnOutcome ReturnSource(PartProcessingContext context);
+    void NotifyRepair(RepairReturnOutcome returned, bool collectible);
     void Report(string phase, Exception error);
 }
-internal enum PartProcessingOutcome { Rejected, Stale, Committed, Failed, Unknown }
+internal enum RepairReturnOutcome { Disabled, Returned, Full, Unavailable }
+internal enum PartProcessingOutcome { Rejected, Stale, Committed, Failed, Unknown, CommittedWithWarning }
 
 // Quotes and confirmations belong to this driver instance. UI replacement only
 // revokes display tokens; it cannot discard an unresolved publication command.
@@ -219,14 +221,20 @@ internal sealed class PartProcessingRuntime
         pending = null;
         if (result == PartProcessingOutcome.Committed)
         {
-            OperationNotices.Feedback(() =>
+            var context = token.Facts.Context;
+            if (!adapter.IsCurrentAfterCommit(context)) return result;
+            if (token.Mode == PartProcessingMode.Discard) Feedback("processing_discarded");
+            else
             {
-                if (adapter.IsCurrentAfterCommit(token.Facts.Context))
-                    adapter.Notify(token.Mode == PartProcessingMode.Discard ? "processing_discarded" : "processing_repaired");
-            });
-            if (token.Mode == PartProcessingMode.Repair)
-                try { if (adapter.IsCurrentAfterCommit(token.Facts.Context)) adapter.ReturnSource(token.Facts.Context.Epoch); }
-                catch (Exception error) { Report("auto-return", error); }
+                var collectible = token.Facts.Target.CollectionTypeId.Length != 0;
+                var returned = executionFailed && collectible ? RepairReturnOutcome.Unavailable : adapter.ReturnSource(context);
+                if (returned == RepairReturnOutcome.Unavailable) result = PartProcessingOutcome.CommittedWithWarning;
+                if (adapter.IsCurrentAfterCommit(context))
+                {
+                    if (result == PartProcessingOutcome.CommittedWithWarning) Feedback("processing_repaired_with_warning");
+                    else OperationNotices.Feedback(() => adapter.NotifyRepair(returned, collectible));
+                }
+            }
         }
         else if (result is PartProcessingOutcome.Failed or PartProcessingOutcome.Unknown) faulted = true;
         return result;

@@ -32,7 +32,6 @@ internal sealed partial class CollectionBusinessRuntime
         }
     }
     private readonly CollectionBusinessAdapter adapter;
-    private readonly CollectionShopView shop;
     private readonly CollectionQuestDialogue dialogue;
     private Publication? publication;
     private Projection? projection;
@@ -41,10 +40,9 @@ internal sealed partial class CollectionBusinessRuntime
     private object? operation;
     private CollectionBusinessOutcome outcome;
     internal CollectionBusinessRuntime(CollectionBusinessAdapter adapter)
-    { this.adapter = adapter; shop = new CollectionShopView(this); dialogue = new CollectionQuestDialogue(this, adapter); }
+    { this.adapter = adapter; dialogue = new CollectionQuestDialogue(this, adapter); }
     internal bool Pending => executing || publication != null || payment != null || opening?.InProgress == true || ReceiptPending || !OwnerCurrent();
     internal bool ReceiptPending => receipts.Count != 0 || trade != null || scavenging != null;
-    internal bool ShopOpen => shop.Open;
     internal bool OwnsOperation(object lease) => executing && ReferenceEquals(operation, lease);
     private Projection Current
     {
@@ -82,7 +80,7 @@ internal sealed partial class CollectionBusinessRuntime
         catch (Exception error)
         {
             lastRunFaulted = true;
-            if (outcome != CollectionBusinessOutcome.Committed)
+            if (outcome is not (CollectionBusinessOutcome.Committed or CollectionBusinessOutcome.Unknown))
                 outcome = publication != null || payment != null ? CollectionBusinessOutcome.Unknown : CollectionBusinessOutcome.Failed;
             adapter.Report("operation", error);
         }
@@ -137,37 +135,52 @@ internal sealed partial class CollectionBusinessRuntime
     }
     // Save is not a recovery trigger. Only an executing native operation owns
     // an exclusion window; no debit, reward, receipt or publication is replayed.
-    internal bool BeforeSave() => !executing && publication == null && payment == null && questTransfer == null &&
-        trade == null && scavenging == null;
-    internal bool BeforeSessionChange() => BeforeSave();
+    internal bool BeforeSave() => BeforeSessionChange() && trade == null;
+    internal bool BeforeSessionChange() => !executing && publication == null && payment == null &&
+        questTransfer == null && scavenging == null;
     internal void SessionReady()
     {
-        if (!BeforeSave()) return;
+        if (!BeforeSessionChange() || trade != null && adapter.IsCurrent(trade.Context)) return;
         bound = adapter.ReadContext();
+        // A synchronous load can finish inside the old native checkout. Its remaining
+        // callbacks still see the old scope until its outermost finalizer returns.
+        if (trade == null) ActivateBoundSession();
+    }
+    private void ActivateBoundSession()
+    {
+        if (bound != null)
+        {
+            ObserveOwnership(bound.Owner, migrated: true);
+            if (bound.Owner.storeState == PlayerStore.StoreState.OPEN)
+                opening = new Opening(bound, adapter.Day);
+        }
         WorldChanged();
     }
     internal void SessionLeaving()
     {
         if (!BeforeSessionChange()) throw new InvalidOperationException("收藏来源原凭据尚未完成，不能切换会话。");
         bound = null; projection = null; opening = null; unresolvedReceipt = null;
+        ownership = null; arrival = null; departure = null;
         SceneChanged();
     }
     internal void SceneChanged()
     {
-        shopGeneration++; questGeneration++;
+        questGeneration++;
         var cleanup = new OwnedUiCleanup();
-        cleanup.Run("collection-shop", shop.Close); cleanup.Run("collection-dialogue", dialogue.Close);
+        cleanup.Run("collection-dialogue", dialogue.Close);
         cleanup.ThrowIfFailed();
-        restoredClient = departingClient = UiReference.Zero;
+        departingClient = UiReference.Zero;
+        departingContext = null;
+        suppliedAye = null;
         publication = null; payment = null; questTransfer = null; receipts.Clear();
     }
-    internal void CloseShop() { shopGeneration++; shop.Close(); }
     internal void PrepareRelease()
     {
-        if (!BeforeSessionChange()) throw new InvalidOperationException("收藏来源原凭据未完成，不能释放所有者。");
+        if (!BeforeSave()) throw new InvalidOperationException("收藏来源原凭据未完成，不能释放所有者。");
         // End admission before the driver stops. UI references remain with their
         // concrete owners and can be cleaned independently after processing stops.
         bound = null; projection = null; opening = null;
+        ownership = null; arrival = null; departure = null;
     }
     internal void Release() => SceneChanged();
     internal void WorldChanged()
@@ -178,6 +191,7 @@ internal sealed partial class CollectionBusinessRuntime
         // Pending includes this queue and must not prevent its own completion.
         if (receipts.Count != 0) Drain();
         if (Pending || questTransfer != null || !adapter.State.Ready) return;
+        AdvanceOwnership();
         RestoreMerchant();
         AdvanceSources();
     }
@@ -185,7 +199,7 @@ internal sealed partial class CollectionBusinessRuntime
     { try { effect(); } catch (Exception error) { adapter.Report("presentation", error); } }
     internal void AttachDialogue(ref Dialogue root)
     {
-        if (!AttachFishGift(ref root)) dialogue.Attach(ref root);
+        if (!AttachFishGift(ref root) && !AttachMerchantSale(ref root)) dialogue.Attach(ref root);
     }
     internal void NativeFailure(string phase, object scope, Exception error)
     {

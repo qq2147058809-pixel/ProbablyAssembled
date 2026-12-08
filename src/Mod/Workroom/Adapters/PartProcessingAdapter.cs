@@ -216,8 +216,23 @@ internal sealed class PartProcessingAdapter : IPartProcessingAdapter
     public string Label(string key, params object[] args) => WorkroomPanelSkin.Text(key, args);
     public string MaterialName(string id) => LanguageText.Get("material." + id);
     public void Notify(string key) => WorkroomComponentAssembly.Notice(driver.RoomAudio, key);
-    public void ReturnSource(long epoch)
-    { if (driver.Placement.AutoReturn) driver.Placement.ReturnSlots(new[] { WorkroomComponentAssembly.Disassembly }, epoch); }
+    public RepairReturnOutcome ReturnSource(PartProcessingContext context) =>
+        driver.Placement.ReturnRepairedSource(context.SourceId, context.Epoch);
+
+    public void NotifyRepair(RepairReturnOutcome returned, bool collectible)
+    {
+        var message = returned switch
+        {
+            RepairReturnOutcome.Returned => PlacementAdapter.Text("returned"),
+            RepairReturnOutcome.Full => PlacementAdapter.Text("return_full"),
+            RepairReturnOutcome.Disabled => collectible ? PlacementAdapter.Text("auto_return_off") : Text("processing_repaired"),
+            _ => throw new ArgumentOutOfRangeException(nameof(returned))
+        };
+        if (collectible) message = LanguageText.Get("collection.repair.complete") + " " + message;
+        else if (returned == RepairReturnOutcome.Full) message = Text("processing_repaired") + " " + message;
+        driver.Storage.NotifyText(message);
+        driver.RoomAudio.Notice("processing_repaired");
+    }
     public void Report(string phase, Exception error) => Core.Log?.Error("工作间子件处理 " + phase + ": " + error);
     internal static WorkroomStorageState.Record CloneDiscardSource(WorkroomStorageState.Record record)
     {

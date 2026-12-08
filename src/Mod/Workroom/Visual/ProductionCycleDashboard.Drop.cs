@@ -15,9 +15,9 @@ internal sealed class MachineDropBody : MonoBehaviour
 // starts custody. Ingot drops call the same production command as the picker.
 internal sealed partial class ProductionCycleDashboard
 {
-    internal static bool AcceptsDrop(string id, bool turbo) =>
-        BatchServiceWorkroomHost.IsMachine(id) && (turbo || id != ProductionCycleMachine.PackagerId);
-    internal static ProductionCycleDashboard? DropTarget(WorkroomDriver owner, Vector2 point, out BatchServiceDashboard? service, bool openBody = true, bool turbo = false)
+    internal static bool AcceptsDrop(string id, bool includePackager) =>
+        BatchServiceWorkroomHost.IsMachine(id) && (includePackager || id != ProductionCycleMachine.PackagerId);
+    internal static ProductionCycleDashboard? DropTarget(WorkroomDriver owner, Vector2 point, out BatchServiceDashboard? service, bool openBody = true, bool includePackager = false)
     {
         service = null;
         var events = EventSystem.current;
@@ -33,7 +33,7 @@ internal sealed partial class ProductionCycleDashboard
             foreach (var panel in visible)
             {
                 if (!panel.Current || !ReferenceEquals(panel.driver, owner)) continue;
-                if ((turbo || panel.Scanner || panel.HasMetalBay) && target.transform.IsChildOf(panel.machine.contentWindow.rectTransform)) return panel;
+                if (AcceptsDrop(panel.machine.identifier, includePackager) && target.transform.IsChildOf(panel.machine.contentWindow.rectTransform)) return panel;
             }
             service = BatchServiceDashboard.DropTarget(owner, target.transform);
             if (service != null || !openBody) return null;
@@ -41,7 +41,7 @@ internal sealed partial class ProductionCycleDashboard
             var room = target.GetComponentInParent<MachineDropBody>();
             if (room != null)
             {
-                if (AcceptsDrop(room.Identifier, turbo) && BatchServiceWorkroomHost.Open(owner, room.RecordId))
+                if (AcceptsDrop(room.Identifier, includePackager) && BatchServiceWorkroomHost.Open(owner, room.RecordId))
                     machine = BatchServiceWorkroomHost.RoomMachine(room.RecordId);
             }
             else
@@ -49,7 +49,7 @@ internal sealed partial class ProductionCycleDashboard
                 // Native render nodes already identify the item under this hit.
                 // An unrelated container drop must not enumerate any inventories.
                 var item = target.GetComponentInParent<TreeNodeRender>()?.FindParentElement<GameItemElement>();
-                if (item != null && AcceptsDrop(item.identifier, turbo) &&
+                if (item != null && AcceptsDrop(item.identifier, includePackager) &&
                     target.transform.IsChildOf(item.rectTransform))
                     machine = item;
                 if (machine != null && owner.CanUseBatchService(machine) && !machine.contentWindow.IsVisible())
@@ -104,7 +104,8 @@ internal sealed partial class ProductionCycleDashboard
     {
         var record = ids.Count == 1 ? owner.Storage.State.Find(ids[0]) : null;
         var turbo = record != null && ProductionCycleMachine.IsTurboTool(record.Item.Identifier);
-        var panel = DropTarget(owner, point, out var service, turbo: turbo);
+        var equipment = record != null && IsEquipment(record.Item.Identifier);
+        var panel = DropTarget(owner, point, out var service, includePackager: turbo || equipment);
         if (panel == null && service == null) return false;
         owner.UiState.MarkConsumed();
         if (ids.Count != 1)
@@ -126,9 +127,14 @@ internal sealed partial class ProductionCycleDashboard
             }
             return true;
         }
-        if (IsEquipment(record.Item.Identifier))
+        if (equipment)
         {
             var hostId = BatchServiceWorkroomHost.RecordFor(machine);
+            if (hostId == null && record.Item.Identifier == "module_bay_expansion_kit")
+            {
+                BatchServiceWorkroomHost.ExpandShopMachine(owner, machine, record, epoch);
+                return true;
+            }
             var installed = hostId != null ? BatchServiceWorkroomHost.TryInstallFromRecord(owner, hostId, record.Id) :
                 owner.Placement.InstallEquipment(machine, record, epoch);
             if (!installed) owner.Storage.Notify("invalid_position");

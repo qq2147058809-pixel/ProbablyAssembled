@@ -27,6 +27,7 @@ internal static class ProductionContractConfiguration
     private sealed class Variant
     {
         internal string Family="";
+        internal string? ModelId;
         internal int Tier,Capacity,Watts;
         internal long Value;
         internal Dictionary<string,int> Parts=new(StringComparer.Ordinal);
@@ -39,6 +40,7 @@ internal static class ProductionContractConfiguration
     }
     private static readonly Dictionary<int,List<Variant>> variants=new();
     private static readonly Dictionary<string,Result> minima=new(StringComparer.Ordinal);
+    internal static void ClearModelCache() { variants.Clear(); minima.Clear(); }
     internal static Result Minimum(ProductionContractSpec spec,int day)
     {
         var maximum=Enumerable.Range(1,5).Where(t=>ProductionCatalog.OpeningDay(t)<=day).DefaultIfEmpty(0).Max();
@@ -58,7 +60,14 @@ internal static class ProductionContractConfiguration
             if(ram!=null)ramOptions.Add((ram,count,ram.Value*count));
         }
         Result? best=null;
-        var cpuValue=ProductionCatalog.Find(ProductionContractRules.WholeId("cpu",cpu)).PerfectValue;
+        var cpus=ComponentCatalog.ModelsFor(ComponentCatalog.Find(ProductionContractRules.WholeId("cpu",cpu))!.Owner,cpu);
+        var boards=ComponentCatalog.All.Single(type=>type.Tag==ComponentCatalog.MotherboardTag);
+        var platforms=Enumerable.Range(1,maximum).ToDictionary(t=>t,t=>
+            (from processor in cpus
+             from boardModel in ComponentCatalog.ModelsFor(boards,t)
+             where ComponentCatalog.Compatible(boardModel,processor)
+             orderby processor.Value(false)+boardModel.Value(false)
+             select (Cpu:processor,Board:boardModel)).First());
         var caseTier=Enumerable.Range(1,maximum).OrderBy(t=>HardwareEconomyPrices.Component("computer_case",t)).First();
         var caseValue=HardwareEconomyPrices.Component("computer_case",caseTier);
         for(var board=1;board<=maximum;board++)
@@ -67,7 +76,8 @@ internal static class ProductionContractConfiguration
             BenchmarkOperatingModel.TryRatios(cpu,new[]{gpu.Tier},1,1,new[]{1},out var inverseLoad,out _);
             var load=(int)Math.Ceiling(1/inverseLoad-1e-9);
             var powers=all.Where(x=>x.Family=="psu"&&x.Watts>=load).GroupBy(x=>x.Tier).Select(g=>g.OrderBy(x=>x.Value).First()).ToArray();
-            var boardValue=HardwareEconomyPrices.Component("component_motherboard",board);
+            var platform=platforms[board];
+            var boardValue=platform.Board.Value(false); var cpuValue=platform.Cpu.Value(false);
             var ramSlots=MachineLayout.Count("motherboard","ram",board);var storageSlots=MachineLayout.Count("motherboard","ssd",board);
             foreach(var ram in ramOptions)
             {
@@ -92,7 +102,7 @@ internal static class ProductionContractConfiguration
                         var quote=MachineAssessment.ApplyBonus(value,premium);
                         if(best!=null&&quote>=best.Quote)continue;
                         best=new Result { Quote=quote,PremiumPercent=premium };
-                        AddBare(best,"case",caseTier,caseValue);AddBare(best,"motherboard",board,boardValue);AddBare(best,"cpu",cpu,cpuValue);
+                        AddBare(best,"case",caseTier,caseValue);AddBare(best,"motherboard",board,boardValue,platform.Board.IntactId);AddBare(best,"cpu",cpu,cpuValue,platform.Cpu.IntactId);
                         Add(best,gpu,1);Add(best,ram.Variant,ram.Count);Add(best,ssd.First,1);if(ssd.Count==2)Add(best,ssd.Second,1);
                         Add(best,psu,1);Add(best,fan,1);Add(best,cooler,1);
                     }
@@ -120,6 +130,43 @@ internal static class ProductionContractConfiguration
         }
         return result;
     }
+    private static IEnumerable<Variant> GraphicsVariants(int tier, bool includeEightGB)
+    {
+        var type = ComponentCatalog.All.Single(item => item.Tag == ComponentCatalog.GpuTag);
+        foreach (var model in ComponentCatalog.ModelsFor(type, tier))
+        for (var four = 0; four <= 6; four++)
+        for (var eight = 0; eight <= (includeEightGB ? 6 - four : 0); eight++)
+        {
+            if (four + eight == 0) continue;
+            var parts = new Dictionary<string,int>(StringComparer.Ordinal)
+            {
+                ["pcrepair.gpu_body"] = 1,
+                [model.Gpu!.CoreId] = 1
+            };
+            if (four > 0) parts["pcrepair.gpu_memory_4gb"] = four;
+            if (eight > 0) parts["pcrepair.gpu_memory_8gb"] = eight;
+            yield return new Variant { Family = "gpu", ModelId = model.IntactId, Tier = tier, Capacity = four * 4 + eight * 8,
+                Value = ProductionContractRules.ComponentValue(parts), Parts = parts };
+        }
+    }
+    internal static Dictionary<string,int> MinimumGraphicsParts(int tier, int capacity)
+    {
+        var family = ComponentRecipes.Family("gpu");
+        var standardMemory = ComponentRecipes.DefaultPart(family, "memory", tier).Identifier;
+        var best = GraphicsVariants(tier, includeEightGB: true)
+            .Where(variant => variant.Capacity >= capacity)
+            .OrderBy(variant => variant.Value)
+            .ThenBy(variant => variant.Parts.Keys.Count(id => id.StartsWith("pcrepair.gpu_memory_", StringComparison.Ordinal) && id != standardMemory))
+            .FirstOrDefault();
+        return best?.Parts ?? throw new InvalidOperationException("Contract capacity cannot fit component slots.");
+    }
+    internal static IEnumerable<(int Tier, int Watts, long Value, Dictionary<string,int> Parts)> PowerOptions(int day)
+    {
+        var maximum = Enumerable.Range(1, 5).Last(tier => ProductionCatalog.OpeningDay(tier) <= day);
+        return Variants(maximum).Where(x => x.Family == "psu").OrderBy(x => x.Value)
+            .Select(x => (x.Tier, x.Watts, x.Value, x.Parts));
+    }
+
     private static List<Variant> Variants(int maximum)
     {
         if(variants.TryGetValue(maximum,out var cached))return cached;
@@ -130,13 +177,9 @@ internal static class ProductionContractConfiguration
             if(parts.Keys.Any(id=>!Open(id)))return;
             result.Add(new Variant { Family=family,Tier=tier,Capacity=capacity,Watts=watts,Value=ProductionContractRules.ComponentValue(parts),Parts=parts });
         }
-        for(var core=1;core<=maximum;core++)for(var four=0;four<=6;four++)for(var eight=0;eight+four<=6;eight++)
-        {
-            if(four+eight==0)continue;
-            var parts=new Dictionary<string,int>(StringComparer.Ordinal){["pcrepair.gpu_body"]=1,["pcrepair.gpu_core_t"+core]=1};
-            if(four>0)parts["pcrepair.gpu_memory_4gb"]=four;if(eight>0)parts["pcrepair.gpu_memory_8gb"]=eight;
-            Put("gpu",core,four*4+eight*8,0,parts);
-        }
+        var eightGBOpen = Open("pcrepair.gpu_memory_8gb");
+        for (var tier = 1; tier <= maximum; tier++)
+            result.AddRange(GraphicsVariants(tier, eightGBOpen));
         for(var four=0;four<=6;four++)for(var eight=0;four+eight<=6;eight++)for(var sixteen=0;four+eight+sixteen<=6;sixteen++)
         {
             var capacity=four*4+eight*8+sixteen*16;if(capacity==0)continue;
@@ -173,9 +216,9 @@ internal static class ProductionContractConfiguration
             y.Capacity>=x.Capacity&&y.Watts>=x.Watts&&(y.Value<x.Value||y.Capacity>x.Capacity||y.Watts>x.Watts))).ToList();
         variants[maximum]=result;return result;
     }
-    private static void AddBare(Result result,string family,int tier,long value)
+    private static void AddBare(Result result,string family,int tier,long value,string? modelId=null)
     {
-        var id=ProductionContractRules.WholeId(family,tier);
+        var id=modelId??ProductionContractRules.WholeId(family,tier);
         result.Components.Add(new Component { Spec=new ProductionContractSpec { Kind=ProductionContractKind.Whole,Family=family,Tier=tier },Value=value,Parts=new(StringComparer.Ordinal){[id]=1} });
         result.Parts[id]=(result.Parts.TryGetValue(id,out var count)?count:0)+1;
     }
@@ -184,7 +227,8 @@ internal static class ProductionContractConfiguration
         result.Components.Add(new Component { Spec=new ProductionContractSpec { Kind=ProductionContractKind.Whole,Family=variant.Family,Tier=variant.Tier,
             MinimumRamGB=variant.Family=="ram"?variant.Capacity:0,MinimumStorageGB=variant.Family=="ssd"?variant.Capacity:0,MinimumVramGB=variant.Family=="gpu"?variant.Capacity:0 },
             Count=count,Value=variant.Value,Parts=new(variant.Parts,StringComparer.Ordinal) });
-        var id=ProductionContractRules.WholeId(variant.Family,variant.Tier);result.Parts[id]=(result.Parts.TryGetValue(id,out var old)?old:0)+count;
+        var id=variant.ModelId??ProductionContractRules.WholeId(variant.Family,variant.Tier);
+        result.Parts[id]=(result.Parts.TryGetValue(id,out var old)?old:0)+count;
     }
     private static Result Clone(Result source)
     {

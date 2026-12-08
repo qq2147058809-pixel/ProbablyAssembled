@@ -27,7 +27,7 @@ internal sealed class LuoxiStoryRuntime
     internal bool Ready => document != null && error == null && SameOwner();
     internal bool Unlocked => driver.Enabled && Ready && document!.Phase == "success";
     internal string Phase => Ready ? document!.Phase : "";
-    internal bool Active => Ready && (document!.Visit.Length != 0 || document.Phase is "delivery_pending" or "holding" or "first" or "grace" or "final");
+    internal bool Active => Ready && (document!.Visit.Length != 0 || document.Phase is "holding" or "first" or "grace" or "final");
     internal static bool IsStory(StoreClient? client) => client != null && (client.IsTag(StoryTag) || Core.Clean(client.identifier) == Id);
     internal static string Text(string key, params object[] args) => LanguageText.Get("luoxi.story." + key, args);
 
@@ -393,7 +393,15 @@ internal sealed class LuoxiStoryRuntime
 
     internal void ApplyDiscount(StoreClient client)
     {
-        if (Unlocked && AssemblerClients.IsPhoneAssembler(client)) client.wholesaleDiscount = -10;
+        if (!Unlocked || !AssemblerClients.IsPhoneAssembler(client)) return;
+        client.wholesaleDiscount = -10;
+        const string offerTag = "PCEXPANSION_LUOXI_WHOLESALE_OFFERED";
+        if (client.clientIntent == StoreClient.ClientIntent.SELLNBUY && !client.isMultiBuyDisabled && !client.IsTag(offerTag))
+        {
+            // Native checkout consumes the offer. Subsequent quotes and same-visit reloads must respect it.
+            client.AddTag(offerTag);
+            client.isOfferWholesale = true;
+        }
     }
 
     private void ChangeRules(Action<LuoxiStoryRules.State> action)

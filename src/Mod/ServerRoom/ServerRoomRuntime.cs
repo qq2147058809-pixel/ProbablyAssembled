@@ -185,7 +185,7 @@ internal sealed partial class ServerRoomRuntime
                 "（预期" + prepared.ExpectedCashBefore.Value + "）。");
         var expected = checked(beforeCash + change.CashDelta);
         if (change.CashDelta < 0 && expected < 0)
-        { LastFailure = new InvalidOperationException("现金不足或目标余额无效。"); LastOutcome = ServerRoomOutcome.Refused; return; }
+        { LastFailure = new InvalidOperationException(LanguageText.Get("production.reason.missing_cash")); LastOutcome = ServerRoomOutcome.Refused; return; }
         var next = new Operation(context, source, change.Next, encoded,
             beforeCash, change.CashDelta, storageBefore, proof, nextDisplay);
         operation = next; // Reachable before the first native money callback.
@@ -206,23 +206,28 @@ internal sealed partial class ServerRoomRuntime
             adapter.ChangeCash(context, original.Delta);
             original.CashApplied = true;
         }
-        if (original.Proof is { } proof)
-        {
-            if (!proof.AppliedAfter) adapter.Apply(proof);
-            adapter.Refresh();
-        }
-        else if (!ReferenceEquals(context.Writer.ManagedView(), original.StorageBefore))
-        { LastOutcome = ServerRoomOutcome.Unknown; return; }
-        // A real storage publication can notify other owners. Recheck the
-        // original session and graph once after that boundary, before writing.
+        // Native cash callbacks can change the session. Recheck before publishing
+        // both prepared documents, with no storage listener between the two writes.
         adapter.RequireCurrent(context);
-        if (!MatchesRaw() || !ReferenceEquals(context.Writer.ManagedView(),
-                original.Proof?.AfterDocument ?? original.StorageBefore))
+        if (!MatchesRaw() || !ReferenceEquals(context.Writer.ManagedView(), original.StorageBefore))
         { LastOutcome = ServerRoomOutcome.Unknown; return; }
+        if (original.Proof is { } proof) adapter.CommitStorage(proof);
         adapter.Write(context, original.AfterRaw);
         document = original.After; moduleRaw = original.AfterRaw; modulePresent = true;
         checkedStorageRevision = adapter.Storage.Revision; display = original.Display;
         operation = null; LastOutcome = ServerRoomOutcome.Committed;
+        if (original.Proof != null)
+        {
+            // Refresh selects the projection before notifying observers. A listener can
+            // throw or change sessions, so acknowledge only this exact published graph.
+            try { adapter.Refresh(); }
+            finally
+            {
+                if (ReferenceEquals(bound, context) && adapter.IsCurrent(context) &&
+                    ReferenceEquals(context.Writer.ManagedView(), original.Proof.AfterDocument))
+                    checkedStorageRevision = adapter.Storage.Revision;
+            }
+        }
         try { Notify(); }
         catch (Exception failure)
         {

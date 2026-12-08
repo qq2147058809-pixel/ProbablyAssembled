@@ -117,16 +117,73 @@ internal static class ComputerItemContainerTooltipPatch
 internal static class NativeItemInteraction
 {
     internal static string NormalizeName(string identifier, string name) =>
+        identifier == ServerRoomMiningModel.ArrayCoprocessor ? HardwareItemDefinitions.CoprocessorName() :
+        identifier == ServerRoomMachineCatalog.DoctorProduction ? ServerRoomHardware.ProductionName() :
         identifier == ProductionCycleMachine.ScannerId && name is ("小件扫描机" or "Component scanner" or "Сканер компонентов")
             ? LanguageText.Get("production.component_scanner.name") :
         !LanguageText.IsChinese || string.IsNullOrEmpty(name) || ComponentCatalog.Find(identifier) == null
             ? name : ItemInformationPresentation.NormalizeComponentName(name);
 
-    [HarmonyPatch(typeof(GameItem), nameof(GameItem.GetDisplayName))]
+    internal static CollectionCatalog.Definition? ProjectedCollection(string id)
+    {
+        if (!id.StartsWith(CollectionProgress.Prefix, StringComparison.Ordinal)) return null;
+        var definition = CollectionCatalog.Find(id);
+        return definition != null && SpecialHardwareText.IsHardwareCollection(definition) ? definition : null;
+    }
+
+    internal static string? SpecialTitle(string id)
+    {
+        if (id == ServerRoomMiningModel.ArrayCoprocessor) return HardwareItemDefinitions.CoprocessorName();
+        // Assembly assigns the same catalog title to dedicated machines, including the Doctor body.
+        if (ServerRoomMachine.TryDefinition(id, out var machine)) return ServerRoomHardware.Name(machine);
+        if (ProductionCatalog.IsDieSupply(id)) return ProductionSupplyItems.Name(id);
+        var collection = ProjectedCollection(id);
+        return collection == null ? null :
+            LanguageText.Get("collection." + collection.TypeId.Substring(CollectionProgress.Prefix.Length) + ".name");
+    }
+
+    internal static bool HasHardwarePresentation(string id) =>
+        id.StartsWith("pcrepair.", StringComparison.Ordinal) &&
+        (ComponentCatalog.Find(id) != null || WorkroomComponentTemplates.TryPart(id, out _, out _, out _) ||
+         id == ServerRoomMiningModel.ArrayCoprocessor || ServerRoomMachine.TryDefinition(id, out _) ||
+         ProductionCatalog.IsDieSupply(id) || ProjectedCollection(id) != null);
+
+    internal static string NameForCapture(GameItem item)
+    {
+        if (HasHardwarePresentation(Core.Clean(item.identifier)))
+            return string.IsNullOrEmpty(item.name) ? item.identifier : item.name;
+        return item.GetDisplayName();
+    }
+
+    internal static string PresentName(GameItem item, bool preferCustomName, string savedName)
+    {
+        var id = Core.Clean(item.identifier);
+        if (!id.StartsWith("pcrepair.", StringComparison.Ordinal) ||
+            preferCustomName && GeneralHelper.HasCustomName(item)) return savedName;
+        if (ComponentCatalog.Find(id) is { } whole)
+        {
+            var tag = WorkroomComponentParts.ClaimTag;
+            string? claim = null;
+            if (item.IsTag(tag))
+                claim = item.state.dict.TryGetValue(tag, out var saved) ? saved.valueString : item.GetTagReadonly(tag).valueString;
+            var manual = ComponentItemText.ManualTitle(claim);
+            if (manual != null) return manual;
+            var capacity = ComponentItemText.HasCapacityTitle(whole) ? ComponentItemText.NativeMemoryText(item, whole).Capacity : 0;
+            return ComponentItemText.WholeTitle(whole, capacity, item.IsTag(WorkroomMachineAssembly.Tag));
+        }
+        if (WorkroomComponentTemplates.TryPart(id, out _, out _, out _))
+            return WorkroomComponentParts.PartName(WorkroomComponentTemplates.Definition(id), id.EndsWith("_broken", StringComparison.Ordinal));
+        return SpecialTitle(id) ?? NormalizeName(id, savedName);
+    }
+
+    [HarmonyPatch(typeof(GameItem), nameof(GameItem.GetDisplayName), new[] { typeof(bool) })]
     private static class DisplayName
     {
-        private static void Postfix(GameItem __instance, ref string __result)
-        { if (NativeSaveHooks.Active?.Enabled == true) __result = NormalizeName(Core.Clean(__instance.identifier), __result); }
+        private static void Postfix(GameItem __instance, bool __0, ref string __result)
+        {
+            if (NativeSaveHooks.Active?.Enabled == true)
+                __result = PresentName(__instance, __0, __result);
+        }
     }
     [HarmonyPatch(typeof(TypeHelper), nameof(TypeHelper.GetTypeDisplayName), new[] { typeof(System.String) })]
     internal static class ShowcaseNamePatch

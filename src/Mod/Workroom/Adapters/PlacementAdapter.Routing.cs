@@ -17,19 +17,53 @@ internal sealed class PlacementStageView
 
 internal sealed partial class PlacementAdapter
 {
-    internal bool CanRouteBody(WorkroomItemCodec.Snapshot item)
+    private (WorkroomStorageState.Record Source, long Epoch, long Revision) bodyPreviewKey;
+    // Null means the managed plan failed. A valid plan keeps only the outstanding shop returns.
+    private WorkroomStorageState.Record[]? bodyShopReturns;
+
+    internal void ResetBodyPreview()
     {
-        var expected = State.Epoch; var revision = State.Revision;
-        if (!WorkroomComponentAssembly.Ready(expected) || !WorkroomItemCodec.CanUseOne(item) ||
+        bodyPreviewKey = default;
+        bodyShopReturns = null;
+    }
+
+    internal bool CanRouteBody(WorkroomStorageState.Record source)
+    {
+        var epoch = State.Epoch;
+        if (!WorkroomComponentAssembly.Ready(epoch) || !Available(epoch)) return false;
+        var key = (source, epoch, State.Revision);
+        if (key != bodyPreviewKey)
+        {
+            var shopReturns = PlanBodyReturns(source);
+            if (State.Epoch != epoch || State.Revision != key.Revision) return false;
+            bodyPreviewKey = key;
+            bodyShopReturns = shopReturns;
+        }
+        if (bodyShopReturns == null) return false;
+        foreach (var record in bodyShopReturns)
+        {
+            if (!ReferenceEquals(State.FindSlot(record.Slot), record)) return false;
+            var target = NativeInventoryAccess.Inventory(record.ReturnTo!.Inventory);
+            if (target == null || target.IsInsertLocked() || target.IsRemoveLocked() || !GeneralHelper.MayPlayerInsertInto(target)) return false;
+        }
+        return Available(epoch) && State.Revision == key.Revision;
+    }
+
+    private WorkroomStorageState.Record[]? PlanBodyReturns(WorkroomStorageState.Record source)
+    {
+        var item = source.Item;
+        if (source.Place != "room" || !ReferenceEquals(State.Find(source.Id), source) || !WorkroomItemCodec.CanUseOne(item) ||
             !WorkroomComponentTemplates.TryPart(item.Identifier, out var family, out var kind, out _) || kind != "body" ||
             item.Nodes.Count != 1 || item.Nodes[0].SlotItems.Count != 0 || item.Nodes[0].Composition != null || item.Nodes[0].Machine != null ||
-            State.FindSlot(WorkroomComponentAssembly.Slot(family, "body")) != null) return false;
-        var sources = State.Items.Where(record => record.Place == "room" && record.Item.Identifier == item.Identifier &&
-            record.Item.Nodes.Count == 1 && record.Item.Nodes[0].UniqueId == item.Nodes[0].UniqueId).Take(2).ToArray();
-        if (sources.Length != 1) return false;
+            State.FindSlot(WorkroomComponentAssembly.Slot(family, "body")) != null) return null;
         var slots = StagingRules.ComponentModeSlots();
-        var returning = State.Items.Where(record => record.Place == "slot" && slots.Contains(record.Slot)).ToArray();
-        return ReturnPlanner.CanReturn(returning, sources[0].Id) && Available(expected) && State.Revision == revision;
+        var returning = slots.Select(State.FindSlot).OfType<WorkroomStorageState.Record>().ToArray();
+        var managed = returning.Where(record => record.ReturnTo?.Place != "shop").ToArray();
+        // Build resolves equal footprints in document order when several room returns compete for space.
+        if (managed.Length > 1)
+            managed = State.Items.Where(record => record.Place == "slot" && slots.Contains(record.Slot) && record.ReturnTo?.Place != "shop").ToArray();
+        if (managed.Length != 0 && !ReturnPlanner.CanReturn(managed, source.Id)) return null;
+        return returning.Where(record => record.ReturnTo?.Place == "shop").ToArray();
     }
 
     internal bool TryPlan(string id, long expected, int orientation, PlacementSurface surface,
@@ -43,7 +77,7 @@ internal sealed partial class PlacementAdapter
         if (!SessionCurrent) { failure = "workroom.mat.changed"; return false; }
         var result = StageWithReturns(runtime, incoming!, view!.Slot, selected, expected, orientation,
             PlacementRecords.Remember(incoming!), out var reason);
-        failure = result ? "" : "workroom.mat." + (reason == "return_full" ? "full" : reason == "changed" ? "changed" : "unavailable");
+        failure = result ? "" : "workroom.mat." + (reason == "return_full" ? "full" : reason == "changed" ? "changed" : reason == "platform_mismatch" ? "platform_mismatch" : "unavailable");
         return result;
     }
 
@@ -70,18 +104,34 @@ internal sealed partial class PlacementAdapter
             machineFamily.Length != 0 ? spec!.Broken && item.Broken : !WorkroomComponentAssembly.Intact(item),
             spec?.Owner.Tag == ComponentCatalog.CpuTag, bare, item.Count, spec?.Tier ?? tier, CollectionRepair.IsTarget(item));
         var open = new List<StagingRoute>();
-        if (!whole && machineFamily.Length == 0 && !facts.Broken && (!leaf || kind != "body"))
+        if (facts.Count == 1 && !whole && machineFamily.Length == 0 && !facts.Broken && (!leaf || kind != "body"))
         {
-            if (surface == PlacementSurface.Components)
+            if (facts.Cpu && surface == PlacementSurface.Motherboard)
+            {
+                var refusal = WorkroomMachineAssembly.CpuSlotRefusal(item, State.FindSlot);
+                if (refusal.Length != 0 || ComponentCatalog.AmdEnabled && !FitsStagedTiers(WorkroomMachineAssembly.CpuSlot, item, State.FindSlot))
+                {
+                    failure = refusal == "platform_mismatch" ? "workroom.mat.platform_mismatch" : "workroom.mat.no_slot";
+                    return false;
+                }
+                open.Add(new StagingRoute(PlacementDestination.Motherboard, MachineLayout.Motherboard, WorkroomMachineAssembly.CpuSlot));
+            }
+            else if (!facts.Cpu && surface == PlacementSurface.Components)
+            {
                 foreach (var template in WorkroomComponentTemplates.All)
                     foreach (var slot in WorkroomComponentAssembly.Slots(template))
                         if (slot != WorkroomComponentAssembly.Slot(template, "body") && WorkroomComponentAssembly.Accepts(slot, item))
                             open.Add(new StagingRoute(PlacementDestination.ComponentAssembly, template.Key, slot));
-            foreach (var machine in new[] { MachineLayout.Motherboard, MachineLayout.Case })
+            }
+            else if (!facts.Cpu)
+            {
+                var motherboard = surface == PlacementSurface.Motherboard;
+                var machine = motherboard ? MachineLayout.Motherboard : MachineLayout.Case;
                 foreach (var slot in MachineLayout.Slots(machine))
-                    if (StagingRules.Matches(machine == MachineLayout.Motherboard ? PlacementDestination.Motherboard : PlacementDestination.Case, surface) &&
-                        slot != MachineLayout.MainSlot(machine) && WorkroomMachineAssembly.Accepts(slot, item))
-                        open.Add(new StagingRoute(machine == MachineLayout.Motherboard ? PlacementDestination.Motherboard : PlacementDestination.Case, machine, slot));
+                    if (slot != MachineLayout.MainSlot(machine) && slot != WorkroomMachineAssembly.CpuSlot &&
+                        WorkroomMachineAssembly.Accepts(slot, item, State.FindSlot))
+                        open.Add(new StagingRoute(motherboard ? PlacementDestination.Motherboard : PlacementDestination.Case, machine, slot));
+            }
         }
         var route = StagingRules.Route(facts, surface, open);
         if (!route.Allowed) { failure = "workroom.mat." + route.Refusal; return false; }
@@ -90,10 +140,10 @@ internal sealed partial class PlacementAdapter
             Expanded(new[] { route.Slot }) : new HashSet<string>(StringComparer.Ordinal);
         if (route.Destination == PlacementDestination.ComponentAssembly || route.Destination == PlacementDestination.Processing) returning.Add(WorkroomComponentAssembly.Disassembly);
         selected = State.Items.Where(record => record.Place == "slot" && returning.Contains(record.Slot)).ToArray();
-        var removed = selected.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
-        var next = State.Items.Where(record => !removed.Contains(record.Id)).ToList();
-        var slots = next.Where(record => record.Place == "slot").ToDictionary(record => record.Slot, StringComparer.Ordinal);
-        if (!WorkroomComponentAssembly.Accepts(route.Slot, item, value => slots.TryGetValue(value, out var record) ? record : null))
+        // Open-slot routes were checked against this same revision. Fixed routes
+        // must instead be checked with the records they will replace removed.
+        if (!open.Contains(route) && !WorkroomComponentAssembly.Accepts(route.Slot, item,
+            value => returning.Contains(value) ? null : State.FindSlot(value)))
         { failure = "workroom.mat.no_slot"; return false; }
         if (validatePose) WorkroomItemCodec.Reorient(item, orientation);
         if (!ReturnPlanner.CanReturn(selected, incoming.Id)) { failure = "workroom.mat.full"; return false; }

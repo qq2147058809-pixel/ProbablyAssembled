@@ -22,7 +22,7 @@ internal sealed partial class ServerOrdersRuntime
                 var text = failedOrders == null
                     ? LanguageText.Get("serverroom.m2.delivery_greeting")
                     : LanguageText.Get("serverroom.m2.delivery_partial_failed", string.Join(", ",
-                        failedOrders.Select(order => ServerRoomView.OrderProductName(order.Kind, order.Tier))));
+                        failedOrders.Select(order => ServerRoomView.OrderProductName(ServerOrderCatalog.Product(order.Kind, order.ModelId), order.Tier))));
                 greeting.SetText(client.displayName, text);
                 greeting.SetNextDialogue(new Dialogue().SetText(client.displayName,
                     LanguageText.Get("serverroom.m2.delivery_personal")));

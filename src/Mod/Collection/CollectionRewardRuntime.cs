@@ -279,7 +279,7 @@ internal sealed partial class CollectionRewardRuntime
                         adapter.OwnQuestReward(work.Candidate);
                         adapter.RequireCurrent(work.Context);
                     }
-                    var marker = adapter.Marker(work.Target!, work.Candidate, work.Record!.Item, work.Channel == RewardChannel.QuestDesk);
+                    var marker = adapter.Marker(work.Target!, work.Candidate, work.Record!.Item);
                     adapter.RequireCurrent(work.Context);
                     if (marker == null) return PauseDetachedDelivery(work);
                     try

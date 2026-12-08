@@ -56,10 +56,11 @@ internal static class UpperBuyerTrading
         return WorkroomComponentParts.ConfigurationTier(item) is 1 or 2;
     }
 
-    internal static bool IsAllowedPurchase(GameItem? item)
+    internal static bool IsAllowedPurchase(GameItem? item) => item != null && AllowedPurchase(item, null);
+
+    private static bool AllowedPurchase(GameItem item, CaseEconomy.EvaluatedCase? evaluated)
     {
-        if (item == null) return false;
-        try { return EvaluatePurchase(item, requireComponentMarker: true); }
+        try { return EvaluatePurchase(item, requireComponentMarker: true, evaluated); }
         catch (Exception ex)
         {
             Core.Log?.Warning("上城区电脑收购资格判断失败：" + ex.Message);
@@ -67,7 +68,7 @@ internal static class UpperBuyerTrading
         }
     }
 
-    private static bool EvaluatePurchase(GameItem item, bool requireComponentMarker)
+    private static bool EvaluatePurchase(GameItem item, bool requireComponentMarker, CaseEconomy.EvaluatedCase? evaluated = null)
     {
         var component = ComponentCatalog.Find(Core.Clean(item.identifier));
         // Workroom projection classifies its own registered components; native
@@ -83,23 +84,21 @@ internal static class UpperBuyerTrading
         }
 
         return ComputerCase.IsCase(item) && !item.IsTag(ComponentCatalog.BrokenTag) &&
-            UpperBuyerRules.AllowsCase(ReadCaseFacts(item));
+            UpperBuyerRules.AllowsCase(ReadCaseFacts(item, evaluated ?? CaseEconomy.EvaluateCore(item)));
     }
 
-    private static UpperBuyerRules.CaseFacts ReadCaseFacts(GameItem item)
+    private static UpperBuyerRules.CaseFacts ReadCaseFacts(GameItem item, CaseEconomy.EvaluatedCase evaluated)
     {
-        CaseEconomy.EvaluateCase(item);
-        var parts = CaseEconomy.InspectCase(item, out var label);
         var broken = false;
         var low = false;
         var highest = 0;
-        foreach (var part in parts)
+        foreach (var part in evaluated.Parts)
         {
             broken |= part.Broken;
             low |= part.Tier < 3;
             highest = Math.Max(highest, part.Tier);
         }
-        return new UpperBuyerRules.CaseFacts(label, item.IsTag(ComponentCatalog.BrokenTag), broken, low, highest);
+        return new UpperBuyerRules.CaseFacts(evaluated.Label, item.IsTag(ComponentCatalog.BrokenTag), broken, low, highest);
     }
 
     private static bool SetEligibility(GameItem item, bool allowed)
@@ -109,10 +108,10 @@ internal static class UpperBuyerTrading
         return allowed;
     }
 
-    internal static bool RefreshPurchaseEligibility(GameItem? item)
+    internal static bool RefreshPurchaseEligibility(GameItem? item, CaseEconomy.EvaluatedCase? evaluated)
     {
         if (item == null || (!ComponentNative.IsComponent(item) && !ComputerCase.IsCase(item))) return false;
-        try { return SetEligibility(item, IsAllowedPurchase(item)); }
+        try { return SetEligibility(item, AllowedPurchase(item, evaluated)); }
         catch (Exception ex)
         {
             Core.Log?.Warning("同步上城区收购资格标签失败：" + ex.Message);
@@ -128,7 +127,8 @@ internal static class UpperBuyerTrading
         catch { item.DisableTag(UpperBuyerClients.PurchaseTag, false); throw; }
     }
 
-    internal static bool IsEligibleShowcaseItem(GameItem? item)
+    internal static bool IsEligibleShowcaseItem(GameItem? item) => HasShowcaseBuyer(item, includeAssembler: false);
+    internal static bool HasShowcaseBuyer(GameItem? item, bool includeAssembler)
     {
         if (item == null) return false;
         try
@@ -140,8 +140,10 @@ internal static class UpperBuyerTrading
                     WorkroomMachineAssembly.Assess(machine).UpperShowcaseEligible;
             if (spec != null && !spec.Owner.IsCase)
                 return WorkroomComponentParts.ConfigurationTier(item) >= 4 && IsAllowedPurchase(item);
-            return ComputerCase.IsCase(item) && !item.IsTag(ComponentCatalog.BrokenTag) &&
-                UpperBuyerRules.Showcase(ReadCaseFacts(item));
+            if (!ComputerCase.IsCase(item) || item.IsTag(ComponentCatalog.BrokenTag)) return false;
+            var evaluated = CaseEconomy.EvaluateCore(item);
+            return UpperBuyerRules.Showcase(ReadCaseFacts(item, evaluated)) ||
+                includeAssembler && AssemblerTrading.CasePurchaseRefusalReason(item, evaluated.Label, evaluated.Parts) == null;
         }
         catch (Exception ex)
         {

@@ -11,11 +11,12 @@ internal static class ServerRoomRackRules
     {
         internal readonly string Kind;
         internal readonly int Count, Nodes, Tier, SlotItems;
-        internal readonly bool Intact, Leaf, Machine, AssemblyTag, Collection, Composition;
+        internal readonly bool Intact, Leaf, Machine, AssemblyTag, Collection, Composition, AllowsComposition;
         internal Part(string kind, int count, int nodes, int tier, bool intact, bool leaf, bool machine,
-            int slotItems, bool assemblyTag, bool collection, bool composition)
+            int slotItems, bool assemblyTag, bool collection, bool composition, bool allowsComposition)
         { Kind = kind; Count = count; Nodes = nodes; Tier = tier; Intact = intact; Leaf = leaf;
-          Machine = machine; SlotItems = slotItems; AssemblyTag = assemblyTag; Collection = collection; Composition = composition; }
+          Machine = machine; SlotItems = slotItems; AssemblyTag = assemblyTag; Collection = collection;
+          Composition = composition; AllowsComposition = allowsComposition; }
     }
     internal readonly struct Slot
     {
@@ -38,7 +39,8 @@ internal static class ServerRoomRackRules
         part.Count == 1 && part.Nodes == 1 && part.Tier is >= 1 and <= 5 &&
         expectedKind is "gpu" or "cpu" or "ram" && part.Kind == expectedKind &&
         !part.Leaf && !part.Machine && part.SlotItems == 0 && !part.AssemblyTag &&
-        (!part.Collection || part.Intact && !part.Composition && (expectedKind == "gpu" || machineKind == ServerRoomMachineCatalog.Server));
+        (!part.Composition || part.AllowsComposition) &&
+        (!part.Collection || part.Intact && (expectedKind == "gpu" || machineKind == ServerRoomMachineCatalog.Server));
     internal static string? PartKind(Part part) =>
         part.Count == 1 && part.Nodes == 1 && part.Kind is "gpu" or "cpu" or "ram" ? part.Kind : null;
     internal static Refusal Install(string place, Part part, string machineKind)
@@ -78,15 +80,16 @@ internal static class ServerRoomRackRules
     {
         internal readonly bool Intact;
         internal readonly IReadOnlyList<string> MissingParts;
-        internal bool CanSell => Intact;
-        internal bool CanRun => Intact && MissingParts.Count == 0;
-        internal Assessment(bool intact, IReadOnlyList<string> missing) { Intact = intact; MissingParts = missing; }
+        internal bool CanSell { get; }
+        internal bool CanRun => CanSell && MissingParts.Count == 0;
+        internal Assessment(bool intact, IReadOnlyList<string> missing, bool partsAvailable)
+        { Intact = intact; MissingParts = missing; CanSell = intact && partsAvailable; }
     }
-    internal static Assessment Assess(string machineKind, bool bodyIntact, IEnumerable<(string Kind, bool Intact)> parts)
+    internal static Assessment Assess(string machineKind, bool bodyIntact, IEnumerable<(string Kind, bool Intact)> parts, bool partsAvailable = true)
     {
         var values = parts.ToArray();
         var required = machineKind == ServerRoomMachineCatalog.Mining ? new[] { "gpu" } : new[] { "cpu", "ram" };
         return new Assessment(bodyIntact && values.All(part => part.Intact),
-            Array.AsReadOnly(required.Where(kind => !values.Any(part => part.Kind == kind)).ToArray()));
+            Array.AsReadOnly(required.Where(kind => !values.Any(part => part.Kind == kind)).ToArray()), partsAvailable);
     }
 }

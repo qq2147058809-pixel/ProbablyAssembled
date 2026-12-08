@@ -345,6 +345,7 @@ internal sealed partial class ServerRoomView
         browserTheme = Widget(frame, "Theme", 1024, 41, 36, 29);
         AddBrowserWidgetIcon(browserTheme, ServerRoomBrowserArt.Icon.Theme);
         DrawBrowserThemeTooltip();
+        ServerRoomBrowserTheme.Changed += ApplyBrowserTheme;
         RefreshBrowserThemeLabel();
         owner.CollectionEffects.BenefitsChanged += InvalidateBrowserBenefits;
         owner.ServerOrders.Changed += InvalidateBrowserOrders;

@@ -1,21 +1,40 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using TMPro;
 using UnityEngine;
 
 namespace PCExpansion;
 
+// Native Hide (including GameItem.CloseContentWindow) deactivates the window root
+// even when it bypasses closeCallback. Hiding just an ancestor keeps the window open.
+internal sealed class MachineDashboardWindow : MonoBehaviour
+{
+    private Action closed = null!;
+    // The managed machine factory can be prepared independently of Unity's component APIs.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void Attach(PixelWindow window, Action opened, Action onClosed)
+    {
+        window.handler.gameObject.AddComponent<MachineDashboardWindow>().closed = onClosed;
+        window.openCallback += opened;
+    }
+    private void OnDisable()
+    {
+        if (!gameObject.activeSelf) closed();
+    }
+}
+
 // The main window belongs to the native machine. Both inventories stay in its
 // storage graph while the temporary, read-only item picker is open.
 internal sealed class BatchServiceDashboard
 {
-    private static readonly List<BatchServiceDashboard> visible = new();
+    private static List<BatchServiceDashboard> visible = new();
     private static readonly BatchServiceAction[] modes = { BatchServiceAction.Shallow, BatchServiceAction.Deep, BatchServiceAction.Repair };
     private readonly GameItem machine;
     private readonly MachineryText title, counts, cost, materialText, message;
     private readonly MachineryButton process, clear, modeButton;
-    private bool repairMode;
+    private bool repairMode, displayAvailable;
     private readonly MachineryButton[] rows = new MachineryButton[5], remove = new MachineryButton[5];
     private BatchServiceOperation? operation;
     private WorkroomDriver? driver;
@@ -67,42 +86,71 @@ internal sealed class BatchServiceDashboard
     }
     internal void OnOpen()
     {
-        if (!BatchServiceMachine.CanOperate(machine)) { Reset(); return; }
         if (BatchServiceWorkroomHost.IsHosted(machine)) WorkroomDriver.Current?.ShowRoomServiceWindow(machine.contentWindow);
         Controls.handler.image.raycastTarget = true;
-        if (!visible.Contains(this)) visible.Add(this);
+        if (!visible.Contains(this)) visible = new List<BatchServiceDashboard>(visible) { this };
+        nextRefresh = Time.unscaledTime + .4f;
         Bind();
     }
     internal static void Tick(WorkroomDriver owner, bool activeRegion)
     {
-        for (var i = visible.Count - 1; i >= 0; i--)
+        if (visible.Count == 0) return;
+        if (!activeRegion) { Release(owner); return; }
+        var now = Time.unscaledTime;
+        // Opening or closing a window publishes a new list. Callbacks cannot change this traversal.
+        foreach (var panel in visible)
         {
-            var panel = visible[i];
-            if (!activeRegion || panel.machine.contentWindow?.IsVisible() != true || !BatchServiceMachine.CanOperate(panel.machine))
-            { panel.Reset(); visible.RemoveAt(i); continue; }
-            if (panel.driver == null && owner.CanUseBatchService(panel.machine)) panel.Bind();
-            if (!panel.Current || Time.unscaledTime < panel.nextRefresh) continue;
-            panel.nextRefresh = Time.unscaledTime + .4f;
-            if (panel.operation!.Selected.Count > 0 && panel.resources != panel.ReadResources()) panel.Refresh();
+            if (now < panel.nextRefresh) continue;
+            panel.nextRefresh = now + .4f;
+            if (panel.machine.contentWindow?.IsVisible() != true || panel.driver != null && !panel.SameVisit)
+            { panel.OnClose(); continue; }
+            if (panel.operation == null) { panel.Bind(); continue; }
+            if (!BatchServiceMachine.CanOperate(panel.machine))
+            {
+                // A native lock retires the old picker, but the still-open window can bind again.
+                panel.operation = null; panel.displayAvailable = false; continue;
+            }
+            panel.displayAvailable = owner.CanUseBatchService(panel.machine);
+            if (panel.displayAvailable && panel.operation!.Selected.Count > 0 && panel.resources != panel.ReadResources()) panel.Refresh();
         }
     }
     internal static void Release(WorkroomDriver owner)
     {
-        for (var i = visible.Count - 1; i >= 0; i--)
-            if (visible[i].driver == null || ReferenceEquals(visible[i].driver, owner))
-            { visible[i].Reset(); visible.RemoveAt(i); }
+        if (visible.Count == 0) return;
+        var remaining = new List<BatchServiceDashboard>(visible.Count);
+        foreach (var panel in visible)
+        {
+            if (panel.driver == null || ReferenceEquals(panel.driver, owner)) panel.Unbind();
+            else remaining.Add(panel);
+        }
+        visible = remaining;
     }
-    private void Reset() { operation = null; driver = null; }
+    internal void OnClose()
+    {
+        if (visible.Contains(this)) visible = visible.Where(panel => panel != this).ToList();
+        Unbind();
+    }
+    private void Unbind()
+    {
+        nextRefresh = float.PositiveInfinity;
+        operation = null; driver = null; displayAvailable = false;
+    }
     private void Bind()
     {
         var owner = WorkroomDriver.Current;
-        if (owner == null || !owner.CanUseBatchService(machine)) { Reset(); return; }
-        driver = owner; epoch = owner.Storage.State.Epoch; visit = owner.UiVisit;
+        driver = owner;
+        operation = null; displayAvailable = false;
+        if (owner == null) return;
+        epoch = owner.Storage.State.Epoch; visit = owner.UiVisit;
+        if (!owner.CanUseBatchService(machine) || !BatchServiceMachine.CanOperate(machine)) return;
+        displayAvailable = true;
         operation = new BatchServiceOperation(owner, machine);
         Refresh();
     }
-    internal bool Current => operation != null && driver != null && ReferenceEquals(driver, WorkroomDriver.Current) &&
-        driver.CanUseBatchService(machine) && driver.Storage.State.Epoch == epoch && driver.UiVisit == visit &&
+    private bool SameVisit => driver != null && ReferenceEquals(driver, WorkroomDriver.Current) &&
+        driver.Storage.State.Epoch == epoch && driver.UiVisit == visit;
+    internal object? DisplaySession => displayAvailable && SameVisit ? operation : null;
+    internal bool Current => operation != null && SameVisit && driver!.CanUseBatchService(machine) &&
         machine.contentWindow?.IsVisible() == true && BatchServiceMachine.CanOperate(machine);
     internal static BatchServiceDashboard? ForMachine(GameItem machine) => visible.Find(panel => panel.Current && ReferenceEquals(panel.machine, machine));
     internal static BatchServiceDashboard? DropTarget(WorkroomDriver owner, Transform hit) =>
@@ -121,8 +169,10 @@ internal sealed class BatchServiceDashboard
     }
     private void Pick()
     {
-        if (!Current) Bind();
-        if (Current) driver!.OpenBatchService(this);
+        if (operation == null && (driver == null || SameVisit) && visible.Contains(this) && machine.contentWindow?.IsVisible() == true) Bind();
+        if (!Current) return;
+        displayAvailable = true;
+        driver!.OpenBatchService(this);
     }
     internal bool Contains(PlacementCandidate candidate) =>
         operation?.Selected.Any(e => e.Candidate.Id == candidate.Id) == true;
@@ -172,7 +222,8 @@ internal sealed class BatchServiceDashboard
             {
                 if (split) driver!.RoomAudio.Play("disassemble", allowBatch: false);
                 if (repair) driver!.RoomAudio.Play("repair_complete", allowBatch: false);
-                driver!.Storage.NotifyText(Text("done") + " · " + summary);
+                var notice = operation.LastReason.Length == 0 ? Text("done") : LanguageText.Get("production.service.committed_with_warning");
+                driver!.Storage.NotifyText(notice + " · " + summary);
                 Refresh();
             }
         }

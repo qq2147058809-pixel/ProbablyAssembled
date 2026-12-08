@@ -14,7 +14,8 @@ internal sealed partial class HandbookDiagram
         Text("8 GB", 248, 319, 164, 42, 23, PageInk.Accent, PageAlign.Center);
         Art("server_room_coin_stellar", 460, 254, 68, 57);
         Text("16 GB", 417, 319, 164, 42, 23, PageInk.Accent, PageAlign.Center);
-        Text(rows[0].Text, 79, 367, 505, 88, 18);
+        Text(rows[0].Text, 79, 367, 392, 88, 18);
+        Art(rows[0].Art, 484, 365, 98, 94);
         Rule(470);
         Text(rows[1].Heading, 79, 485, 241, 45, 21, PageInk.Heading);
         Text(rows[1].Text, 79, 533, 241, 193, 18);

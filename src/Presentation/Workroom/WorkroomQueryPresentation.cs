@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace PCExpansion;
 
@@ -6,11 +8,24 @@ namespace PCExpansion;
 internal static class WorkroomQueryPresentation
 {
     internal static readonly string[] Categories =
-        { "all", "cpu", "motherboard", "gpu", "ram", "ssd", "psu", "fan", "cooler", "case", "material", "other" };
+        { "all", "cpu", "motherboard", "gpu", "ram", "ssd", "psu", "fan", "cooler", "case", "material", "gallery", "other" };
 
-    internal static (string Name, long Value, bool Broken, string Single) GroupKey(
-        string name, long value, bool broken, string place, string recordId, bool complete, bool groupable, string groupModel = "") =>
-        (name, value, broken, place == "box" && complete && groupable ? groupModel : recordId);
+    internal static (string Identifier, string Name, long Value, bool Broken, string Signature, string? Single) GroupKey(
+        string identifier, string name, long value, bool broken,
+        string place, string recordId, bool complete, bool groupable, string groupSignature) =>
+        (identifier, name, value, broken, groupSignature, place == "box" && complete && groupable ? null : recordId);
+
+    internal static T[] SortGroups<T>(IEnumerable<T> groups,
+        Func<T, (string Place, string Category, string Name, bool Broken, long Value)> readKey) =>
+        // Stable ordering retains the first occurrence when all sort keys tie.
+        groups.Select(group => (Group: group, Key: readKey(group)))
+            .OrderBy(row => row.Key.Place == "box")
+            .ThenBy(row => Array.IndexOf(Categories, row.Key.Category))
+            .ThenBy(row => row.Key.Name, StringComparer.Ordinal)
+            .ThenBy(row => row.Key.Broken)
+            .ThenByDescending(row => row.Key.Value)
+            .Select(row => row.Group)
+            .ToArray();
 
     internal static bool MatchesText(string? query, string? name, string? identifier)
     {

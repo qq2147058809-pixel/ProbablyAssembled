@@ -24,18 +24,25 @@ internal static class BenchmarkVisitorClients
     private static StoreClient CreateRandom(string faction)
     {
         var tier = FactionCommerce.PickTier(faction);
-        var prototype = BenchmarkDemandPrototype.Create(tier);
         var black = faction == FactionCommerceRules.Black;
-        var score = black ? null : ComputerBenchmark.Evaluate(prototype);
-        if (!black && !score!.Available) throw new InvalidOperationException("跑分访客参考配置不可用。");
+        var workload = !black && ComponentCatalog.AmdEnabled ? RNG.GetRandomInt(0, 3) switch
+        { 2 => BenchmarkWorkload.Gaming, 3 => BenchmarkWorkload.Rendering, _ => BenchmarkWorkload.Overall } : BenchmarkWorkload.Overall;
         var variant = RNG.GetRandomInt(0, 3);
+        var graphicsModel = ComponentCatalog.AmdEnabled || variant is 2 or 3 ? ComponentCatalog.PickModel(
+            ComponentCatalog.All.Single(type => type.Tag == ComponentCatalog.GpuTag),
+            tier, count => RNG.GetRandomInt(0, count - 1)) : null;
+        var cpu = ComponentCatalog.AmdEnabled ? ComponentCatalog.PickModel(
+            ComponentCatalog.All.Single(type => type.Tag == ComponentCatalog.CpuTag), tier, count => RNG.GetRandomInt(0, count - 1)) : null;
+        var prototype = BenchmarkDemandPrototype.CreateForModels(tier, graphicsModel, cpu);
+        var score = black ? null : ComputerBenchmark.EvaluateNew(prototype);
+        if (!black && !score!.Available) throw new InvalidOperationException("跑分访客参考配置不可用。");
         var requirements = new List<HardwareRequirement>();
         foreach (var part in prototype.Hardware)
             if ((part.Kind == "cpu" && (variant == 1 || variant == 3)) ||
                 (part.Kind == "gpu" && (variant == 2 || variant == 3)))
                 requirements.Add(new HardwareRequirement(part.Kind, HardwareRequirementMode.ExactModel, part.ModelId, part.Tier));
-        var demand = new ComputerDemand(Guid.NewGuid().ToString("N"), black ? 0 : Math.Max(1, score!.Score * 90 / 100),
-            BenchmarkCandidateV1.Version, requirements, (black ? 3000 : 0) + requirements.Count * 1000, faction, tier);
+        var demand = new ComputerDemand(Guid.NewGuid().ToString("N"), black ? 0 : BenchmarkVisitorRules.MinimumScore(score!, workload),
+            BenchmarkCandidateV1.Version, requirements, (black ? 3000 : 0) + requirements.Count * 1000, faction, tier) { Workload = workload };
         // Full configuration ceiling, negotiation headroom and native upper-tip headroom.
         var ordinaryBudget = checked(WorkroomMachineAssembly.MaximumMachineValue(tier) * 2);
         if (faction == FactionCommerceRules.Upper) ordinaryBudget = checked(ordinaryBudget * 115 / 100);
@@ -85,7 +92,8 @@ internal static class BenchmarkVisitorClients
             accepted.SetStartAction(() => client.OnDealAccepted(accepted));
         }
         client.placedWrongItemWhenSellingToDialogue = new Dialogue().SetText(client.displayName,
-            demand.Procurement ? LanguageText.Get("npc.procurement.refusal") : LanguageText.Get("npc.benchmark.refusal"));
+            demand.Procurement ? LanguageText.Get("npc.procurement.refusal") : demand.Workload == BenchmarkWorkload.Overall ?
+                LanguageText.Get("npc.benchmark.refusal") : LanguageText.Get("npc.benchmark.special_refusal"));
         if (client.isIntroduced) return;
         var hardware = string.Join(" / ", demand.Requirements.Select(requirement =>
             ComponentItemText.Name(ComponentCatalog.Find(requirement.ModelId)!)));
@@ -98,6 +106,10 @@ internal static class BenchmarkVisitorClients
                 LanguageText.Get("npc.benchmark.simple_greeting", demand.RequiredTier, demand.MinimumScore) :
                 LanguageText.Get("npc.benchmark.faction_greeting", demand.RequiredTier, demand.MinimumScore,
                     hardware, demand.PremiumBasisPoints / 100);
+        if (demand.Workload != BenchmarkWorkload.Overall)
+            text = LanguageText.Get("npc.benchmark.workload_order", demand.RequiredTier,
+                demand.Workload == BenchmarkWorkload.Gaming ? LanguageText.Argument("benchmark.gaming") : LanguageText.Argument("benchmark.rendering"),
+                demand.MinimumScore, hardware, demand.PremiumBasisPoints / 100);
         var greeting = new Dialogue().SetText(client.displayName, text);
         greeting.isMainDialog = true;
         NpcCommerceRuntime.BindIntroduction(client, greeting, greeting, static (_, visitor) => visitor.OnIntroduced());

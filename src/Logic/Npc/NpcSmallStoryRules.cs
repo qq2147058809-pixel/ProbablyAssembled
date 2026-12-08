@@ -75,6 +75,7 @@ internal static class NpcSmallStoryRules
     internal static string Resume(Document d, string node) => (node, d.Nodes[node].Status) switch
     {
         ("L2", "accepted" or "consuming" or "paying") => "L2-301",
+        ("L2" or "J2", "interrupted") => "",
         ("L2", "paid" or "gift_pending") => "",
         ("L2", "done") => "L2-310",
         ("L2", "refused") => "L2-202",

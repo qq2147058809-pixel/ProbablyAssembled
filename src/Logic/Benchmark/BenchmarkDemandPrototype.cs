@@ -9,7 +9,9 @@ namespace PCExpansion.Logic.Benchmark;
 // One of each required whole part, each with the existing default internal recipe.
 internal static class BenchmarkDemandPrototype
 {
-    internal static BenchmarkConfiguration Create(int tier)
+    internal static BenchmarkConfiguration Create(int tier, ComponentCatalog.Model? graphicsModel = null)
+        => CreateForModels(tier, graphicsModel, null);
+    internal static BenchmarkConfiguration CreateForModels(int tier, ComponentCatalog.Model? graphicsModel, ComponentCatalog.Model? cpu)
     {
         if (tier < 1 || tier > 5) throw new ArgumentOutOfRangeException(nameof(tier));
         var hardware = new List<BenchmarkHardware>();
@@ -21,10 +23,18 @@ internal static class BenchmarkDemandPrototype
             (Kind: "psu", Stem: "component_psu"), (Kind: "fan", Stem: "component_fan") })
         {
             var type = ComponentCatalog.All.Single(value => value.Stem == entry.Stem);
-            var item = new ComponentCatalog.Item(type, tier, false);
+            var model = entry.Kind switch
+            {
+                "gpu" => graphicsModel,
+                "cpu" => cpu,
+                "motherboard" when cpu != null => ComponentCatalog.ModelsFor(type, tier).Single(board => ComponentCatalog.Compatible(board, cpu)),
+                _ => null
+            };
+            var item = model == null ? new ComponentCatalog.Item(type, tier, false) : new ComponentCatalog.Item(model, false);
             if (ComponentCatalog.Find(item.Id) == null) throw new InvalidOperationException("Missing prototype catalog item.");
-            hardware.Add(new BenchmarkHardware(entry.Kind, item.Id, tier));
-            facts.Add(new MachinePartFacts(entry.Kind, tier, false));
+            hardware.Add(entry.Kind == "gpu" ? BenchmarkHardware.FromGpu(item, item.Model.Gpu!.StandardMemoryGB)
+                : new BenchmarkHardware(entry.Kind, item.Id, tier));
+            facts.Add(new MachinePartFacts(entry.Kind, item.Tier, false));
         }
         double Capacity(string family, string kind)
         {

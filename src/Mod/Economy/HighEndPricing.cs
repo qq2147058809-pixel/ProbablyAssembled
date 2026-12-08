@@ -13,55 +13,55 @@ internal static class HighEndPricing
         item != null && item.IsGameItemType(Identifier) &&
         (ComponentCatalog.Find(Core.Clean(item.identifier)) != null || ComputerCase.IsCase(item));
 
-    internal static void Configure(GameItem item, bool highEnd)
-    {
-        RemoveRetailMarkup(item);
-        if (highEnd)
-        {
-            item.SetGameItemType(Identifier);
-            ApplyMarkup(item);
-        }
-        else
-        {
-            item.RemoveGameItemType(Identifier);
-            item.RemoveItemFeatureByID(FeatureId);
-        }
-    }
+    internal static void Configure(GameItem item, bool highEnd) =>
+        RefreshMarkup(item, highEnd, item.IsGameItemType(Identifier));
 
-    internal static void EnsureMarkup(GameItem item)
+    private static void RefreshMarkup(GameItem item, bool highEnd, bool hasHighEndType)
     {
-        RemoveRetailMarkup(item);
-        if (!IsHighEnd(item)) return;
-        item.SetGameItemType(Identifier);
-        ApplyMarkup(item);
-    }
-
-    private static void RemoveRetailMarkup(GameItem item)
-    {
-        item.RemoveFeatureByCategory("retailMarkUp");
-        item.RemoveItemFeatureByID("retailMarkUp");
-    }
-
-    private static void ApplyMarkup(GameItem item)
-    {
-        var feature = item.FindItemFeatureByID(FeatureId);
-        if (feature == null)
+        if (hasHighEndType != highEnd || item.state.IsTag(Identifier) != highEnd)
         {
-            feature = ItemFeatureList.Discount(MarkupPercent);
-            ComponentNative.SetFeatureInitiallyShown(feature);
-            feature.identifier = FeatureId;
-            feature.category = FeatureId;
-            item.AddItemFeature(feature);
+            if (highEnd) item.SetGameItemType(Identifier);
+            else item.RemoveGameItemType(Identifier);
         }
-        feature.featureType = ItemFeature.FeatureType.Normale;
-        feature.valueStage = ItemFeature.ValueStage.Market;
-        feature.isPublicHidden = false;
-        feature.isExposable = false;
-        feature.SetExposed(true);
-        feature.SetValueModifier(MarkupPercent);
+
+        ItemFeature? markup = null;
+        var features = item.itemFeatures;
+        for (var i = features.Count - 1; i >= 0; i--)
+        {
+            var feature = features[i];
+            if (feature.identifier == FeatureId || feature.category == FeatureId)
+            {
+                if (highEnd && markup == null) markup = feature;
+                else features.RemoveAt(i);
+            }
+            else if (feature.category == "retailMarkUp" || feature.identifier == "retailMarkUp")
+                features.RemoveAt(i);
+        }
+        if (!highEnd) return;
+
         var display = LanguageText.Get("item.feature.high_end_markup");
-        feature.SetPublicDisplay(display);
-        feature.SetActualDisplay(display);
+        var creating = markup == null;
+        if (markup == null) markup = ItemFeatureList.Discount(MarkupPercent);
+        else if (markup.identifier == FeatureId && markup.category == FeatureId &&
+            markup.featureType == ItemFeature.FeatureType.Normale && markup.valueStage == ItemFeature.ValueStage.Market &&
+            !markup.useCondition && !markup.isDisabled && markup.IsInitiallyShown() && markup.IsExposed() &&
+            !markup.isExposable && !markup.isPublicHidden && markup.isFeatureMatch &&
+            markup.GetActualValueModifier() == MarkupPercent && markup.GetFakeValueModifier() == MarkupPercent &&
+            markup.GetBaseFakeDisplay() == display && markup.GetBaseRealDisplay() == display) return;
+
+        markup.identifier = markup.category = FeatureId;
+        markup.featureType = ItemFeature.FeatureType.Normale;
+        markup.valueStage = ItemFeature.ValueStage.Market;
+        markup.useCondition = markup.isDisabled = false;
+        markup.isPublicHidden = markup.isExposable = false;
+        ComponentNative.SetFeatureInitiallyShown(markup);
+        markup.SetExposed(true);
+        markup.isFeatureMatch = true;
+        markup.SetValueModifier(MarkupPercent);
+        markup.SetPreExposedValueMod(MarkupPercent, true);
+        markup.SetPublicDisplay(display);
+        markup.SetActualDisplay(display);
+        if (creating) item.AddItemFeature(markup);
     }
 
     // 上秤可能重新添加零售词条；事后重套固定 20%。
@@ -71,7 +71,7 @@ internal static class HighEndPricing
         [HarmonyPriority(Priority.Last)]
         private static void Postfix(GameItem __instance)
         {
-            if (IsHighEnd(__instance)) EnsureMarkup(__instance);
+            if (IsHighEnd(__instance)) RefreshMarkup(__instance, highEnd: true, hasHighEndType: true);
         }
     }
 
@@ -85,7 +85,7 @@ internal static class HighEndPricing
             if (!IsHighEnd(__instance)) return;
             useRetailMarkup = false;
             forceMarkup = false;
-            EnsureMarkup(__instance);
+            RefreshMarkup(__instance, highEnd: true, hasHighEndType: true);
         }
     }
 
@@ -95,7 +95,7 @@ internal static class HighEndPricing
     {
         private static void Prefix(GameItem __instance)
         {
-            if (IsHighEnd(__instance)) EnsureMarkup(__instance);
+            if (IsHighEnd(__instance)) RefreshMarkup(__instance, highEnd: true, hasHighEndType: true);
         }
     }
 }

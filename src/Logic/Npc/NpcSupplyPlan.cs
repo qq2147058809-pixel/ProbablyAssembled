@@ -34,16 +34,25 @@ internal static class NpcSupplyPlan
             var tier = thief ? (next(0, 100) < 90 ? 4 : 5) : SellerTier(next);
             var broken = thief && i > 0 && next(0, 2) == 1;
             var parts = catalog.Where(part => !part.IsCase && part.Tier == tier && part.Broken == broken &&
-                (!broken || part.Kind != "cpu" && part.Kind != "motherboard")).ToArray();
+                (!broken || part.Kind != "cpu" && part.Kind != "motherboard")).GroupBy(part => part.Kind).ToArray();
             if (parts.Length == 0) throw new InvalidOperationException("电脑供应者可选配件不足。");
-            plan.Add(parts[next(0, parts.Length)].Id);
+            var category = parts[next(0, parts.Length)];
+            var first = category.First();
+            var id = first.Id;
+            if (category.Skip(1).Any())
+            {
+                var type = ComponentCatalog.Find(id)!.Owner;
+                id = ComponentCatalog.PickModel(type, tier, maximum => next(0, maximum)).Identifier(broken);
+            }
+            plan.Add(id);
         }
         if (!thief)
         {
             var cpuTier = SellerTier(next);
             var cpus = catalog.Where(part => part.Kind == "cpu" && part.Tier == cpuTier && !part.Broken).ToArray();
             if (cpus.Length == 0) throw new InvalidOperationException("电脑材料卖家可选CPU不足。");
-            plan.Add(cpus[next(0, cpus.Length)].Id);
+            plan.Add(ComponentCatalog.AmdEnabled ? ComponentCatalog.PickModel(ComponentCatalog.Find(cpus[0].Id)!.Owner,
+                cpuTier, count => next(0, count)).IntactId : cpus[next(0, cpus.Length)].Id);
             var materials = new List<string> { "wire", "printer_plastic", "scrap_metal", "metal_ingot" };
             for (var i = materials.Count - 1; i > 0; i--)
             { var j = next(0, i + 1); (materials[i], materials[j]) = (materials[j], materials[i]); }

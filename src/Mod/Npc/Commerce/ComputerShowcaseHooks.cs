@@ -9,7 +9,7 @@ internal static class ComputerShowcaseHooks
     [ThreadStatic] private static int calculationDepth;
 
     private static bool HasDedicatedBuyer(GameItem? item) =>
-        UpperBuyerTrading.IsEligibleShowcaseItem(item) || AssemblerTrading.IsEligibleShowcaseItem(item);
+        UpperBuyerTrading.HasShowcaseBuyer(item, includeAssembler: true);
 
     private static bool IsShowcaseContents(System.Collections.Generic.List<GameItem> items)
     {

@@ -90,7 +90,7 @@ internal static class NpcSmallStoryV1Codec
         foreach (var pair in value.Nodes)
         {
             var n = pair.Value;
-            if (n == null || n.Status is not ("new" or "accepted" or "consuming" or "paying" or "paid" or "gift_pending" or "done" or "refused") ||
+            if (n == null || n.Status is not ("new" or "accepted" or "consuming" or "paying" or "interrupted" or "paid" or "gift_pending" or "done" or "refused") ||
                 !Day(n.CompletedDay) || n.Gifts == null || n.Gifts.Count is not (0 or 2) ||
                 n.CompletedDay != -1 && n.Status is not ("done" or "refused")) throw new InvalidOperationException("小剧情节点状态无效。");
             if (pair.Key is not ("L2" or "J2" or "L4") && (n.Status is not ("new" or "done") || n.Item != null || n.Gifts.Count != 0))
@@ -105,12 +105,12 @@ internal static class NpcSmallStoryV1Codec
                 foreach (var id in WorkroomItemCodec.Identities(n.Item))
                     if (!allIdentities.Add(id)) throw new InvalidOperationException("小剧情交接身份重复。");
             }
-            if (n.Status is "consuming" or "paying" or "paid" && n.Item == null)
+            if (n.Status is "consuming" or "paying" or "interrupted" or "paid" && n.Item == null)
                 throw new InvalidOperationException("小委托缺少交接凭据。");
             if (pair.Key == "L2" && n.Status is "gift_pending" or "done" && n.Item == null ||
                 pair.Key == "J2" && n.Status == "done" && n.Item == null)
                 throw new InvalidOperationException("已成交委托缺少原交易凭据。");
-            if (n.Status == "paying" && ((long)n.CashTarget - n.CashBefore != (pair.Key == "L2" ? 75 : 30)))
+            if (n.Status is "paying" or "interrupted" && ((long)n.CashTarget - n.CashBefore != (pair.Key == "L2" ? 75 : 30)))
                 throw new InvalidOperationException("小委托付款凭据不符。");
             if (n.Gifts.Count != 0)
             {

@@ -68,9 +68,10 @@ internal sealed partial class ServerRoomView
         if (UiElements.Alive(browserThemeTooltip)) browserThemeTooltip.text = browserTheme.Label.text;
     }
 
-    private void CycleBrowserTheme()
+    private void CycleBrowserTheme() => ServerRoomBrowserTheme.Cycle();
+
+    private void ApplyBrowserTheme()
     {
-        ServerRoomBrowserTheme.Cycle();
         // This intentionally does not refresh content, navigate, change focus,
         // close menus, or replace the pending transaction confirmation.
         foreach (var entry in browserTones)
@@ -90,6 +91,7 @@ internal sealed partial class ServerRoomView
 
     private void ReleaseBrowserThemeReferences()
     {
+        ServerRoomBrowserTheme.Changed -= ApplyBrowserTheme;
         browserTones.Clear(); browserSelectables.Clear(); browserTheme = null; browserThemeTooltip = null;
     }
 }

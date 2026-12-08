@@ -80,17 +80,18 @@ internal sealed partial class ServerOrdersRuntime
         {
             var input = adapter.Read(context); present = input.Present; raw = input.Raw;
             var loaded = ServerOrderCodec.Load(present, raw, context.Run, context.Slot);
-            if (loaded != null) document = loaded;
-            else
+            var next = loaded ?? ServerOrderRules.New(context.Run, context.Slot);
+            if (loaded == null || loaded.UpgradedFromV2)
             {
-                var next = ServerOrderRules.New(context.Run, context.Slot);
                 var encoded = ServerOrderCodec.Serialize(next);
                 // All preparation precedes the ordinary synchronous dictionary
                 // assignment. No before/after publication state machine exists.
                 adapter.RequireCurrent(context);
                 adapter.Write(context, encoded);
-                raw = encoded; present = true; document = next;
+                raw = encoded; present = true;
+                next.UpgradedFromV2 = false;
             }
+            document = next;
             generation = checked(generation + 1);
         }
         catch (Exception failure)
@@ -134,11 +135,15 @@ internal sealed partial class ServerOrdersRuntime
     }
     private bool ProductAllowed(string kind, int tier, string replacing)
     {
+        if (ServerOrderCatalog.WithdrawnVariant(kind) != null) return false;
         _ = ServerOrderCatalog.Identifier(kind, tier);
         adapter.RequireUnlock();
         if (ServerOrderCatalog.IsComponent(kind))
         {
             var day = adapter.Day;
+            var category = ServerOrderCatalog.Category(kind);
+            if (tier < 5 && !document!.Catalog.Any(row => row.Kind == category && row.Tier == tier &&
+                ServerOrderCatalog.Product(row.Kind, row.ModelId) == kind)) return false;
             return (tier == 5 ? adapter.DirectedUnlocked(day) : adapter.ComponentUnlocked) &&
                 ServerOrderRules.Available(document!, kind, tier, day, replacing);
         }
@@ -201,23 +206,23 @@ internal sealed partial class ServerOrdersRuntime
         var enabled = adapter.ServerEnabled; var highest = adapter.HighestTier; var limit = unlocked ? 5 : 3;
         var directedUnlocked = enabled && adapter.DirectedUnlocked(day);
         var locked = QueuedRequests();
-        var orders = value.Orders.Select(order => new ServerOrderDisplay.Order(order.Id, order.Kind, order.Tier,
-            order.VisitId, order.DueDay, order.Placed, order.OrderDay, order.VisitId == "" && !locked.Contains(order.Id))).ToArray();
+        var orders = value.Orders.Select(order => new ServerOrderDisplay.Order(order.Id, ServerOrderCatalog.Product(order.Kind, order.ModelId), order.Tier,
+            order.VisitId, order.DueDay, order.Placed, order.OrderDay, order.AvailableModel && order.VisitId == "" && !locked.Contains(order.Id))).ToArray();
         var replacing = orders.Any(order => order.Id == selected && order.Editable);
         var ready = adapter.Enabled && error == null && OwnerCurrent() && adapter.ServerReady;
-        IEnumerable<ServerOrderCatalog.Model> selection = unlocked ? value.Catalog.Where(model => model.Tier < 5) :
+        IEnumerable<ServerOrderCatalog.Model> selection = unlocked ? value.Catalog.Where(model => model.Tier < 5 && ServerOrderCatalog.WithdrawnVariant(model.ModelId) == null) :
             Array.Empty<ServerOrderCatalog.Model>();
         if (directedUnlocked) selection = selection.Concat(ServerOrderCatalog.DirectedModels());
         var models = selection.Select(model =>
         {
-            var available = ServerOrderRules.Available(value, model.Kind, model.Tier, day, replacing ? selected : "");
-            return new ServerOrderDisplay.Model(model.Kind, model.Tier, available, true,
+            var available = ServerOrderRules.Available(value, ServerOrderCatalog.Product(model.Kind, model.ModelId), model.Tier, day, replacing ? selected : "");
+            return new ServerOrderDisplay.Model(ServerOrderCatalog.Product(model.Kind, model.ModelId), model.Tier, available, true,
                 ready && enabled && available && (replacing || orders.Length < limit));
         });
         return new ServerOrderDisplay.Snapshot(ready, error, value.Revision, limit, highest,
             enabled, unlocked, directedUnlocked, day, value.CatalogDay, orders, models);
     }
-    private bool Editable(string id) => document!.Orders.Any(order => order.Id == id && order.VisitId == "") &&
+    private bool Editable(string id) => document!.Orders.Any(order => order.Id == id && order.VisitId == "" && order.AvailableModel) &&
         !QueuedRequests().Contains(id);
     private HashSet<string> QueuedRequests()
     {

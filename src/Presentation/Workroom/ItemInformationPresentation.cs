@@ -28,7 +28,7 @@ internal static class ItemInformationPresentation
         internal string Name = "", ValueText = "", QuantityText = "", BrokenText = "", TypeMarkup = "";
         internal string ShortDescription = "", LongDescription = "", Flavor = "";
         internal int Count;
-        internal bool Broken;
+        internal bool Broken, HardwareDescription, GalleryItem, SealedGalleryBox;
     }
 
     internal static Content FromNative(string? nakedText, string? richForeground)
@@ -52,17 +52,39 @@ internal static class ItemInformationPresentation
         if (facts.TypeMarkup.Length != 0) lines.Add(facts.TypeMarkup);
         if (facts.Broken) lines.Add("<color=#E49B7C>" + Escape(facts.BrokenText) + "</color>");
 
-        var basic = new List<string>(lines);
-        if (!string.IsNullOrWhiteSpace(facts.ShortDescription)) basic.Add(Escape(facts.ShortDescription));
-        if (!string.IsNullOrWhiteSpace(facts.Flavor)) basic.Add("<i>" + Escape(facts.Flavor) + "</i>");
-        var detailed = new List<string>(lines);
-        var description = string.IsNullOrWhiteSpace(facts.LongDescription) ? facts.ShortDescription : facts.LongDescription;
-        if (!string.IsNullOrWhiteSpace(description)) detailed.Add(Escape(description));
-        if (!string.IsNullOrWhiteSpace(facts.Flavor)) detailed.Add("<i>" + Escape(facts.Flavor) + "</i>");
+        string WithDescription(string description)
+        {
+            var rows = new List<string>(lines);
+            if (!string.IsNullOrWhiteSpace(description))
+            {
+                var body = Escape(description);
+                if (facts.GalleryItem)
+                {
+                    var line = body.IndexOf('\n');
+                    if (facts.SealedGalleryBox && line >= 0)
+                    {
+                        rows.Add("<color=#E0C778>" + body.Substring(0, line) + "</color>");
+                        body = body.Substring(line + 1);
+                    }
+                    rows.Add("<color=#FFFFFF>" + body + "</color>");
+                }
+                else rows.Add(facts.HardwareDescription ? "<color=#C4C4B0>" + body + "</color>" : body);
+            }
+            if (!string.IsNullOrWhiteSpace(facts.Flavor))
+            {
+                var flavor = "<i>" + Escape(facts.Flavor) + "</i>";
+                rows.Add(facts.HardwareDescription ? "<color=#88948A>" + flavor + "</color>" : flavor);
+            }
+            return string.Join("\n", rows);
+        }
+
+        var basic = WithDescription(facts.ShortDescription);
+        var advanced = string.IsNullOrWhiteSpace(facts.LongDescription) || facts.LongDescription == facts.ShortDescription
+            ? basic : WithDescription(facts.LongDescription);
         return new Content
         {
-            Basic = string.Join("\n", basic),
-            Advanced = string.Join("\n", detailed),
+            Basic = basic,
+            Advanced = advanced,
             Characters = facts.Name + facts.ShortDescription + facts.LongDescription + facts.Flavor + string.Join("", lines)
         };
     }

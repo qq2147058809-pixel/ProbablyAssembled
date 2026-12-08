@@ -35,8 +35,8 @@ internal sealed partial class WorkroomRecyclingUi
     private readonly Row[] rows = new Row[3];
     private readonly GameObject[] materialButtons = new GameObject[5], tabs = new GameObject[2];
     private readonly TextMeshProUGUI pageLabel, summary;
-    private readonly GameObject clear, bulk, previous, next, ghostRoot;
-    private readonly Image ghost;
+    private readonly GameObject clear, bulk, previous, next;
+    internal WorkroomDragPreview Preview { get; }
     private readonly RoomAudioRuntime audio;
     private readonly BatchRecyclingRuntime runtime;
     private BatchRecyclingRuntime.View? plan;
@@ -108,10 +108,7 @@ internal sealed partial class WorkroomRecyclingUi
         var hint = Label("Hint", Text("hint"), 18, 314, 134, 70, 10);
         hint.richText = false;
         hint.overflowMode = TextOverflowModes.Truncate;
-        ghostRoot = UiElements.New("RecyclingDragPreview", canvas.transform);
-        ghost = UiElements.Image(ghostRoot.transform, "Icon", Color.white, false);
-        ghost.preserveAspect = true;
-        ghostRoot.SetActive(false);
+        Preview = new WorkroomDragPreview(canvas.transform, "RecyclingDragPreview", "Icon", true);
         root.SetActive(false);
     }
 
@@ -175,12 +172,14 @@ internal sealed partial class WorkroomRecyclingUi
         if (epoch != owner.Placement.Storage.State.Epoch) { Close(); return; }
         editing = null;
         groups.Clear();
+        var buckets = new Dictionary<(string, long, string, bool), List<Group>>();
         foreach (var r in owner.Placement.Storage.State.Items.Where(BatchRecyclingAdapter.Available)
             .OrderBy(r => r.Place == "room" ? 0 : r.Place == "box" ? 1 : 2).ThenBy(r => r.Id, StringComparer.Ordinal))
         {
-            var group = groups.FirstOrDefault(g => g.First.Place == r.Place && g.First.Item.Value == r.Item.Value &&
-                g.First.Item.DisplayName == r.Item.DisplayName && ItemSnapshotFacts.SameRecyclingSpec(g.First.Item, r.Item));
-            if (group == null) { group = new Group(); groups.Add(group); }
+            var key = (r.Place, r.Item.Value, r.Item.DisplayName, r.Item.Broken);
+            if (!buckets.TryGetValue(key, out var matches)) buckets.Add(key, matches = new List<Group>());
+            var group = matches.FirstOrDefault(g => ItemSnapshotFacts.SameRecyclingSpec(g.First.Item, r.Item));
+            if (group == null) { group = new Group(); matches.Add(group); groups.Add(group); }
             group.Records.Add(r);
         }
         var available = groups.SelectMany(g => g.Records).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
@@ -242,12 +241,13 @@ internal sealed partial class WorkroomRecyclingUi
     }
     private void RenderRows()
     {
-        var visible = selectedTab ? groups.Where(g => Count(g) > 0).ToArray() : AvailableGroups();
+        var visible = selectedTab ? groups.Where(g => Count(g) > 0).ToArray() : AvailableGroups(FilteredCandidates());
         var current = Math.Clamp(selectedTab ? chosenPage : page, 0, Math.Max(0, (visible.Length - 1) / rows.Length));
         if (selectedTab) chosenPage = current; else page = current;
-        for (var i = 0; i < rows.Length; i++) RenderRow(rows[i], visible.ElementAtOrDefault(current * rows.Length + i), selectedTab);
-        foreach (var row in rows) row.Root.SetActive(!filtersOpen && row.Group != null);
-        filters.SetActive(filtersOpen); PaintFilters();
+        for (var i = 0; i < rows.Length; i++)
+            RenderRow(rows[i], filtersOpen ? null : visible.ElementAtOrDefault(current * rows.Length + i), selectedTab);
+        filters.SetActive(filtersOpen);
+        if (filtersOpen) PaintFilters();
         pageLabel.text = Text("page", current + 1, Math.Max(1, (visible.Length + rows.Length - 1) / rows.Length));
         if (!selectedTab && !candidatesComplete) pageLabel.text += " · " + WorkroomPickerUi.Text("incomplete_sources");
         previous.GetComponent<Button>().interactable = !filtersOpen && current > 0;
@@ -363,16 +363,7 @@ internal sealed partial class WorkroomRecyclingUi
         BlurSearch(); filtersOpen = false;
         Clear(); stagedId = null; OwnedUiCleanup.Deactivate(root);
     }
-    internal void Release() { Close(); keyboardOwned = false; groups.Clear(); OwnedUiCleanup.Deactivate(ghostRoot); }
-    internal void CancelPreview() => OwnedUiCleanup.Deactivate(ghostRoot);
-    internal void RoomPreview(Sprite? sprite, Vector2 position, Vector2 size, Color color, int orientation, bool flipped, bool visible)
-    {
-        if (!Open || !visible || !UiElements.Alive(sprite)) { CancelPreview(); return; }
-        ghost.sprite = sprite; ghost.color = color;
-        var rect = UiElements.Rect(ghostRoot);
-        rect.anchorMin = rect.anchorMax = new Vector2(.5f, .5f); rect.pivot = new Vector2(0, 1);
-        rect.anchoredPosition = position; rect.sizeDelta = size;
-        WorkroomItemSprite.Pose(ghost, orientation, flipped, size);
-        ghostRoot.transform.SetAsLastSibling(); ghostRoot.SetActive(true);
-    }
+    internal void Release() { Close(); keyboardOwned = false; groups.Clear(); CancelPreview(); }
+    private void CancelPreview() => Preview?.Hide();
+
 }

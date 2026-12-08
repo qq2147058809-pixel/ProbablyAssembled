@@ -12,13 +12,16 @@ internal sealed class ProductionStorageRowDrag : MonoBehaviour, IBeginDragHandle
     private Func<string> recordId = null!;
     private Func<long> recordEpoch = null!;
     private Func<bool> allowed = null!;
+    private Action cancelClick = null!;
     private Image sourceIcon = null!;
     private ProductionStoredDragGesture? gesture;
-    internal void Bind(WorkroomDriver driver, Func<string> id, Func<long> generation, Func<bool> enabled, Image icon)
-    { owner = driver; recordId = id; recordEpoch = generation; allowed = enabled; sourceIcon = icon; }
+    internal void Bind(WorkroomDriver driver, Func<string> id, Func<long> generation, Func<bool> enabled, Image icon, Action cancelRowClick)
+    { owner = driver; recordId = id; recordEpoch = generation; allowed = enabled; sourceIcon = icon; cancelClick = cancelRowClick; }
     public void OnBeginDrag(PointerEventData data)
     {
-        if (data.button != PointerEventData.InputButton.Left || !allowed() || !ReferenceEquals(owner, WorkroomDriver.Current) ||
+        if (data.button != PointerEventData.InputButton.Left) return;
+        cancelClick();
+        if (!allowed() || !ReferenceEquals(owner, WorkroomDriver.Current) ||
             !owner.Storage.State.Ready || owner.Storage.Busy || !WorkroomNativeContext.InventoryTransferAllowed()) return;
         var epoch = recordEpoch();
         var source = owner.Storage.State.Find(recordId());

@@ -77,10 +77,10 @@ internal static class WorkroomStorageDragPatch
         if (!__instance.Native().isDragging || item == null) return true;
         var release = WorkroomStorageReleasePatch.Handler == __instance.ReferenceKey() && Input.GetKeyUp(__instance.Native().lastMouseClickedKey);
         var turbo = ProductionCycleMachine.IsTurboTool(item.identifier);
-        var production = ProductionCycleDashboard.DropTarget(ui, Input.mousePosition, out var service, openBody: release, turbo: turbo);
+        var production = ProductionCycleDashboard.DropTarget(ui, Input.mousePosition, out var service, openBody: release, includePackager: turbo);
         var target = service != null || production != null || ui.HitShopStorage(Input.mousePosition);
         if (!target && !ui.HitShopStorageWindow(Input.mousePosition)) return true;
-        ClearTarget(__instance);
+        var cleanupComplete = ClearTarget(__instance);
         if (!target)
         {
             // Native EndDrag restores the item before we report the rejected
@@ -168,11 +168,12 @@ internal static class WorkroomStorageDragPatch
         {
             try
             {
-                if (!original) Stop(__instance, item);
-                ClearTarget(__instance);
+                cleanupComplete &= original ? ClearTarget(__instance) : Stop(__instance, item);
             }
             finally { handling = previousHandling; }
         }
+        if (!cleanupComplete && ReferenceEquals(WorkroomDriver.Current, ui))
+            OperationNotices.Feedback(() => ui.Storage.NotifyText(LanguageText.Get("workroom.drag.cleanup_failed")));
         if (ui.Storage.MessageUntil != previousMessageUntil || ui.Storage.Message != previousMessage)
             ui.NotifyStorage();
         return original;
@@ -186,34 +187,38 @@ internal static class WorkroomStorageDragPatch
             __state.Service.QueueNative(__state.Item);
     }
 
-    private static void ClearTarget(ItemMouseDragHandler drag)
+    private static bool ClearTarget(ItemMouseDragHandler drag)
     {
         // The native target preview belongs to this drag handler. Drop over
         // our window must remove its previous inventory placement highlight.
+        var complete = true;
         try { drag.Native().highlightManager?.Clear(); }
-        catch (Exception ex) { Core.Log?.Warning("储物拖放落点预览清理失败：" + ex); }
+        catch (Exception ex) { complete = false; Core.Log?.Warning("储物拖放落点预览清理失败：" + ex); }
         drag.Native().lastItem = null; drag.Native().lastInventory = null; drag.Native().lastSlot = null;
+        return complete;
     }
 
-    private static void Stop(ItemMouseDragHandler drag, GameItemElement item)
+    private static bool Stop(ItemMouseDragHandler drag, GameItemElement item)
     {
+        var complete = true;
         // AbortDrag alone omits live fake-background restoration. A detached
         // candidate belongs to the storage cleanup transaction, not to EndDrag.
         try
         {
             if (!item.IsDestroyed()) item.ToggleFakeBackground(false, 1, 1);
         }
-        catch (Exception ex) { Core.Log?.Warning("储物拖放背景清理待检查：" + ex.Message); }
+        catch (Exception ex) { complete = false; Core.Log?.Warning("储物拖放背景清理待检查：" + ex.Message); }
         drag.Native().isDragging = false;
         try { drag.Native().AbortDrag(); }
-        catch (Exception ex) { Core.Log?.Warning("储物拖放手势清理异常：" + ex.Message); }
+        catch (Exception ex) { complete = false; Core.Log?.Warning("储物拖放手势清理异常：" + ex.Message); }
         finally
         {
             drag.Native().isDragging = false;
-            ClearTarget(drag);
+            complete &= ClearTarget(drag);
             drag.Native().currentItem = null;
             drag.Native().lastMouseClickedKey = KeyCode.None;
         }
+        return complete;
     }
 }
 
@@ -257,7 +262,7 @@ internal static class WorkroomStorageGroupDragPatch
         handler.Native().hoverInventoryNodes != null && handler.Native().hoverInventoryNodes.Count == 0 &&
         handler.Native().hoverHighlightNodes != null && handler.Native().hoverHighlightNodes.Count == 0 &&
         !handler.Native().precisePlacementActive && handler.Native().precisePreviewNodes != null && handler.Native().precisePreviewNodes.Count == 0 &&
-        handler.Native().BandReset && handler.Native().bandInventory == null;
+        handler.Native().BandReset;
 
     private static bool Prefix(ItemMultiSelectHandler __instance)
     {

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using PCExpansion.FormalR02;
 using PCExpansion.Logic.Workroom;
 
@@ -40,12 +39,35 @@ namespace PCExpansion
             IReadOnlyList<WorkroomStorageState.Record> next, CollectionLedger.Document collection, long epoch, long revision) =>
             State.PrepareExternalCollectionReplacement(next, collection, epoch, revision);
 
-        internal void ApplyExternalPublication(FormalStoragePublication proof)
+        internal void CommitExternalPublication(FormalStoragePublication proof)
         {
             if (!ReferenceEquals(proof.Inventory, this) || !SessionMatches(proof.Owner) || State.Epoch != proof.Epoch)
                 throw new InvalidOperationException("跨模块储物凭据不属于当前会话。");
             Writer.ApplyExternalPublication(proof);
+        }
+
+        internal void ApplyExternalPublication(FormalStoragePublication proof)
+        {
+            CommitExternalPublication(proof);
             State.RefreshExternalPublication();
+        }
+
+        // The detached original belongs to this command until the writer selects its after-image.
+        // Retire it before refreshed storage observers can act on the new reward.
+        internal void ApplyWithDetachedOriginal(FormalStoragePublication proof, WorkroomItemCodec.Candidate original)
+        {
+            try { CommitExternalPublication(proof); }
+            finally
+            {
+                if (InspectForwardPublication(proof) == CashRepairOutcome.Committed)
+                {
+                    try { WorkroomItemCodec.Destroy(original); }
+                    finally
+                    {
+                        if (State.Epoch == proof.Epoch && SessionMatches(proof.Owner)) State.RefreshExternalPublication();
+                    }
+                }
+            }
         }
 
         // Forward-only cash recovery observes the actual writer image, even if
@@ -67,7 +89,7 @@ namespace PCExpansion
             ValidatePersisted();
             if (Epoch != epoch || Revision != revision)
                 throw new InvalidOperationException("跨模块储物候选已过期。");
-            var plan = NewPlan(next.ToList(), CollectionBindingsChanged(next) ? CollectionStateCodec.Rebind(Collection, next) : null);
+            var plan = NewPlan(next, CollectionBindingsChanged(next) ? CollectionStateCodec.Rebind(Collection, next) : null);
             return BoundWriter.PrepareExternalPublication(plan, epoch, backendRevision, storage);
         }
 
@@ -80,7 +102,7 @@ namespace PCExpansion
             if (Epoch != epoch || Revision != revision)
                 throw new InvalidOperationException("材料维修候选已过期。");
             CollectionStateCodec.ValidateHistory(Collection, collection);
-            var plan = NewPlan(next.ToList(), collection);
+            var plan = NewPlan(next, collection);
             return BoundWriter.PrepareExternalPublication(plan, epoch, backendRevision, storage);
         }
 
@@ -114,7 +136,7 @@ namespace PCExpansion
                 throw new InvalidOperationException("原生交接完成候选已过期。");
             if (collection != null) CollectionStateCodec.ValidateHistory(Collection, collection);
             else if (CollectionBindingsChanged(next)) collection = CollectionStateCodec.Rebind(Collection, next);
-            var plan = NewPlan(next.ToList(), collection);
+            var plan = NewPlan(next, collection);
             return BoundWriter.PreparePlacementPublication(plan, epoch, backendRevision, ticket, storage);
         }
 

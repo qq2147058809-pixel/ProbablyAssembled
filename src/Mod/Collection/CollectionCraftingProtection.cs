@@ -27,7 +27,6 @@ internal static class CollectionCraftingProtection
                 var count = counts.TryGetValue(key, out var projected) ? projected : item.unitCount;
                 var taken = Math.Min(remaining, count);
                 var after = unchecked(count - taken);
-                if (!CollectionMaterialCallbacks.MutationAllowed(item, after <= 0)) return false;
                 counts[key] = after;
                 remaining = unchecked(remaining - taken);
             }
@@ -43,9 +42,9 @@ internal static class CollectionCraftingProtection
             if (!__result || !(NativeSaveHooks.Active?.Enabled == true)) return;
             foreach (var entry in __0)
             {
-                if (entry.Item1.amount < 0) continue;
+                if (entry.Item1.amount <= 0) continue;
                 var tool = entry.Item2.Find(item => PowerHelper.GetAvailableEnergyFromItem(item, false) >= entry.Item1.amount);
-                if (tool != null && !CollectionMaterialCallbacks.MutationAllowed(tool, false, true, true))
+                if (tool != null && CollectionProtection.ProtectedNative(tool))
                 { __result = false; return; }
             }
         }
@@ -61,6 +60,7 @@ internal static class CollectionCraftingProtection
         }
     }
 
+    private static bool materialObserver = true;
     private sealed class Attempt
     {
         internal readonly Attempt? Previous;
@@ -99,25 +99,29 @@ internal static class CollectionCraftingProtection
         }
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
+            var source = instructions.ToList();
+            var result = new List<CodeInstruction>();
             var verify = AccessTools.DeclaredMethod(typeof(CraftingRecipe), "VerifyMaterials");
             var observe = AccessTools.DeclaredMethod(typeof(CollectionCraftingProtection), nameof(ObserveMaterials));
             var sites = 0;
-            foreach (var instruction in instructions)
+            foreach (var instruction in source.Select(op => new CodeInstruction(op)))
             {
-                yield return instruction;
+                result.Add(instruction);
                 if (!instruction.Calls(verify)) continue;
-                yield return new CodeInstruction(OpCodes.Dup);
-                yield return new CodeInstruction(OpCodes.Call, observe);
+                result.Add(new CodeInstruction(OpCodes.Dup));
+                result.Add(new CodeInstruction(OpCodes.Call, observe));
                 sites++;
             }
-            if (sites != 1) throw new InvalidOperationException("原生配方材料确认入口变化，停止接入。");
+            materialObserver = sites == 1;
+            if (!materialObserver) return PatchCompatibility.Keep(source, "craft material observation");
+            return result;
         }
     }
 
     private static bool TryCraftUpgrade(CraftingRecipe recipe, List<GameItem> items)
     {
         // Preserve original behavior outside the active Mod save session.
-        if (!(NativeSaveHooks.Active?.Enabled == true)) { recipe.Craft(items); return true; }
+        if (!materialObserver || !(NativeSaveHooks.Active?.Enabled == true)) { recipe.Craft(items); return true; }
         var previous = upgrade;
         var call = new UpgradeCall(recipe); upgrade = call;
         try
@@ -142,13 +146,13 @@ internal static class CollectionCraftingProtection
             var sites = code.Select((instruction, index) => (instruction, index)).Where(pair => pair.instruction.Calls(craft)).ToArray();
             if (sites.Length != 1 || sites[0].index + 1 >= code.Count || code[sites[0].index + 1].opcode != OpCodes.Pop ||
                 code.Count == 0 || code[code.Count - 1].opcode != OpCodes.Ret || code.Any(instruction => instruction.blocks.Count != 0))
-                throw new InvalidOperationException("原生基地升级提交结构变化，停止接入。");
+                return PatchCompatibility.Keep(code, "base upgrade observation");
             var done = generator.DefineLabel();
             code[code.Count - 1].labels.Add(done);
             var index = sites[0].index;
             code[index].opcode = OpCodes.Call; code[index].operand = replacement;
             code[index + 1].opcode = OpCodes.Brfalse; code[index + 1].operand = done;
-            foreach (var instruction in code) yield return instruction;
+            return code;
         }
     }
 }

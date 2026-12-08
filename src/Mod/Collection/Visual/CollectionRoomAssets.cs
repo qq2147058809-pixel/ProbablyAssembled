@@ -31,16 +31,37 @@ internal sealed class CollectionRoomAssets : IDisposable
     private static string DisplayName(string typeId, bool broken) => "collection_" +
         typeId.Substring("pcrepair.collection.".Length) + "_display_" + (broken ? "broken" : "intact");
 
-    private void Load(string name, bool trim)
+    internal Sprite GallerySprite(string name)
     {
+        if (!sprites.TryGetValue(name, out var sprite))
+        {
+            Load(name, false);
+            sprite = Get(name);
+        }
+        return sprite;
+    }
+
+    private static byte[] ImageBytes(string name)
+    {
+        if (name.StartsWith("gallery_", StringComparison.Ordinal))
+        {
+            if (GalleryContent.TryImage(name + ".png", out var image)) return image;
+            throw new InvalidOperationException("展室贴图缺失：" + name);
+        }
         using var input = typeof(Core).Assembly.GetManifestResourceStream("PCExpansion.Assets." + name + ".png")
             ?? throw new InvalidOperationException("收藏室贴图缺失：" + name);
         using var bytes = new MemoryStream();
         input.CopyTo(bytes);
+        return bytes.ToArray();
+    }
+
+    private void Load(string name, bool trim)
+    {
+        var image = ImageBytes(name);
         var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
         owned.Add(texture);
         texture.name = "PCExpansion.CollectionScene." + name;
-        if (!ImageConversion.LoadImage(texture, bytes.ToArray(), true))
+        if (!ImageConversion.LoadImage(texture, image, true))
             throw new InvalidOperationException("收藏室PNG解码失败：" + name);
         texture.filterMode = FilterMode.Point;
         texture.wrapMode = TextureWrapMode.Clamp;
@@ -54,6 +75,10 @@ internal sealed class CollectionRoomAssets : IDisposable
                 throw new InvalidOperationException("收藏展示图必须为256×256：" + name);
             bounds = DisplayBounds(name);
         }
+        else if (name.StartsWith("gallery_exhibit_", StringComparison.Ordinal))
+            bounds = GalleryContent.ExhibitBounds(name);
+        else if (name is "gallery_sign_right" or "gallery_sign_left")
+            bounds = new Rect(0, texture.height / 8, texture.width, texture.height * .75f);
         var sprite = Sprite.Create(texture, bounds, new Vector2(.5f, .5f), 100);
         if (!ReferenceEquals(sprite, null)) owned.Add(sprite);
         if (!UiElements.Alive(sprite)) throw new InvalidOperationException("收藏室Sprite创建失败：" + name);

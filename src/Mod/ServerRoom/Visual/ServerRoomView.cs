@@ -73,7 +73,11 @@ internal sealed partial class ServerRoomView : IDisposable
     private bool built, disposing, visible, interactive;
     private int sampleFrame = -1, escapeFrame = -1, generation;
     private int selectedRack = -1, selectedPage, sourcePage, installedPage, lastCommandFrame = -1;
-    private string partKind = "cpu", notice = "", renderedRevision = "", selectedOrderId = "";
+    private string partKind = "cpu", notice = "", selectedOrderId = "";
+    private (long? Server, long Storage, bool Ready, string ServerError, long? Orders, long? Supplies,
+        string SupplyError, string OrderId, int Cash, int Day, bool Commands, bool Unlocked)? renderedRevision;
+    private (bool Ready, bool Laptop, bool Open, bool Blocks, bool Busy, bool Minimized, bool Modal,
+        bool TradeInput, bool ProductionInput, bool PolicyInput)? appliedInteraction;
     private PanelMode mode;
     private bool commandBusy, noticeIsError;
     private readonly List<ActionWidget> overviewCards = new(), coinTabs = new(), leaseRows = new();
@@ -105,14 +109,15 @@ internal sealed partial class ServerRoomView : IDisposable
         "coin.anchor", "coin.matrix", "coin.stellar", "coin.pulse", "coin.singularity" };
 
     internal bool OwnsTextInput => !disposing && (keyboardOwned || visible && AnyBrowserInputFocused());
+    internal bool Alive => LayoutAlive && ButtonsAlive;
     internal bool RootAlive => built && !disposing && UiElements.Alive(canvas);
 
-    internal bool Alive
+    private bool LayoutAlive
     {
         get
         {
             if (!RootAlive ||
-                !UiElements.Alive(backdrop) || !UiElements.Alive(roomBackground) ||
+                !UiElements.Alive(backdrop) ||
                 !UiElements.Alive(roomSpace) ||
                 !UiElements.Alive(panelSpace) || !UiElements.Alive(panelMask) ||
                 !UiElements.Alive(panelFace) || !UiElements.Alive(panelTitle) ||
@@ -125,9 +130,17 @@ internal sealed partial class ServerRoomView : IDisposable
                 !UiElements.Alive(browserFrame) || !UiElements.Alive(browserDesktop) ||
                 !UiElements.Alive(browserRack) || !UiElements.Alive(browserCatalog) ||
                 !UiElements.Alive(browserSidebar) || !UiElements.Alive(coinMenu) ||
-                !HardcoreAlive ||
-                !(sceneHover?.Alive ?? false)) return false;
-            foreach (var button in sceneButtons) if (!UiElements.Alive(button)) return false;
+                !HardcoreAlive) return false;
+            return LaptopVisible || sceneHover == null || UiElements.Alive(roomBackground) && sceneHover.Alive;
+        }
+    }
+
+    private bool ButtonsAlive
+    {
+        get
+        {
+            if (!LaptopVisible && sceneHover != null)
+                foreach (var button in sceneButtons) if (!UiElements.Alive(button)) return false;
             foreach (var button in panelButtons) if (!UiElements.Alive(button)) return false;
             return true;
         }
@@ -158,7 +171,6 @@ internal sealed partial class ServerRoomView : IDisposable
             backdrop = UiElements.Image(canvas.transform, "Backdrop", CoverColor, true);
             UiElements.Stretch(backdrop.gameObject);
             roomSpace = Space(canvas.transform, "ServerRoomReference");
-            DrawRoom();
             // The modal shield spans the screen, including the fitted art's margins.
             panelMask = UiElements.Image(canvas.transform, "PreviewShield", new Color(0, 0, 0, .58f), true).gameObject;
             UiElements.Stretch(panelMask);
@@ -199,11 +211,12 @@ internal sealed partial class ServerRoomView : IDisposable
             }
             return;
         }
-        if (!Alive) throw new InvalidOperationException("机房界面尚未就绪或已失效。");
+        if (!LayoutAlive || (visible != this.visible || !appliedInteraction.HasValue) && !ButtonsAlive)
+            throw new InvalidOperationException("机房界面尚未就绪或已失效。");
         this.visible = visible;
         this.interactive = visible && interactive && !owner.AudioSettings.BlocksInput;
         var viewport = new Rect(0, 0, Screen.width, Screen.height);
-        WorkroomView.Fit(roomSpace, viewport);
+        if (!LaptopVisible) WorkroomView.Fit(roomSpace, viewport);
         WorkroomView.Fit(panelSpace, viewport);
         if (sampleFrame != Time.frameCount)
         {
@@ -224,10 +237,19 @@ internal sealed partial class ServerRoomView : IDisposable
             panelState.Tick(visible, visible && interactive, escape, InputNeutral());
             if (wasOpen && !panelState.IsOpen) { CancelConfirmation(); ClearSelection(); }
         }
-        canvas.gameObject.SetActive(visible);
+        if (LaptopVisible && !panelState.BlocksInput)
+        {
+            LaptopVisible = false;
+            this.visible = visible = false;
+            this.interactive = false;
+            canvas.sortingOrder = Order;
+            roomSpace.SetActive(true);
+            backdrop.gameObject.SetActive(true);
+        }
+        if (canvas.gameObject.activeSelf != visible) canvas.gameObject.SetActive(visible);
         if (visible)
         {
-            RefreshJiangbaiResident();
+            if (!LaptopVisible) RefreshJiangbaiResident();
             RefreshIfChanged();
         }
         SyncInteraction();
@@ -243,14 +265,14 @@ internal sealed partial class ServerRoomView : IDisposable
         if (built) SyncInteraction();
     }
 
-    internal void EnsureOverlay()
+    internal void EnsureOverlay(LetterboxCanvasBatch batch = null)
     {
         if (!Alive) throw new InvalidOperationException("机房覆盖界面已失效。");
-        WorkroomNativeContext.ForgetLetterboxCanvases(canvas, null, null);
+        LetterboxCanvasBatch.CollectOrForget(batch, canvas);
         WorkroomView.Overlay(canvas);
-        canvas.sortingOrder = Order;
+        canvas.sortingOrder = LaptopVisible ? LaptopOrder : Order;
         backdrop.enabled = true;
-        backdrop.gameObject.SetActive(true);
+        backdrop.gameObject.SetActive(!LaptopVisible);
         backdrop.color = CoverColor;
         backdrop.raycastTarget = true;
         backdrop.transform.SetAsFirstSibling();
@@ -325,6 +347,12 @@ internal sealed partial class ServerRoomView : IDisposable
         return go;
     }
 
+    internal void PrepareRoom()
+    {
+        if (sceneHover == null) DrawRoom();
+        renderedRevision = null;
+    }
+
     private void DrawRoom()
     {
         var parent = roomSpace.transform;
@@ -391,14 +419,33 @@ internal sealed partial class ServerRoomView : IDisposable
 
     private void DrawPanel() => DrawBrowserPanel();
 
-    private void OpenComputer()
+    internal bool LaptopVisible { get; private set; }
+
+    private const int LaptopOrder = 32720;
+
+    private void OpenComputer() => OpenDesktop(false);
+
+    internal bool OpenDesktop(bool laptop)
     {
-        if (!panelState.Open(true)) return;
+        if (!panelState.Open(true)) return false;
+        if (laptop)
+        {
+            LaptopVisible = true;
+            canvas.sortingOrder = LaptopOrder;
+            roomSpace.SetActive(false);
+            backdrop.gameObject.SetActive(false);
+        }
         ClearSelection();
         panelTitle.text = Text("computer_title");
         browserNavigation.Reset(); mode = PanelMode.Computer; selectedPage = 0; selectedRack = -1;
-        browserMinimized = true; RefreshContent();
-        SyncInteraction();
+        browserMinimized = true;
+        // The driver renders a laptop later in this same tick.
+        if (!laptop)
+        {
+            RefreshContent();
+            SyncInteraction();
+        }
+        return true;
     }
 
     private void SetPage(int page)
@@ -440,13 +487,14 @@ internal sealed partial class ServerRoomView : IDisposable
         current.Racks.FirstOrDefault(entry => entry.RackIndex == rack) is { } entry &&
         ServerRoomRackRules.Move(true, entry.PoweredOn, current.Leases.Any(lease => lease.RecordId == entry.RecordId)) ==
             ServerRoomRackRules.Refusal.None;
-    private static string MachineName(ServerRoomMachine.Definition definition) => CollectionHardwareProfiles.IsDoctorBody(definition.Identifier) ?
-        LanguageText.Get("collection.doctor_machine.name") : M2("machine_name", M2(definition.Kind), definition.Tier);
+    private static string MachineName(ServerRoomMachine.Definition definition) =>
+        definition.Model.DoctorBody ? ServerRoomHardware.Name(definition) : M2("machine_name", M2(definition.Kind), definition.Tier);
     private static string Display(WorkroomItemCodec.Snapshot item) => string.IsNullOrWhiteSpace(item.DisplayName) ? item.Identifier : item.DisplayName;
     private static string Number(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
 
     private void Bind(ActionWidget widget, string text, bool allowed, Action action, bool show = true)
     {
+        if (widget.Allowed != allowed || !widget.Bound) appliedInteraction = null;
         widget.Action = action; widget.Allowed = allowed; widget.Bound = true;
         widget.Label.text = text;
         StyleWidget(widget, widget.Background, widget.Ink);
@@ -492,7 +540,7 @@ internal sealed partial class ServerRoomView : IDisposable
         }
         try { action(); }
         catch (Exception failure) { refusal = failure; }
-        finally { commandBusy = false; renderedRevision = ""; }
+        finally { commandBusy = false; renderedRevision = null; }
         if (!context.IsCurrent || disposing) return; // The command can cross native callbacks.
         // Neither audio nor drawing can change the completed action's outcome.
         Present(() =>
@@ -527,7 +575,10 @@ internal sealed partial class ServerRoomView : IDisposable
                 if (cue != null) owner.RoomAudio.Play(cue);
             }
             else { ShowError(refusal); owner.RoomAudio.Play("warning"); }
-            RefreshContent(); SyncInteraction();
+            // A completed command invalidates the scene and its open panel together.
+            if (built && visible && !renderedRevision.HasValue) RefreshIfChanged();
+            else RefreshContent();
+            SyncInteraction();
         }
         catch (Exception displayFailure) { owner.FaultUi(displayFailure, "serverroom-feedback"); }
     }
@@ -536,7 +587,8 @@ internal sealed partial class ServerRoomView : IDisposable
     {
         // Failed admission must not become a successful repaint cache entry.
         // The existing visible-frame refresh can resume when the original work ends.
-        renderedRevision = "";
+        renderedRevision = null;
+        appliedInteraction = null;
         foreach (var widget in widgets) { widget.Allowed = false; widget.Action = null; }
         CloseBrowserMenus();
         notice = M3("not_ready"); noticeIsError = false;
@@ -571,7 +623,7 @@ internal sealed partial class ServerRoomView : IDisposable
     {
         // Closing a window is not a command to discard a draft or pending order.
         ClearFocus(); CloseBrowserMenus();
-        renderedRevision = "";
+        renderedRevision = null;
     }
 
     private void RefreshIfChanged()
@@ -581,12 +633,17 @@ internal sealed partial class ServerRoomView : IDisposable
         {
             var current = owner.ServerRoom.Current;
             var ready = owner.ServerRoom.Ready && current != null;
-            var revision = current?.Revision + "/" + owner.Storage.State.Revision + "/" + ready + "/" +
-                owner.ServerRoom.Error + "/" + owner.ServerOrders.CurrentRevision + "/" +
-                owner.ProductionSupplies.CurrentOrders?.Revision + "/" + owner.ProductionSupplies.Error + "/" + selectedOrderId + "/" +
-                Cash() + "/" + Today() + "/" + owner.ServerRoom.AllowCommands + "/" + owner.LuoxiStory.Unlocked;
+            var revision = (current?.Revision, owner.Storage.State.Revision, ready, owner.ServerRoom.Error,
+                owner.ServerOrders.CurrentRevision, owner.ProductionSupplies.CurrentOrders?.Revision,
+                owner.ProductionSupplies.Error, selectedOrderId, Cash(), Today(), owner.ServerRoom.AllowCommands,
+                owner.LuoxiStory.Unlocked);
             if (revision == renderedRevision) return;
             renderedRevision = revision;
+            if (LaptopVisible)
+            {
+                if (panelState.IsOpen) RefreshContent();
+                return;
+            }
             var unlocked = ready ? ServerRoomState.UnlockedSlots(current) : 0;
             repaintFacts = ready ? new ServerRoomViewFacts(owner.ServerRoom, current) : null;
             var facts = repaintFacts?.ById;
@@ -642,10 +699,18 @@ internal sealed partial class ServerRoomView : IDisposable
     private void RefreshContent()
     {
         if (!built || disposing || !panelState.IsOpen) return;
+        if (browserMinimized)
+        {
+            confirmShield.SetActive(false);
+            RefreshBrowserShell(owner.ServerRoom.Current, navigationOnly: true);
+            appliedInteraction = null;
+            return;
+        }
         if (!owner.ServerRoom.CanRead) { SuspendRead(); return; }
         var previousFacts = repaintFacts;
         try
         {
+            appliedInteraction = null;
             // Rebind in place. Hide only controls omitted by the resulting page.
             foreach (var widget in widgets) { widget.Bound = false; widget.Allowed = false; widget.Action = null; }
             foreach (var label in sourceTexts.Concat(installedTexts)) { label.text = ""; label.gameObject.SetActive(false); }
@@ -808,7 +873,7 @@ internal sealed partial class ServerRoomView : IDisposable
         var prices = points.Select(point => point.Price).ToArray();
         var min = prices.Min(); var max = prices.Max();
         chartHigh.text = PriceNumber(max); chartLow.text = PriceNumber(min);
-        chartDays.text = M3("history_days", market.History[0].Day, market.History.Last().Day, prices.Length);
+        chartDays.text = M3("history_days", points[0].Day, points[^1].Day, ServerRoomChartModel.CalendarDays(points[0].Day, points[^1].Day));
         if (prices.Length == 1)
         {
             UiElements.Place(chartLines[0], 82, 113, 542, 2);
@@ -839,6 +904,7 @@ internal sealed partial class ServerRoomView : IDisposable
         if (!owner.ServerRoom.TryMaximumTrade(id, buy, out var maximum)) { SuspendRead(); return; }
         if (units > maximum) { ShowTradeLimit(buy, maximum); return; }
         if (!owner.ServerRoom.TryTradeQuote(id, units, buy, out var quote)) { SuspendRead(); return; }
+        if (quote.CashDelta == 0) { Present(null, new InvalidOperationException(LanguageText.Get("serverroom.trade.minimum_proceeds"))); return; }
         var day = current.Market.QuoteDay.Value; var price = quote.Price;
         var cashBefore = Cash();
         var summary = H("trade_summary", buy ? M3("buy") : M3("sell"), CoinName(id), Quantity(units),
@@ -1051,6 +1117,7 @@ internal sealed partial class ServerRoomView : IDisposable
             { Version = 3, Kind = definition.Kind, Body = record.Item };
         var capacity = ServerRoomMachineFacts.Capacity(info);
         var movable = Movable(current, selectedRack);
+        var editableParts = movable && ServerRoomMachine.PartsAvailable(info);
         var lease = current.Leases.FirstOrDefault(item => item.RecordId == reference.RecordId);
         panelBody.text = M3("rack_summary", MachineName(definition), info.Parts.Count, Number(capacity.BaseCompute),
             Number(capacity.EffectiveCompute), capacity.MemoryGB, capacity.RequiredMemoryGB, Number(capacity.Fraction * 100),
@@ -1094,24 +1161,34 @@ internal sealed partial class ServerRoomView : IDisposable
         else partKind = "gpu";
         installedHeading.text = M2("installed"); sourceHeading.text = M2("part_sources", M2(partKind));
         var installed = info.Parts.OrderBy(part => part.Kind, StringComparer.Ordinal).ThenBy(part => part.Index).ToArray();
+        var gpus = capacity.Gpus.ToList();
         installedPage = ClampPage(installedPage, installed.Length);
         for (var row = 0; row < PageSize; row++)
         {
             var index = installedPage * PageSize + row;
             if (index >= installed.Length) continue;
             var part = installed[index]; var label = installedTexts[row]; label.gameObject.SetActive(true);
-            var gpu = part.Kind == "gpu" ? capacity.Gpus.FirstOrDefault(card => card.Index == part.Index) : null;
-            var gpuPosition = gpu == null ? -1 : capacity.Gpus.ToList().FindIndex(card => card.Index == part.Index);
-            var selectedCard = gpuPosition >= 0 ? miningCapacity?.Cards.ElementAtOrDefault(gpuPosition) : null;
-            label.text = gpu == null ? M2("installed_row", M2(part.Kind), part.Index + 1, Display(part.Item), part.Item.Value) :
-                H("installed_gpu", part.Index + 1, Display(part.Item), gpu.MemoryGB, VramMinimum(ServerRoomMarket.CoinIndex(reference.CoinId)),
-                    selectedCard != null && selectedCard.Reason.Length > 0 ? ReasonName(selectedCard.Reason) : H("card_eligible"));
-            Bind(installedRows[row], M2("remove"), movable,
+            var gpuPosition = part.Kind == "gpu" ? gpus.FindIndex(card => card.Index == part.Index) : -1;
+            var slotNumber = part.Index + 1;
+            var name = Display(part.Item);
+            if (gpuPosition < 0)
+                label.text = M2("installed_row", M2(part.Kind), slotNumber, name, part.Item.Value);
+            else
+            {
+                var gpu = gpus[gpuPosition];
+                if (ComponentCatalog.Find(gpu.Identifier) is { } catalogGpu) name = ComponentItemText.Name(catalogGpu);
+                var selectedCard = miningCapacity?.Cards.ElementAtOrDefault(gpuPosition);
+                var status = selectedCard != null && selectedCard.Reason.Length > 0 ? ReasonName(selectedCard.Reason) :
+                    gpu.IsCoprocessor ? LanguageText.Get("serverroom.item.array_coprocessor_bonus") : H("card_eligible");
+                label.text = gpu.IsCoprocessor ? $"{slotNumber} · {name}\n{status}" :
+                    H("installed_gpu", slotNumber, name, gpu.MemoryGB, VramMinimum(ServerRoomMarket.CoinIndex(reference.CoinId)), status);
+            }
+            Bind(installedRows[row], M2("remove"), editableParts,
                 () => Execute(() => owner.ServerRoom.Remove(selectedRack, part.Kind, part.Index)));
         }
         if (installed.Length == 0) installedHeading.text = M2("empty_list");
         Pager(false, installed.Length);
-        FillSources(owner.ServerRoom.AvailableParts(partKind), false, info, movable);
+        FillSources(owner.ServerRoom.AvailableParts(partKind), false, info, editableParts);
     }
 
     private void SetPartKind(string kind)
@@ -1137,8 +1214,9 @@ internal sealed partial class ServerRoomView : IDisposable
             if (row >= page.Rows.Count) continue;
             var source = page.Rows[row]; var record = byId[source.Id];
             var label = sourceTexts[row]; label.gameObject.SetActive(true);
-            var intact = bodies ? !CollectionHardwareProfiles.IsDoctorBody(record.Item.Identifier) ||
-                !ItemSnapshotFacts.SnapshotBroken(record.Item) : ServerRoomMachine.IntactComponent(record.Item);
+            var intact = bodies ? ServerRoomMachine.PartsAvailable(record.Item.Nodes[0].Machine) &&
+                (!CollectionHardwareProfiles.IsDoctorBody(record.Item.Identifier) || !ItemSnapshotFacts.SnapshotBroken(record.Item)) :
+                ServerRoomMachine.IntactComponent(record.Item);
             label.text = M2("source_row", source.Name, M2(source.Place), source.Value);
             if (bodies && record.Item.Nodes.Count > 0 && SavedMaintenance(record.Item.Nodes[0].UniqueId) is { } savedHealth)
                 label.text += H("source_health", Number(savedHealth.Health));
@@ -1169,9 +1247,21 @@ internal sealed partial class ServerRoomView : IDisposable
     private void SyncInteraction()
     {
         var ready = built && !disposing && visible && interactive;
-        sceneHover?.Update(ready && !panelState.BlocksInput, false);
-        foreach (var button in sceneButtons) button.interactable = ready && !panelState.BlocksInput;
+        var laptop = LaptopVisible;
+        var open = panelState.IsOpen;
+        var blocks = panelState.BlocksInput;
+        if (!laptop) sceneHover?.Update(ready && !blocks, false);
         var modal = confirmation != null;
+        var canType = ready && open && !browserMinimized && !modal;
+        var tradeInput = canType && mode == PanelMode.Computer && selectedPage == 2 &&
+            hardcorePage == HardcorePage.None && UiElements.Alive(quantity) &&
+            owner.ServerRoom.Current is { } current && TradingReady(current);
+        var productionInput = canType && mode == PanelMode.Production && !commandBusy;
+        var policyInput = canType && mode == PanelMode.Computer && hardcorePage == HardcorePage.AutoSale && policyDraft?.Kind != 0;
+        var next = (ready, laptop, open, blocks, commandBusy, browserMinimized, modal, tradeInput, productionInput, policyInput);
+        if (appliedInteraction == next) return;
+        if (!laptop && sceneHover != null)
+            foreach (var button in sceneButtons) button.interactable = ready && !blocks;
         // Every panel button belongs to an ActionWidget. Apply its final state
         // once: a generic enable pass restarted disabled ColorTint every frame.
         foreach (var widget in widgets)
@@ -1179,16 +1269,12 @@ internal sealed partial class ServerRoomView : IDisposable
                 (!modal || ReferenceEquals(widget, confirmAccept) || ReferenceEquals(widget, confirmCancel) || ReferenceEquals(widget, confirmDetails) || ReferenceEquals(widget, confirmPrevious) || ReferenceEquals(widget, confirmNext) || ReferenceEquals(widget, browserTheme) ||
                     ReferenceEquals(widget, browserMinimize) || ReferenceEquals(widget, taskbarExit) ||
                     browserMinimized && (desktopSites.Contains(widget) || taskbarSites.Contains(widget)));
-        if (UiElements.Alive(quantity))
-            quantity.interactable = ready && panelState.IsOpen && !browserMinimized && !modal && mode == PanelMode.Computer && selectedPage == 2 &&
-                hardcorePage == HardcorePage.None &&
-                owner.ServerRoom.Current is { } current && TradingReady(current);
-        var canType = ready && panelState.IsOpen && !browserMinimized && !modal;
-        foreach (var card in productionCards)
-            card.Quantity.interactable = canType && mode == PanelMode.Production && !commandBusy;
-        SyncHardcoreInputs(canType);
+        if (UiElements.Alive(quantity)) quantity.interactable = tradeInput;
+        foreach (var card in productionCards) card.Quantity.interactable = productionInput;
+        foreach (var input in minimumInputs) input.interactable = policyInput;
         panelMask.SetActive(panelState.BlocksInput);
         panelFace.SetActive(panelState.IsOpen);
+        appliedInteraction = next;
     }
 
     private static bool InputNeutral() => WorkroomNativeContext.InputNeutral() &&
@@ -1239,6 +1325,6 @@ internal sealed partial class ServerRoomView : IDisposable
         sampleFrame = escapeFrame = -1;
         built = disposing = false;
         selectedRack = -1; sourcePage = installedPage = selectedPage = 0;
-        notice = renderedRevision = ""; commandBusy = noticeIsError = false; lastCommandFrame = -1;
+        notice = ""; appliedInteraction = null; renderedRevision = null; commandBusy = noticeIsError = false; lastCommandFrame = -1;
     }
 }

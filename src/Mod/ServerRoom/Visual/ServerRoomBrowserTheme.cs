@@ -11,17 +11,20 @@ internal static class ServerRoomBrowserTheme
 {
     private static IModPreferenceGroup? preferences;
     private static IModPreference<int>? setting;
-    private static Mode mode = Mode.Soft;
-    internal static Mode Current => mode;
-    internal static string Name => LanguageText.Get("serverroom.web.theme_" + mode.ToString().ToLowerInvariant());
+    internal static event Action? Changed;
+    internal static Mode Current => setting?.Value is int value && value is >= 0 and <= 2 ? (Mode)value : Mode.Soft;
+    internal static string Name => LanguageText.Get("serverroom.web.theme_" + Current.ToString().ToLowerInvariant());
 
     internal static void Initialize(IModPreferenceGroup category)
     {
+        if (setting != null) setting.Changed -= OnSettingChanged;
         preferences = category;
         setting = category.CreateEntry("BrowserTheme", (int)Mode.Soft,
             LanguageText.Get("serverroom.web.theme_preference"), LanguageText.Get("serverroom.web.theme_description"));
-        mode = setting.Value is >= 0 and <= 2 ? (Mode)setting.Value : Mode.Soft;
+        setting.Changed += OnSettingChanged;
     }
+
+    private static void OnSettingChanged(int value) => Changed?.Invoke();
 
     internal static void RefreshLabels()
     {
@@ -32,16 +35,19 @@ internal static class ServerRoomBrowserTheme
 
     internal static void Cycle()
     {
-        mode = ServerRoomBrowserPalette.Next(mode);
         if (setting == null) return;
-        setting.Value = (int)mode;
+        setting.Value = (int)ServerRoomBrowserPalette.Next(Current);
         try { preferences?.Save(); }
-        catch (Exception ex) { Core.Log?.Warning("BrowserTheme: " + ex.Message); }
+        catch (Exception ex)
+        {
+            Core.Log?.Warning("BrowserTheme: " + ex.Message);
+            OperationNotices.Feedback(() => OperationNotices.Show(LanguageText.Get("preferences.save_failed")));
+        }
     }
 
     internal static Color ColorFor(Tone tone)
     {
-        var value = ServerRoomBrowserPalette.ColorFor(mode, tone);
+        var value = ServerRoomBrowserPalette.ColorFor(Current, tone);
         return new Color(value.R, value.G, value.B, value.A);
     }
 
@@ -49,7 +55,7 @@ internal static class ServerRoomBrowserTheme
     {
         get
         {
-            var value = ServerRoomBrowserPalette.Selection(mode);
+            var value = ServerRoomBrowserPalette.Selection(Current);
             return new Color(value.R, value.G, value.B, value.A);
         }
     }

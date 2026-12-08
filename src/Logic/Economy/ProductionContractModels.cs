@@ -30,8 +30,9 @@ internal sealed class ProductionContractOffer
 }
 internal sealed class ProductionContractItemFacts
 {
-    public int NativeId, Tier, CpuTier, RamGB, StorageGB, VramGB;
-    public string Family = "", RecipeId = "";
+    public int NativeId, Tier, CpuTier, RamGB, StorageGB, VramGB, WorkingWatts;
+    public bool AssembledBoard;
+    public string Family = "", RecipeId = "", ModelId = "";
     public bool Eligible = true, Intact = true, Computer, Complete = true, PowerSufficient = true;
     public List<ProductionContractItemFacts> Components = new();
 }

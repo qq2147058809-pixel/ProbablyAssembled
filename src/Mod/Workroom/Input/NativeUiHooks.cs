@@ -59,15 +59,15 @@ internal static class NativeUiHooks
         [typeof(WorkroomEntryTooltipPatch)] = typeof(WorkroomEntryTooltipPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
         [typeof(WorkroomEntryTooltipShowPatch)] = typeof(WorkroomEntryTooltipShowPatch).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly),
     };
-    internal static bool Ready
-    {
-        get { foreach (var type in required) if (!installed.Contains(type)) return false; return true; }
-    }
+    internal static bool Ready { get; private set; }
+    internal static void Invalidate() => Ready = false;
 
     internal static void ValidateInstalled(string owner)
     {
+        Ready = false;
         installed.Clear();
         foreach (var type in required) PatchInstalled(type, owner);
+        Ready = installed.Count == required.Length;
         ReportPatchStatus();
         if (!Ready) throw new InvalidOperationException("正式工作间原生接入补丁不完整。");
     }
@@ -197,6 +197,10 @@ internal static class WorkroomShopWindowPatch
         if (ui.InputLease.AllowShopWindow(__instance)) return true;
         __result = __instance;
         return false;
+    }
+    private static void Postfix(PixelWindow __instance, bool __runOriginal)
+    {
+        if (__runOriginal) WorkroomDriver.Current?.InputLease.WindowOpened(__instance);
     }
 }
 

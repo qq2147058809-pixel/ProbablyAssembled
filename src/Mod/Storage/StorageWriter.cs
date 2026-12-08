@@ -92,8 +92,8 @@ namespace PCExpansion.FormalR02
                 var document = PCExpansion.StoredJson.ParseObject(raw);
                 // COMPAT_SAVE_1412_CLEANUP: publish a changed document on the next ordinary save.
                 var cleaned = PCExpansion.LegacySaveCleanup.Storage(document);
-                managedView = PCExpansion.StorageDocumentCodec.ReadDocument(document, PCExpansion.WorkroomStorageState.ValidateFormal);
-                if (!cleaned) PreparedSaveRevision = Revision;
+                managedView = PCExpansion.StorageDocumentCodec.ReadDocument(document, PCExpansion.WorkroomStorageState.ValidateFormal, out var collectionTypesChanged);
+                if (!cleaned && !collectionTypesChanged) PreparedSaveRevision = Revision;
                 // A normal save cannot contain pending records. Preserve an
                 // unexpected one verbatim instead of guessing whether to issue it.
             }

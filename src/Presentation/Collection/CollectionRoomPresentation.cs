@@ -25,6 +25,13 @@ internal static class CollectionRoomPresentation
         return string.Join("\n<size=6> </size>\n", blocks);
     }
 
+    internal static string GalleryStory(StorySection section) =>
+        "<color=#E0C778><size=22><b>" + Plain(section.Heading) + "</b></size></color>\n" +
+        "<size=6> </size>\n<color=#FFFFFF><size=18>" + Plain(section.Body) + "</size></color>";
+
+    // Side bays leave the central completion plaque and exit door clear.
+    internal static Frame HallSign(bool right) => new Frame(right ? 845 : 296, 94, 144, 36);
+
     private static string Plain(string text)
     {
         // A source </noparse> must not escape into our generated markup.
@@ -51,7 +58,11 @@ internal static class CollectionRoomPresentation
     internal static CasePosition OverviewCase(int slot)
     {
         // Display placement changes no persistent collection slot identity.
-        var position = slot switch { 2 => 7, 7 => 2, _ => slot };
+        return GalleryCase(slot switch { 2 => 7, 7 => 2, _ => slot });
+    }
+
+    internal static CasePosition GalleryCase(int position)
+    {
         var row = position / 5;
         var width = row == 0 ? 146 : row == 1 ? 166 : 184;
         var x = (row == 0 ? 156 : row == 1 ? 128 : 100) + position % 5 * (row == 0 ? 204 : row == 1 ? 214 : 224);

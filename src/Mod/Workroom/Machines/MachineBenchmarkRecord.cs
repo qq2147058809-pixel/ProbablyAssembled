@@ -30,6 +30,21 @@ internal static class MachineBenchmarkRecord
         return report;
     }
 
+    internal static BenchmarkReport Estimate(WorkroomMachineAssembly.MachineInfo draft, WorkroomMachineAssembly.Assessment assessment)
+    {
+        var configuration = MachineBenchmark.Read(draft, assessment);
+        return new BenchmarkReport(ComputerBenchmark.EvaluateNew(configuration), configuration.Hardware);
+    }
+
+    internal static void RecordNew(WorkroomMachineAssembly.MachineInfo info, BenchmarkReport? preview)
+    {
+        if (!ComponentCatalog.AmdEnabled || info.Kind != WorkroomMachineAssembly.Case) return;
+        var report = preview ?? Estimate(info, WorkroomMachineAssembly.Assess(info));
+        Reports.Remove(info);
+        Reports.Add(info, report);
+        Include(info, info.Extra);
+    }
+
     internal static void ValidateStored(WorkroomMachineAssembly.MachineInfo info)
     {
         if (info.Extra.TryGetValue(Key, StringComparison.Ordinal, out _)) Read(info);
@@ -40,13 +55,22 @@ internal static class MachineBenchmarkRecord
         if (info.Kind != WorkroomMachineAssembly.Case || encoded.Property(Key, StringComparison.Ordinal) != null) return encoded;
         var report = Read(info);
         var result = report.Result;
-        encoded.Add(Key, new JObject {
+        var saved = new JObject {
             ["Version"] = 1, ["AlgorithmVersion"] = result.AlgorithmVersion,
             ["Refusal"] = (int)result.Refusal, ["Score"] = result.Score,
             ["PowerLimited"] = result.PowerLimited, ["CoolingLimited"] = result.CoolingLimited,
             ["Hardware"] = new JArray(report.Hardware.Select(part => new JObject {
                 ["Kind"] = part.Kind, ["ModelId"] = part.ModelId, ["Tier"] = part.Tier }))
-        });
+        };
+        if (result.Workloads is { } scores)
+        {
+            var detail = new JObject { ["Gaming"] = scores.Gaming, ["Rendering"] = scores.Rendering,
+                ["BoardLimited"] = scores.BoardLimited };
+            if (scores.Limits is { } limits)
+                detail["Limits"] = new JObject { ["Gaming"] = (int)limits.Gaming, ["Rendering"] = (int)limits.Rendering };
+            saved["Workloads"] = detail;
+        }
+        encoded.Add(Key, saved);
         return encoded;
     }
 
@@ -80,6 +104,24 @@ internal static class MachineBenchmarkRecord
              hardware.Count(part => part.Kind == "gpu") < 1 || hardware.Count(part => part.Kind == "gpu") > 2 ||
              hardware.Any(part => part.Tier < 1 || part.Tier > 5 || string.IsNullOrWhiteSpace(part.ModelId))))
             throw Error("整机跑分硬件摘要无效");
-        return new BenchmarkReport(new BenchmarkResult((BenchmarkRefusal)refusal, score, power, cooling, version), hardware);
+        WorkloadScores? workloads = null;
+        if (raw.TryGetValue("Workloads", StringComparison.Ordinal, out var token))
+        {
+            var detail = Object(token, "Gaming", "Rendering", "BoardLimited");
+            workloads = new WorkloadScores(Int(detail, "Gaming"), Int(detail, "Rendering"), Bool(detail, "BoardLimited"));
+            if (refusal != (int)BenchmarkRefusal.None || workloads.Gaming < 1 || workloads.Rendering < 1)
+                throw Error("整机专项跑分记录无效");
+            if (detail.TryGetValue("Limits", StringComparison.Ordinal, out var storedLimits))
+            {
+                var factors = Object(storedLimits, "Gaming", "Rendering");
+                var limits = new WorkloadLimits((BenchmarkLimit)Int(factors, "Gaming"), (BenchmarkLimit)Int(factors, "Rendering"));
+                const BenchmarkLimit known = BenchmarkLimit.Motherboard | BenchmarkLimit.Power | BenchmarkLimit.Cooling;
+                if (((limits.Gaming | limits.Rendering) & ~known) != 0 || limits.BoardLimited != workloads.BoardLimited)
+                    throw Error("整机专项跑分限制项无效");
+                workloads = workloads with { Limits = limits };
+            }
+        }
+        return new BenchmarkReport(new BenchmarkResult((BenchmarkRefusal)refusal, score, power, cooling, version)
+        { Workloads = workloads }, hardware);
     }
 }

@@ -39,7 +39,12 @@ internal static class ReturnPlanner
         return plan != null;
     }
     internal static Plan? Build(IReadOnlyList<WorkroomStorageState.Record> selected, string? incoming = null, bool native = true, Func<bool>? current = null)
+        => BuildForReturn(selected, out _, incoming, native, current);
+
+    internal static Plan? BuildForReturn(IReadOnlyList<WorkroomStorageState.Record> selected, out bool full,
+        string? incoming = null, bool native = true, Func<bool>? current = null)
     {
+        full = false;
         var plan = new Plan(); var success = false;
         var owner = NativeGameAccess.ExistingStore; var run = owner?.runID; var slot = owner?.saveSlotId;
         var epoch = State.Epoch; var revision = State.Revision;
@@ -84,7 +89,7 @@ internal static class ReturnPlanner
                                 if (Valid(proposed)) placement = proposed;
                             }
                     }
-                    if (placement == null) return null;
+                    if (placement == null) { full = Current(); return null; }
                     entry.Marker = new SlotMarker { item = root, inventory = target, itemGridShape = placement, numTransfer = 1 };
                 }
                 else
@@ -93,7 +98,8 @@ internal static class ReturnPlanner
                     plan.Managed.Add(copy);
                 }
             }
-            if (!Current() || !WorkroomStorageState.PlaceAll(next, deferredRoom)) return null;
+            if (!Current()) return null;
+            if (!WorkroomStorageState.PlaceAll(next, deferredRoom)) { full = true; return null; }
             success = true; return plan;
         }
         finally { if (!success) plan.Dispose(); }

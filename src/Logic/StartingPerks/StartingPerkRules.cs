@@ -28,9 +28,9 @@ internal static class StartingPerkRules
     internal readonly struct Gift
     {
         internal string Identifier { get; }
-        internal bool RepairMaterial { get; }
-        internal Gift(string identifier, bool repairMaterial = false)
-        { Identifier = identifier; RepairMaterial = repairMaterial; }
+        internal bool Native { get; }
+        internal Gift(string identifier, bool native = false)
+        { Identifier = identifier; Native = native; }
     }
 
     internal sealed class Plan
@@ -38,16 +38,34 @@ internal static class StartingPerkRules
         internal IReadOnlyList<Gift> Gifts { get; }
         internal bool UnlockAssembler { get; }
         internal bool EnableServerRoom { get; }
-        internal Plan(bool apprentice, bool crypto, IEnumerable<string> repairMaterials)
+        internal Plan(bool merchant, bool apprentice, bool crypto)
         {
-            UnlockAssembler = apprentice;
+            UnlockAssembler = merchant;
             EnableServerRoom = crypto;
             var gifts = new List<Gift>();
+            if (merchant)
+            {
+                foreach (var guide in HandbookIds.NewEditions) gifts.Add(new Gift(guide));
+                gifts.Add(new Gift("satchel", native: true));
+                gifts.Add(new Gift("pcrepair.parts_mill"));
+                gifts.Add(new Gift("pcrepair.contact_card_0504"));
+                gifts.Add(new Gift("pcrepair.sign_computer"));
+                gifts.Add(new Gift("pcrepair.computer_case_t1_broken"));
+                gifts.Add(new Gift("pcrepair.component_cpu_t1"));
+            }
             if (apprentice)
             {
-                gifts.Add(new Gift("pcrepair.contact_card_0504"));
-                foreach (var guide in HandbookIds.NewEditions) gifts.Add(new Gift(guide));
-                foreach (var material in repairMaterials) gifts.Add(new Gift(material, true));
+                void AddNative(string id, int count)
+                {
+                    for (var i = 0; i < count; i++) gifts.Add(new Gift(id, native: true));
+                }
+                AddNative("screwdriver", 1);
+                AddNative("wire_cutter", 1);
+                AddNative("common_electronic", 3);
+                AddNative("wire", 2);
+                AddNative("nuts_metal", 2);
+                AddNative("printer_plastic", 3);
+                AddNative("scrap_metal", 4);
             }
             if (crypto)
             {

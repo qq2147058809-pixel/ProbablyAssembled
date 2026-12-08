@@ -11,7 +11,7 @@ internal sealed partial class NpcStoriesRuntime
     {
         var store = NativeGameAccess.ExistingStore; var client = store?.currentClientInstance?.GetClientBlueprint();
         if (!driver.Enabled || store == null || dialogue == null || !IsOrdinary(client, out var luoxi) || client!.mainDialogue == null ||
-            dialogue.ReferenceKey() != client.mainDialogue.ReferenceKey() || !Bind(store) || driver.StoryTransfers.Pending || CoreBusy(luoxi)) return;
+            dialogue.ReferenceKey() != client.mainDialogue.ReferenceKey() || !Bind(store) || driver.StoryTransfers.InProgress || CoreBusy(luoxi)) return;
         if (playback != null && playback.Client.ReferenceKey() == client.ReferenceKey() && playback.Root?.ReferenceKey() == dialogue.ReferenceKey()) return;
         Observe(store, client, luoxi);
         var visit = Visit(Data, luoxi);
@@ -88,7 +88,7 @@ internal sealed partial class NpcStoriesRuntime
                 if (p.Original != null) { p.Client.mainDialogue = p.Original; p.Client.repeatDialogue = p.OriginalRepeat; }
                 return;
             }
-            if (p.Finished || driver.StoryTransfers.Pending) return;
+            if (p.Finished || driver.StoryTransfers.InProgress) return;
             var parts = command.Split(':'); if (parts.Length != 2 || parts[1] != p.Node) return;
             var node = p.Node; var status = Data.Nodes[node].Status; string result;
             switch (parts[0])

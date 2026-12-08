@@ -1,5 +1,6 @@
 using System;
 using HarmonyLib;
+using System.Linq;
 
 namespace PCExpansion;
 
@@ -98,9 +99,9 @@ internal static class UpperBuyerHooks
         {
             if (!UpperBuyerClients.IsBuyer(__instance)) return;
             {
-                __result = UpperBuyerTrading.IsAllowedPurchase(gameItem);
+                __result = CanSellFilterPatch.Allowed(__instance, gameItem);
                 // 原生摆货在 IsClientBuyingThisItem=false 时直接读取拒收对白。
-                if (!__result && UpperBuyerTrading.HasLowTierPurchasePart(gameItem))
+                if (!__result && CanSellFilterPatch.HasLowTier(__instance, gameItem))
                     __instance.placedWrongItemWhenSellingToDialogue = new Dialogue().SetText(
                         __instance.displayName, LanguageText.Get("npc.refusal.upper.low_tier"));
                 else if (!__result)
@@ -115,7 +116,7 @@ internal static class UpperBuyerHooks
         private static void Postfix(StoreClient __instance, GameItem gameItem, ref bool __result)
         {
             if (!UpperBuyerClients.IsBuyer(__instance)) return;
-            __result = !UpperBuyerTrading.IsAllowedPurchase(gameItem);
+            __result = !CanSellFilterPatch.Allowed(__instance, gameItem);
             if (__result) __instance.placedWrongItemWhenSellingToDialogue = UpperBuyerTrading.RefusalDialogue(__instance, gameItem);
         }
     }
@@ -125,7 +126,7 @@ internal static class UpperBuyerHooks
     {
         private static void Postfix(StoreClient __instance, GameItem gameItem, ref bool __result)
         {
-            if (UpperBuyerClients.IsBuyer(__instance) && !UpperBuyerTrading.IsAllowedPurchase(gameItem)) __result = false;
+            if (__result && UpperBuyerClients.IsBuyer(__instance)) __result = CanSellFilterPatch.Allowed(__instance, gameItem);
         }
     }
 
@@ -136,9 +137,11 @@ internal static class UpperBuyerHooks
         {
             __state = false;
             if (!UpperBuyerClients.IsBuyer(__instance.currentClientInstance?.GetClientBlueprint()) || targetItem == null) return true;
-            if (!CaseEconomy.TryEvaluateForSale(targetItem)) return false;
-            UpperBuyerTrading.RefreshPurchaseEligibility(targetItem);
-            { __state = !UpperBuyerTrading.IsAllowedPurchase(targetItem) && UpperBuyerTrading.HasLowTierPurchasePart(targetItem); }
+            if (!CaseEconomy.TryReadSaleCase(targetItem, out var evaluated)) return false;
+            var allowed = UpperBuyerTrading.RefreshPurchaseEligibility(targetItem, evaluated);
+            __state = !allowed && (evaluated.HasValue && !targetItem.IsTag(ComponentCatalog.BrokenTag)
+                ? evaluated.Value.Parts.Any(part => part.Tier is 1 or 2)
+                : UpperBuyerTrading.HasLowTierPurchasePart(targetItem));
             return true;
         }
 
@@ -160,25 +163,79 @@ internal static class UpperBuyerHooks
     [HarmonyPatch(typeof(PlayerStore), nameof(PlayerStore.CanSellThisItem), new[] { typeof(GameItem), typeof(System.Boolean) })]
     internal static class CanSellFilterPatch
     {
-        private static bool Prefix(PlayerStore __instance, GameItem gameItem, ref bool __result, out bool __state)
+        // Nested native buyer filters run synchronously. Only this invocation owns the
+        // evaluated case; a nested CanSellThisItem gets its own scope and finalizer.
+        [ThreadStatic] private static CaseCheck? current;
+        private sealed class CaseCheck
         {
-            __state = true;
-            if (!UpperBuyerClients.IsBuyer(__instance.currentClientInstance?.GetClientBlueprint()) || gameItem == null) return true;
-            if (!CaseEconomy.TryEvaluateForSale(gameItem))
+            internal readonly CaseCheck? Parent = current;
+            internal readonly PlayerStore Store;
+            internal readonly StoreClient Buyer;
+            internal readonly GameItem Item;
+            internal readonly bool Allowed, LowTier;
+            private readonly StoreClientInstance visit;
+            private readonly string run, identifier;
+            private readonly int slot, uid;
+            private readonly WorkroomStorageState? storage = WorkroomDriver.Current?.Storage.State;
+            private readonly long? epoch;
+            private readonly string? machine, crate;
+            private readonly bool broken, component;
+            private readonly object models = ComponentCatalog.Models;
+
+            internal CaseCheck(PlayerStore store, StoreClient buyer, GameItem item, bool allowed, CaseEconomy.EvaluatedCase facts)
             {
-                __state = false;
-                __result = false;
-                return false;
+                Store = store; Buyer = buyer; Item = item; visit = store.currentClientInstance;
+                run = store.runID; slot = store.saveSlotId; uid = item.uniqueId; identifier = item.identifier;
+                epoch = storage?.Epoch; Allowed = allowed; LowTier = facts.Parts.Any(part => part.Tier is 1 or 2);
+                broken = item.IsTag(ComponentCatalog.BrokenTag); component = ComponentNative.IsComponent(item);
+                machine = Contents(WorkroomMachineAssembly.Tag); crate = Contents(WorkroomCrateContents.Tag);
             }
-            UpperBuyerTrading.RefreshPurchaseEligibility(gameItem);
+            private string? Contents(string tag) => Item.IsTag(tag) ? Item.state.GetTag(tag).valueString ?? "" : null;
+            internal bool SameIdentity => ReferenceEquals(NativeGameAccess.ExistingStore, Store) && ReferenceEquals(Store.currentClientInstance, visit) && ReferenceEquals(visit.GetClientBlueprint(), Buyer) &&
+                ReferenceEquals(WorkroomDriver.Current?.Storage.State, storage) && storage?.Epoch == epoch && Store.runID == run && Store.saveSlotId == slot &&
+                Item.uniqueId == uid && Item.identifier == identifier;
+            internal bool SameFacts => ReferenceEquals(ComponentCatalog.Models, models) && ComputerCase.IsCase(Item) &&
+                ComponentNative.IsComponent(Item) == component && Item.IsTag(ComponentCatalog.BrokenTag) == broken &&
+                Contents(WorkroomMachineAssembly.Tag) == machine && Contents(WorkroomCrateContents.Tag) == crate;
+        }
+
+        private static CaseCheck? For(StoreClient buyer, GameItem item) =>
+            current is { } scope && ReferenceEquals(scope.Buyer, buyer) && ReferenceEquals(scope.Item, item) ? scope : null;
+        internal static bool Allowed(StoreClient buyer, GameItem item) => For(buyer, item) is { } check
+            ? check.SameIdentity && (check.SameFacts ? check.Allowed : UpperBuyerTrading.IsAllowedPurchase(item))
+            : UpperBuyerTrading.IsAllowedPurchase(item);
+        internal static bool HasLowTier(StoreClient buyer, GameItem item) =>
+            For(buyer, item) is { } check && check.SameIdentity && check.SameFacts && !item.IsTag(ComponentCatalog.BrokenTag)
+                ? check.LowTier : UpperBuyerTrading.HasLowTierPurchasePart(item);
+
+        private static bool Prefix(PlayerStore __instance, GameItem gameItem, ref bool __result, out (bool Ready, CaseCheck? Case) __state)
+        {
+            __state = (true, null);
+            var buyer = __instance.currentClientInstance?.GetClientBlueprint();
+            if (!UpperBuyerClients.IsBuyer(buyer) || gameItem == null) return true;
+            if (!CaseEconomy.TryReadSaleCase(gameItem, out var evaluated))
+            {
+                __state = (false, null); __result = false; return false;
+            }
+            var allowed = UpperBuyerTrading.RefreshPurchaseEligibility(gameItem, evaluated);
+            if (evaluated.HasValue)
+                __state = (true, current = new CaseCheck(__instance, buyer!, gameItem, allowed, evaluated.Value));
             return true;
         }
 
-        private static void Postfix(PlayerStore __instance, GameItem gameItem, ref bool __result, bool __state)
+        private static void Postfix(PlayerStore __instance, GameItem gameItem, ref bool __result, (bool Ready, CaseCheck? Case) __state)
         {
-            if (!__state) { __result = false; return; }
-            if (UpperBuyerClients.IsBuyer(__instance.currentClientInstance?.GetClientBlueprint()))
-                __result = UpperBuyerTrading.IsAllowedPurchase(gameItem) && __result;
+            if (!__state.Ready) { __result = false; return; }
+            if (!__result) return;
+            if (__state.Case is { } check)
+                __result = ReferenceEquals(__instance, check.Store) && ReferenceEquals(gameItem, check.Item) &&
+                    check.SameIdentity && (check.SameFacts ? check.Allowed : UpperBuyerTrading.IsAllowedPurchase(gameItem));
+            else if (__instance.currentClientInstance?.GetClientBlueprint() is { } buyer && UpperBuyerClients.IsBuyer(buyer))
+                __result = UpperBuyerTrading.IsAllowedPurchase(gameItem);
+        }
+        private static void Finalizer((bool Ready, CaseCheck? Case) __state)
+        {
+            if (__state.Case is { } check && ReferenceEquals(current, check)) current = check.Parent;
         }
     }
 
@@ -195,7 +252,7 @@ internal static class UpperBuyerHooks
                 {
                     // 原版 UL_TIPS 已解锁时同样使用 tips ID；只添加一次，避免双重小费。
                     // 在估价前添加，柜台报价、预算检查和最终成交价保持一致。
-                    if (UpperBuyerTrading.IsAllowedPurchase(__instance) && !__instance.IsAlreadyContainFeatureWithId("tips"))
+                    if (CanSellFilterPatch.Allowed(client!, __instance) && !__instance.IsAlreadyContainFeatureWithId("tips"))
                         __instance.AddItemFeature(ItemFeatureList.Pourboire());
                 }
                 else if (__instance.IsTag(UpperBuyerClients.StockTag) && !__instance.IsAlreadyContainFeatureWithId("discount"))
@@ -214,10 +271,27 @@ internal static class UpperBuyerHooks
     [HarmonyPatch(typeof(PlayerStore), nameof(PlayerStore.BuyItem), new[] { typeof(GameItem) })]
     internal static class RemoveStockMarkerPatch
     {
-        private static void Postfix(PlayerStore __instance, GameItem item)
+        private static void Prefix(PlayerStore __instance, GameItem item, out bool __state)
         {
-            if (item != null && UpperBuyerClients.IsBuyer(__instance.currentClientInstance?.GetClientBlueprint()) && item.IsTag(UpperBuyerClients.StockTag))
+            __state = item != null && item.IsTag(UpperBuyerClients.StockTag) && !GeneralHelper.IsItemOwned(item) &&
+                UpperBuyerClients.IsBuyer(__instance.currentClientInstance?.GetClientBlueprint());
+        }
+
+        private static void Postfix(GameItem item, bool __state, bool __runOriginal)
+        {
+            if (__runOriginal && __state && GeneralHelper.IsItemOwned(item))
                 item.DisableTag(UpperBuyerClients.StockTag, false);
+        }
+    }
+
+    [HarmonyPatch(typeof(GameGridInventory), nameof(GameGridInventory.Expel), new[] { typeof(GameItem) })]
+    private static class GalleryCounterSpace
+    {
+        private static void Postfix(GameGridInventory __instance, bool __result)
+        {
+            if (!__result || WorkroomDriver.Current is not { } driver) return;
+            driver.NpcCommerce.GalleryCounterFreed(__instance);
+            driver.CollectionBusiness.AyeCounterFreed(__instance);
         }
     }
 

@@ -11,7 +11,7 @@ internal static partial class HandbookPages
             new("", LanguageText.Get("handbook.b1.h4"), LanguageText.Get("handbook.b1.t4")),
         }, LanguageText.Get("handbook.b1.note")),
         new(LanguageText.Get("handbook.b2.title"), HandbookLayout.CoinMemory, string.Empty, new HandbookRow[] {
-            new("component_gpu_t2", LanguageText.Get("handbook.b2.h1"), LanguageText.Get("handbook.b2.t1")),
+            new("gpu_rx5700xt", LanguageText.Get("handbook.b2.h1"), LanguageText.Get("handbook.b2.t1")),
             new("server_room_coin_anchor", LanguageText.Get("handbook.b2.h2"), LanguageText.Get("handbook.b2.t2")),
             new("server_room_coin_matrix", LanguageText.Get("handbook.b2.h3"), LanguageText.Get("handbook.b2.t3")),
         }),

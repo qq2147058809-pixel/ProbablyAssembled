@@ -16,24 +16,27 @@ internal sealed class WorkroomCandidateHighlight
     internal WorkroomCandidateHighlight(WorkroomUiState uiState, PlacementRuntime placement)
     { this.uiState = uiState; this.placement = placement; }
     private string[] slots = Array.Empty<string>();
-    private long epoch = -1, stateRevision = -1;
-    private string locale = "";
-    private bool nativeVisible;
+    private (long Epoch, long Revision, long Layout, string Locale, bool StateReady, bool CanCapture, bool ShopVisible)? shown;
     private readonly Dictionary<WorkroomItemCodec.Snapshot, string> matching = new();
     private readonly List<GameObject> nativeFrames = new();
     internal long Revision { get; private set; }
 
     internal void UpdateNative(bool shopVisible)
     {
-        var current = uiState.Driver.Storage.State.Ready ? WorkroomPickerUi.HighlightSlots(uiState).Distinct().OrderBy(s => s, StringComparer.Ordinal).ToArray() : Array.Empty<string>();
-        if (epoch == uiState.Driver.Storage.State.Epoch && stateRevision == uiState.Driver.Storage.State.Revision &&
-            locale == LanguageText.LocaleCode && nativeVisible == shopVisible && slots.SequenceEqual(current)) return;
-        ClearFrames(); matching.Clear(); slots = current;
-        epoch = uiState.Driver.Storage.State.Epoch; stateRevision = uiState.Driver.Storage.State.Revision;
-        locale = LanguageText.LocaleCode; nativeVisible = shopVisible; Revision++;
-        // Room/box hints still use the slot projection above. Native shop
-        // highlights require a full capture of loose stock only while visible.
-        if (!shopVisible || slots.Length == 0 || uiState.Driver.Storage.Busy || uiState.Driver.Storage.CandidateCleanupPending) return;
+        var state = uiState.Driver.Storage.State;
+        var canCapture = !uiState.Driver.Storage.Busy && !uiState.Driver.Storage.CandidateCleanupPending;
+        var ready = state.Ready;
+        var next = (state.Epoch, state.Revision, uiState.SlotLayoutVersion, LanguageText.LocaleCode, ready, canCapture, shopVisible);
+        if (shown == next) return;
+        var current = ready && uiState.Pickers.Count != 0
+            ? WorkroomPickerUi.HighlightSlots(uiState).OrderBy(s => s, StringComparer.Ordinal).ToArray()
+            : Array.Empty<string>();
+        ClearFrames();
+        matching.Clear();
+        slots = current;
+        shown = next;
+        Revision++;
+        if (!shopVisible || slots.Length == 0 || !canCapture) return;
         try
         {
             foreach (var candidate in placement.Candidates(PlacementSource.Shop, id => CouldFit(id, slots)).Items)
@@ -110,6 +113,7 @@ internal sealed class WorkroomCandidateHighlight
 
     private void ClearFrames()
     {
+        if (nativeFrames.Count == 0) return;
         var cleanup = new OwnedUiCleanup();
         foreach (var frame in nativeFrames.ToArray())
             cleanup.Run("highlight.frame", () =>
@@ -122,18 +126,12 @@ internal sealed class WorkroomCandidateHighlight
     }
     internal void ClearNative()
     {
-        ClearFrames(); slots = Array.Empty<string>(); matching.Clear(); epoch = stateRevision = -1; Revision++;
+        ClearFrames(); slots = Array.Empty<string>(); matching.Clear(); shown = null; Revision++;
     }
 }
 
 internal static class WorkroomWindowTools
 {
-    internal static WorkroomAssemblyWindow? TopAt(IEnumerable<WorkroomAssemblyWindow> windows, Vector2 point) =>
-        windows.Where(window => window.Hit(point)).OrderByDescending(window => window.Root.transform.GetSiblingIndex()).FirstOrDefault();
-
-    internal static WorkroomAssemblyWindow? TopOpen(IEnumerable<WorkroomAssemblyWindow> windows) =>
-        windows.Where(window => window.Open).OrderByDescending(window => window.Root.transform.GetSiblingIndex()).FirstOrDefault();
-
     internal static Rect ScreenBounds(GameObject root)
     {
         var rect = UiElements.Rect(root);
@@ -142,16 +140,46 @@ internal static class WorkroomWindowTools
         return new Rect(min, max - min);
     }
 
-    internal static void ShowPreview(GameObject root, Image image, Sprite? sprite, Vector2 position,
-        Vector2 size, Color color, int orientation, bool flipped)
+}
+
+internal sealed class WorkroomDragPreview
+{
+    internal readonly GameObject Root;
+    private readonly RectTransform rect;
+    private readonly Image image;
+    private readonly bool keepInFront;
+    private (UiReference Sprite, Vector2 Size, int Orientation, bool Flipped)? pose;
+    private Color? tint;
+
+    internal WorkroomDragPreview(Transform parent, string name, string iconName, bool keepInFront)
     {
-        image.sprite = sprite; image.color = color;
-        var rect = UiElements.Rect(root);
-        rect.anchorMin = rect.anchorMax = new Vector2(.5f, .5f); rect.pivot = new Vector2(0, 1);
-        rect.anchoredPosition = position; rect.sizeDelta = size;
-        WorkroomItemSprite.Pose(image, orientation, flipped, size);
-        root.transform.SetAsLastSibling(); root.SetActive(true);
+        this.keepInFront = keepInFront;
+        Root = UiElements.New(name, parent);
+        rect = UiElements.Rect(Root);
+        rect.anchorMin = rect.anchorMax = new Vector2(.5f, .5f);
+        rect.pivot = new Vector2(0, 1);
+        image = UiElements.Image(Root.transform, iconName, Color.white, false);
+        image.preserveAspect = true;
+        Root.SetActive(false);
     }
+
+    internal void Show(Sprite sprite, Vector2 position, Vector2 size, Color color, int orientation, bool flipped)
+    {
+        var next = (sprite.ReferenceKey(), size, orientation, flipped);
+        if (pose != next)
+        {
+            image.sprite = sprite;
+            rect.sizeDelta = size;
+            WorkroomItemSprite.Pose(image, orientation, flipped, size);
+            pose = next;
+        }
+        if (tint != color) { image.color = color; tint = color; }
+        rect.anchoredPosition = position;
+        if (keepInFront && rect.GetSiblingIndex() != rect.parent.childCount - 1) rect.SetAsLastSibling();
+        if (!Root.activeSelf) Root.SetActive(true);
+    }
+
+    internal void Hide() => OwnedUiCleanup.Deactivate(Root);
 }
 
 internal static class WorkroomItemSprite

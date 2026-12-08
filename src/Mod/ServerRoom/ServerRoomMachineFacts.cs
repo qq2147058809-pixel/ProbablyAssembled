@@ -31,7 +31,7 @@ internal static class ServerRoomMachineFacts
             throw new InvalidOperationException("机位物品身份已变化，停止经营操作。");
         var info = record.Item.Nodes[0].Machine ?? new WorkroomMachineAssembly.MachineInfo
             { Version = 3, Kind = definition.Kind, Body = record.Item };
-        var capacity = Capacity(info);
+        var capacity = ReadCapacity(info, installedHardware: true, out var available);
         var facts = ItemSnapshotFacts.Get(record.Item);
         if (!configurations.TryGetValue(record.Item, out var configuration) || !ReferenceEquals(configuration.Facts, facts))
         {
@@ -44,44 +44,52 @@ internal static class ServerRoomMachineFacts
         return new ServerRoomEconomy.MachineFact(reference.RecordId, reference.UniqueId, reference.Kind,
             capacity.Tier, capacity.EffectiveCompute, capacity.Watts, capacity.CanRun,
             capacity.Gpus.Select(gpu => Card(gpu)).ToArray(), configuration.Fingerprint,
-            CollectionHardwareProfiles.IsDoctorBody(info.Body.Identifier));
+            definition.Model.DoctorBody) { PartsAvailable = available };
     }
     private static ServerRoomMiningModel.Card Card(ServerRoomCapacity.GpuResult gpu)
     {
         var profile = CollectionHardwareProfiles.TryComponent(gpu.Identifier, out var found) ? found : null;
         return new ServerRoomMiningModel.Card
         {
-            Tier = gpu.Tier, VramGb = checked((int)gpu.MemoryGB), Intact = gpu.Intact, Identifier = gpu.Identifier,
+            SlotIndex = gpu.Index, Tier = gpu.Tier, VramGb = checked((int)gpu.MemoryGB), Intact = gpu.Intact, Identifier = gpu.Identifier,
+            OrdinaryProfile = ComponentCatalog.Find(gpu.Identifier)?.Model.Gpu,
             Special = profile == null ? null : new ServerRoomMiningModel.SpecialCard(profile.Identifier, profile.Kind,
                 profile.Tier, profile.MemoryGB, profile.Watts, profile.Stable5090Multiplier, profile.Market5090Multiplier)
         };
     }
-    private static int Tier(WorkroomItemCodec.Snapshot item) =>
-        CollectionHardwareProfiles.TryComponent(item.Identifier, out var profile) ? profile.Tier :
-        item.Nodes[0].Composition is { } parts ? WorkroomComponentParts.EffectiveTier(parts) : ComponentCatalog.Find(item.Identifier)!.Tier;
-    private static long Memory(WorkroomItemCodec.Snapshot item)
+    internal static ServerRoomCapacity.Result Capacity(WorkroomMachineAssembly.MachineInfo info) =>
+        ReadCapacity(info, installedHardware: false, out _);
+
+    private static ServerRoomCapacity.Result ReadCapacity(WorkroomMachineAssembly.MachineInfo info, bool installedHardware, out bool available)
     {
-        if (CollectionHardwareProfiles.TryComponent(item.Identifier, out var profile)) return profile.MemoryGB;
-        if (item.Nodes[0].Composition is { } parts)
-            return parts.Aggregate(0L, (sum, part) => checked(sum + (part.Nodes[0].Part?.CapacityGB ?? 0)));
-        if (!WorkroomComponentTemplates.TryWhole(item.Identifier, out var family, out var tier, out _)) return 0;
-        return family.Kinds.Aggregate(0L, (sum, kind) => checked(sum +
-            (long)family.DefaultCount(kind, tier) * WorkroomComponentTemplates.DefaultPart(family, kind, tier).CapacityGB));
-    }
-    internal static ServerRoomCapacity.Result Capacity(WorkroomMachineAssembly.MachineInfo info)
-    {
-        var assessment = ServerRoomMachine.Assess(info);
+        ServerRoomMachine.ValidateInfo(info, info.Body.Identifier, info.Body.Nodes[0].UniqueId);
+        available = ServerRoomMachine.PartsAvailable(info);
+        var assessment = ServerRoomMachine.AssessParts(info, installedHardware || available);
         if (!ServerRoomMachine.TryDefinition(info.Body.Identifier, out var definition))
             throw new InvalidOperationException("专用机器定义缺失。");
         var parts = info.Parts.Select(part =>
         {
-            var profile = CollectionHardwareProfiles.TryComponent(part.Item.Identifier, out var found) ? found : null;
-            return new ServerRoomCapacity.Part(part.Kind, part.Index, Tier(part.Item), Memory(part.Item),
-                ServerRoomMachine.IntactComponent(part.Item), part.Item.Identifier,
-                profile?.BaseCompute, profile?.RequiredMemoryGB, profile?.Watts);
+            var item = part.Item;
+            var intact = ServerRoomMachine.IntactComponent(item);
+            if (item.Identifier == ServerRoomMiningModel.ArrayCoprocessor)
+                return new ServerRoomCapacity.Part(part.Kind, part.Index, 1, 0, intact, item.Identifier);
+            if (CollectionHardwareProfiles.TryComponent(item.Identifier, out var special))
+                return new ServerRoomCapacity.Part(part.Kind, part.Index, special.Tier, special.MemoryGB, intact,
+                    special.Identifier, special.BaseCompute, special.RequiredMemoryGB, special.Watts);
+            if (part.Kind == "gpu")
+            {
+                var gpu = MachineBenchmark.ReadOrdinaryGpu(item, ComponentCatalog.Find(item.Identifier)!);
+                var profile = gpu.ModelItem.Model.Gpu!;
+                return new ServerRoomCapacity.Part(part.Kind, part.Index, gpu.ModelItem.Tier, gpu.MemoryGB, intact,
+                    gpu.ModelItem.Model.Identifier(!intact), profile.CoreHash, profile.StandardMemoryGB);
+            }
+            var tier = part.Kind == "cpu" ? ComponentCatalog.FindSaved(item.Identifier)!.Value.Tier :
+                WorkroomComponentAssembly.Configuration(item);
+            return new ServerRoomCapacity.Part(part.Kind, part.Index, tier,
+                WorkroomComponentAssembly.Capacity(item), intact, item.Identifier);
         });
         return ServerRoomCapacity.Evaluate(new ServerRoomCapacity.Input(info.Kind, definition.Tier,
-            ServerRoomMachine.IntactComponent(info.Body), CollectionHardwareProfiles.IsDoctorBody(info.Body.Identifier),
+            ServerRoomMachine.IntactComponent(info.Body), definition.Model.DoctorBody,
             assessment.CanRun, assessment.Intact, assessment.MissingParts, parts));
     }
 }

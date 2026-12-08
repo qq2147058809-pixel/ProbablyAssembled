@@ -57,7 +57,7 @@ internal static class ProcurementPricing
         {
             if (gpu && part.Kind == "core")
             {
-                var core = ComponentAssembly.GraphicsCoreValue(part.Tier, part.Intact, memory);
+                var core = ComponentAssembly.GraphicsCoreValue(part, part.Intact, memory);
                 total += part.Broken ? core * .25m : core;
             }
             else total += UnitBase(part.Family, part.Kind, part.Tier, part.Specification, part.Intact, part.Broken);

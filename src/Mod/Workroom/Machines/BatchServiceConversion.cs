@@ -40,7 +40,8 @@ internal static class BatchServiceConversion
             CollectionProtection.Contains(source), source.Broken, existing != null, source.Count, source.Nodes.Count,
             node.SlotItems.Count, tier, node.UniqueId, source.Value, residual, baseline, node.DamageSeed,
             existing?.Select(part => ComponentFacts.Part(part)) ?? Enumerable.Empty<ComponentPartFacts>(),
-            WorkroomComponentTemplates.Prices));
+            WorkroomComponentTemplates.Prices, ComponentCatalog.Find(source.Identifier)!.Model,
+            existing == null ? WorkroomComponentParts.ReadFactorySplit(node, baseline) : null));
     }
 
     internal static int OutputCount(WorkroomItemCodec.Snapshot source, bool deep)
@@ -119,7 +120,7 @@ internal static class BatchServiceConversion
             return repaired;
         }
         var spec = ComponentCatalog.Find(item.Identifier)!;
-        var intact = new ComponentCatalog.Item(spec.Owner, spec.Tier, false);
+        var intact = new ComponentCatalog.Item(spec.Model, false);
         return MachineRepairAdapter.RepairBody(item, new RepairPlan(RepairRefusal.None, intact.Id, intact.Value,
             Array.Empty<MaterialRequirement>(), Array.Empty<string>()));
     }

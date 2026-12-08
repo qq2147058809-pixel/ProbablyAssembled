@@ -103,8 +103,10 @@ internal static class ProductionContractSchedule
         var legacyLead = ProductionCatalog.AccessDay(2);
         var firstMaterialOrder = FirstCompanyOrderDay(supply.MaterialOrders,day);
         var firstDieOrder = FirstCompanyOrderDay(supply.DieOrders,day);
-        var allowMaterialOrder = firstMaterialOrder+ProductionSupplyRules.BasketLeadDays<=lastReceipt;
-        var allowDieOrder = firstDieOrder+ProductionSupplyRules.BasketLeadDays<=lastReceipt;
+        // A company with only frozen slots has no release day inside the horizon.
+        var lastOrderDay = lastReceipt - ProductionSupplyRules.BasketLeadDays;
+        var allowMaterialOrder = firstMaterialOrder <= lastOrderDay;
+        var allowDieOrder = firstDieOrder <= lastOrderDay;
         if (!allowMaterialOrder)
         {
             var materialLots=Lots(ProductionSupplyChannel.Materials);
@@ -140,7 +142,9 @@ internal static class ProductionContractSchedule
         return best;
 
         int Lots(ProductionSupplyChannel channel) => legacyNeeded.Where(x=>ProductionCatalog.Supply(x.Key).Channel==channel)
-            .Sum(x=>(x.Value+ProductionCatalog.Supply(x.Key).MaximumQuantity-1)/ProductionCatalog.Supply(x.Key).MaximumQuantity);
+            .GroupBy(x=>ComponentCatalog.AmdEnabled && ProductionCatalog.CpuForDie(x.Key) is { } cpu
+                ? ProductionCatalog.UnliddedCpu(cpu.Tier) : x.Key)
+            .Sum(group=>(group.Sum(x=>x.Value)+ProductionCatalog.Supply(group.Key).MaximumQuantity-1)/ProductionCatalog.Supply(group.Key).MaximumQuantity);
 
         IEnumerable<List<ProductionContractSupplyOrder>> SupplyPlans()
         {
@@ -167,18 +171,20 @@ internal static class ProductionContractSchedule
                 .OrderBy(order=>order.ArrivalDay).ThenByDescending(order=>order.Existing).ToArray();
             var next = 0;
             var releases = company.ReleaseDays.Where(end=>end>firstOrderDay).ToList();
-            for (var orderDay=firstOrderDay; orderDay+ProductionSupplyRules.BasketLeadDays<=lastReceipt; orderDay++)
+            for (var orderDay=firstOrderDay; orderDay<=lastOrderDay; orderDay++)
             {
                 var arrival = orderDay+ProductionSupplyRules.BasketLeadDays;
                 while (next<expected.Length && expected[next].ArrivalDay<=arrival) Credit(expected[next++]);
                 if (shortfall.Values.All(quantity=>quantity==0)) return true;
                 releases.RemoveAll(end=>end<=orderDay);
                 if (releases.Count>=ProductionSupplyRules.MaximumPendingBaskets) continue;
+                var basket = new Dictionary<string,int>(StringComparer.Ordinal);
                 foreach (var item in supplies)
                 {
-                    var quantity=shortfall[item.ItemId];
+                    var quantity=Math.Min(shortfall[item.ItemId], ProductionSupplyRules.Remaining(item,basket,true));
                     if (quantity==0) continue;
-                    Credit(new ProductionContractSupplyOrder { ItemId=item.ItemId, Quantity=Math.Min(quantity,ProductionSupplyRules.BasketMaximum(item)),
+                    basket[item.ItemId] = quantity;
+                    Credit(new ProductionContractSupplyOrder { ItemId=item.ItemId, Quantity=quantity,
                         OrderDay=orderDay,ArrivalDay=arrival });
                 }
                 releases.Add(arrival);
@@ -228,6 +234,25 @@ internal static class ProductionContractSchedule
                 var arrival=orderDay+lead;
                 if (orderDay>=ProductionSupplyRules.BasketOpeningDay || arrival>lastReceipt) continue;
                 var quantity=Math.Min(left,item.MaximumQuantity);
+                if (ComponentCatalog.AmdEnabled && item.Cpu != null)
+                {
+                    // Selecting each lead model in turn explores which die takes the last unit of a shared lot.
+                    var lot = new List<ProductionContractSupplyOrder>();
+                    var room = item.MaximumQuantity;
+                    foreach (var key in new[] { id }.Concat(remaining.Keys.Where(key=>key!=id && ProductionCatalog.CpuForDie(key)?.Tier==item.Cpu.Tier)).ToArray())
+                    {
+                        var take = Math.Min(room,remaining[key]);
+                        if (take == 0) continue;
+                        lot.Add(new ProductionContractSupplyOrder { ItemId=key,Quantity=take,OrderDay=orderDay,ArrivalDay=arrival });
+                        remaining[key] -= take;
+                        room -= take;
+                    }
+                    path.AddRange(lot);
+                    foreach (var result in Visit(arrival,orderDay+4)) yield return result;
+                    path.RemoveRange(path.Count-lot.Count,lot.Count);
+                    foreach (var line in lot) remaining[line.ItemId] += line.Quantity;
+                    continue;
+                }
                 var hadNext=next.TryGetValue(id,out var before);
                 remaining[id]-=quantity; next[id]=arrival+item.ReorderDays;
                 path.Add(new ProductionContractSupplyOrder { ItemId=id,Quantity=quantity,OrderDay=orderDay,ArrivalDay=arrival });

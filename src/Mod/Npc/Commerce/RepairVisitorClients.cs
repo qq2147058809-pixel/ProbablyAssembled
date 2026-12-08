@@ -27,8 +27,10 @@ internal static class RepairVisitorClients
     private static StoreClient CreateRandom(string faction)
     {
         var tier = FactionCommerce.PickTier(faction);
-        var candidates = ComponentCatalog.AllItems().Where(item => item.Tier == tier && IsNewCandidate(item)).ToArray();
-        return Create(RepairVisitorRules.IdentityForFaction(candidates[RNG.GetRandomInt(0, candidates.Length - 1)], faction));
+        var categories = ComponentCatalog.AllItems().Where(item => item.Tier == tier && item.Model.IsLegacy && IsNewCandidate(item)).ToArray();
+        var category = categories[RNG.GetRandomInt(0, categories.Length - 1)].Owner;
+        var model = ComponentCatalog.PickModel(category, tier, count => RNG.GetRandomInt(0, count - 1));
+        return Create(RepairVisitorRules.IdentityForFaction(new ComponentCatalog.Item(model, true), faction));
     }
     internal static StoreClient Create(string identifier)
     {
@@ -82,7 +84,7 @@ internal static class RepairVisitorClients
         client.placedWrongItemWhenSellingToDialogue = new Dialogue().SetText(client.displayName,
             LanguageText.Get("npc.repair_visitor.refusal"));
         if (client.isIntroduced) return;
-        var intact = new ComponentCatalog.Item(broken.Owner, broken.Tier, false);
+        var intact = new ComponentCatalog.Item(broken.Model, false);
         var greeting = new Dialogue().SetText(client.displayName,
             LanguageText.Get("npc.repair_visitor.greeting", ComponentItemText.Name(intact)));
         greeting.isMainDialog = true;
@@ -101,11 +103,13 @@ internal static class RepairVisitorClients
         if (item == null || !IsVisitor(client) || client.IsTag(PurchasedTag)) return false;
         var broken = RepairVisitorRules.Read(Core.Clean(client.identifier), out _);
         var id = Core.Clean(item.identifier);
-        var target = new ComponentCatalog.Item(broken.Owner, broken.Tier, false).Id;
+        var target = broken.Model.IntactId;
         if (id != target || item.unitCount != 1 || !ComponentNative.IsComponent(item) ||
             item.IsTag(ComponentCatalog.BrokenTag) || item.IsTag("BROKEN_MACHINE") ||
             item.IsTag("NOT_FOR_RESALE") || client.IsItemInVarietyList(item)) return false;
         var composition = WorkroomComponentParts.ReadComposition(item);
+        if (composition != null && broken.Model.Gpu is { } gpu &&
+            !composition.Any(part => part.Identifier == gpu.CoreId)) return false;
         var damaged = composition != null && composition.Any(part => part.Broken);
         var tier = composition == null ? ComponentNative.TierOf(item) : WorkroomComponentParts.EffectiveTier(composition);
         if (broken.Owner.Tag == ComponentCatalog.MotherboardTag)

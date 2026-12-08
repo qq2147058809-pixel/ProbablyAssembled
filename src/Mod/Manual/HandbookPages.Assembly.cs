@@ -16,7 +16,7 @@ internal static partial class HandbookPages
         }),
         new(LanguageText.Get("handbook.a3.title"), HandbookLayout.Board, string.Empty, new HandbookRow[] {
             new("computer_case_t2_broken", LanguageText.Get("handbook.a3.h1"), LanguageText.Get("handbook.a3.t1")),
-            new("component_motherboard_t2", LanguageText.Get("handbook.a3.h2"), LanguageText.Get("handbook.a3.t2")),
+            new("component_motherboard_t2", LanguageText.Get("handbook.a3.h2"), ComponentCatalog.AmdEnabled ? LanguageText.Get("handbook.a3.amd") : LanguageText.Get("handbook.a3.t2")),
             new("computer_case_t2", LanguageText.Get("handbook.a3.h3"), LanguageText.Get("handbook.a3.t3")),
         }),
         new(LanguageText.Get("handbook.a4.title"), HandbookLayout.RepairMaterials, string.Empty, new HandbookRow[] {
@@ -32,7 +32,7 @@ internal static partial class HandbookPages
         new(LanguageText.Get("handbook.a6.title"), HandbookLayout.Boot, string.Empty, new HandbookRow[] {
             new("computer_case_t2", LanguageText.Get("handbook.a6.h1"), LanguageText.Get("handbook.a6.t1")),
             new("component_ram_t2", LanguageText.Get("handbook.a6.h2"), LanguageText.Get("handbook.a6.t2")),
-            new("component_psu_t2", LanguageText.Get("handbook.a6.h3"), LanguageText.Get("handbook.a6.t3")),
+            new("component_psu_t2", LanguageText.Get("handbook.a6.h3"), ComponentCatalog.AmdEnabled ? LanguageText.Get("handbook.a6.amd") : LanguageText.Get("handbook.a6.t3")),
         }),
         new(LanguageText.Get("handbook.a7.title"), HandbookLayout.Comparison, LanguageText.Get("handbook.a7.band"), new HandbookRow[] {
             new("", LanguageText.Get("handbook.a7.h1"), LanguageText.Get("handbook.a7.t1")),
@@ -47,7 +47,7 @@ internal static partial class HandbookPages
         new(LanguageText.Get("handbook.a9.title"), HandbookLayout.Purchase, string.Empty, new HandbookRow[] {
             new("computer_sign", LanguageText.Get("handbook.a9.h1"), LanguageText.Get("handbook.a9.t1")),
             new("component_gpu_t3", LanguageText.Get("handbook.a9.h2"), LanguageText.Get("handbook.a9.t2")),
-            new("computer_case_t3", LanguageText.Get("handbook.a9.h3"), LanguageText.Get("handbook.a9.t3")),
+            new("computer_case_t3", LanguageText.Get("handbook.a9.h3"), ComponentCatalog.AmdEnabled ? LanguageText.Get("handbook.a9.amd") : LanguageText.Get("handbook.a9.t3")),
         }),
         new(LanguageText.Get("handbook.a10.title"), HandbookLayout.Gallery, string.Empty, new HandbookRow[] {
             new("collection_entry_key", LanguageText.Get("handbook.a10.h1"), LanguageText.Get("handbook.a10.t1")),

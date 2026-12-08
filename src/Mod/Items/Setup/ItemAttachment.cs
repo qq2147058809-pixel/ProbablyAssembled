@@ -55,11 +55,11 @@ internal sealed class PartPresentationAttachment : ItemAttachment
     internal override void Attach(GameItem item, bool rehydrating)
     {
         if (!rehydrating) return;
-        var definition = WorkroomComponentTemplates.Definition(Core.Clean(item.identifier));
         var info = WorkroomComponentParts.ReadPart(item)
             ?? throw new System.InvalidOperationException("恢复的叶子部件缺少元数据。");
         WorkroomComponentParts.ValidatePart(new WorkroomItemCodec.Node { Identifier = Core.Clean(item.identifier), Part = info });
-        WorkroomComponentParts.UpdateText(item, definition, info.Broken, info.Intact);
+        // Display name and tooltip read the restored part record in the active locale.
+        // Keep the original scalars intact for the snapshot round trip.
     }
 }
 internal sealed class CollectionPresentationAttachment : ItemAttachment
@@ -67,6 +67,12 @@ internal sealed class CollectionPresentationAttachment : ItemAttachment
     internal override void Attach(GameItem item, bool rehydrating)
     {
         if (!rehydrating) return;
+        if (NativeItemInteraction.ProjectedCollection(Core.Clean(item.identifier)) != null)
+        {
+            // Resolve artwork from the current identifier, including a repair made after the factory ran.
+            CollectionItemDefinitions.ApplyArtwork(item);
+            return;
+        }
         WorkroomMachineAssembly.MachineInfo? machine = null;
         if (item.IsTag(WorkroomMachineAssembly.Tag))
         {

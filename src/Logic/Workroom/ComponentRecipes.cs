@@ -68,6 +68,10 @@ internal static class ComponentRecipes
         Common("ram", "memory", "4gb", 4); Common("ram", "memory", "8gb", 8); Common("ram", "memory", "16gb", 16, 3);
         Common("ssd", "flash", "256gb", 256); Common("ssd", "flash", "512gb", 512); Common("ssd", "flash", "1024gb", 1024, 3);
         Common("cooler", "fan", "standard", 0); Common("cooler", "fan", "enhanced", 0, 3);
+        var gpuType = ComponentCatalog.All.Single(type => type.Tag == ComponentCatalog.GpuTag);
+        for (var tier = 1; tier <= ComponentCatalog.TierCount; tier++)
+            foreach (var model in ComponentCatalog.ModelsFor(gpuType, tier).Where(model => !model.IsLegacy))
+                result.Add(new ComponentDefinition(Family("gpu"), "core", model.Gpu!.CoreId, "", tier, 0, tier));
         return Array.AsReadOnly(result.ToArray());
     }
     private static Dictionary<string, ComponentDefinition> Index()
@@ -94,6 +98,20 @@ internal static class ComponentRecipes
         };
         return Definition(spec == null ? PartId(family, kind, tier) :
             "pcrepair." + family.Key + "_" + kind + (spec.Length == 0 ? "" : "_" + spec));
+    }
+    internal static IEnumerable<ComponentDefinition> FactoryParts(ComponentRecipe family, int tier, ComponentCatalog.Model? model)
+    {
+        if (model?.Gpu is { } gpu)
+        {
+            yield return Definition("pcrepair.gpu_body");
+            yield return Definition(gpu.CoreId);
+            var memory = Definition("pcrepair.gpu_memory_" + gpu.MemoryModuleGB + "gb");
+            for (var index = 0; index < gpu.ModuleCount; index++) yield return memory;
+            yield break;
+        }
+        foreach (var kind in family.Kinds)
+            for (var index = 0; index < family.DefaultCount(kind, tier); index++)
+                yield return DefaultPart(family, kind, tier);
     }
     internal static string PartId(ComponentRecipe family, string kind, int tier) => "pcrepair." + family.Key + "_" + kind + "_t" + tier;
     internal static string WholeId(ComponentRecipe family, int tier, bool broken) => "pcrepair." + family.Stem + "_t" + tier + (broken ? "_broken" : "");

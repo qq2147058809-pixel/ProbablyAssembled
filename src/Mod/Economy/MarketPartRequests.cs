@@ -47,9 +47,14 @@ internal static class MarketPartRequests
         var faction = FactionCommerce.MarketFaction(day);
         var tier = FactionCommerce.PickTier(faction);
         var useLeaf = faction == FactionCommerceRules.Lower && RNG.GetRandomInt(0, 3) == 0;
-        var candidates = ComponentCatalog.AllItems().Where(item => !item.Broken && !item.Owner.IsCase && item.Tier == tier).ToArray();
-        var id = useLeaf ? ItemIds[RNG.GetRandomInt(0, ItemIds.Length - 1)] :
-            candidates[RNG.GetRandomInt(0, candidates.Length - 1)].Id;
+        string id;
+        if (useLeaf) id = ItemIds[RNG.GetRandomInt(0, ItemIds.Length - 1)];
+        else
+        {
+            var categories = ComponentCatalog.All.Where(type => !type.IsCase).ToArray();
+            var category = categories[RNG.GetRandomInt(0, categories.Length - 1)];
+            id = ComponentCatalog.PickModel(category, tier, count => RNG.GetRandomInt(0, count - 1)).IntactId;
+        }
         var request = new StoreRequest
         {
             id = Prefix + "v3." + suffix, isUnique = true,
@@ -139,7 +144,8 @@ internal static class MarketPartRequests
             var composition = WorkroomComponentParts.ReadComposition(item);
             // ReadComposition validates recipe completeness and part metadata. Require the real tier.
             if (composition != null && (WorkroomComponentParts.EffectiveTier(composition) != component.Tier ||
-                composition.Any(part => part.Broken))) return false;
+                composition.Any(part => part.Broken) ||
+                component.Model.Gpu is { } gpu && !composition.Any(part => part.Identifier == gpu.CoreId))) return false;
             return true;
         }
         if (item.IsTag(NativeItemCodec.CompositionTag) || item.IsTag(NativeItemCodec.MachineTag)) return false;
@@ -173,23 +179,26 @@ internal static class MarketPartRequests
         internal static bool CheckMediatorAfterAward { get; private set; }
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
+            var source = instructions.ToList();
+            var result = new List<CodeInstruction>();
             var target = AccessTools.Method(typeof(StoreReputation), nameof(StoreReputation.ModReputation),
                 new[] { typeof(string), typeof(int), typeof(bool) });
             var mediator = AccessTools.Method(typeof(AchievementTracker), nameof(AchievementTracker.CheckPerfectMediator));
             CheckMediatorAfterAward = PatchProcessor.GetOriginalInstructions(target).Any(call => call.Calls(mediator));
             var sites = 0;
-            foreach (var instruction in instructions)
+            foreach (var instruction in source.Select(op => new CodeInstruction(op)))
             {
                 if (instruction.Calls(target))
                 {
-                    yield return new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(instruction);
+                    result.Add(new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(instruction));
                     instruction.opcode = OpCodes.Call;
                     instruction.operand = AccessTools.Method(typeof(MarketPartRequests), nameof(ApplyReputation));
                     sites++;
                 }
-                yield return instruction;
+                result.Add(instruction);
             }
-            if (sites != 1) throw new InvalidOperationException("原生委托声望结算入口变化，停止接入。");
+            if (sites != 1) return PatchCompatibility.Keep(source, "request reputation");
+            return result;
         }
     }
     [HarmonyPatch(typeof(StoreRequest), nameof(StoreRequest.StartDay))]
@@ -225,7 +234,7 @@ internal static class MarketPartRequests
             if (IsFactionRequest(__0))
             {
                 __instance.requester.text = LocHelper.GetLocalizedMechanic("mech_request_from", Requester(__0.factionId));
-                __instance.requestedItem.text = __0.requiredItemCount + " " + ItemName(__0.requiredItem);
+                __instance.requestedItem.text = __0.requiredItemCount + " " + DisplayItemName(__0);
                 __instance.reward.text = __0.creditReward == 0 ? "" :
                     LocHelper.GetLocalizedMechanic("mech_request_reward_credits", __0.creditReward);
                 if (__0.reputationReward != 0)
@@ -236,6 +245,10 @@ internal static class MarketPartRequests
                 __instance.description.text += "\n" + LanguageText.Get("market.part_request.blocked");
         }
     }
+
+    internal static string DisplayItemName(StoreRequest request) =>
+        ComponentCatalog.Find(request.requiredItem) != null || ItemIds.Contains(request.requiredItem)
+            ? ItemName(request.requiredItem) : request.requestedItem;
 
     [HarmonyPatch(typeof(StoreRequest), nameof(StoreRequest.FillRequest))]
     private static class DeliveryPatch

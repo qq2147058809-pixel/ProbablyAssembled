@@ -70,38 +70,41 @@ internal static class WorkroomStorageCatalog
     // Only managed record references are walked; unchanged payloads are not parsed again.
     internal sealed class Index
     {
-        private Dictionary<(string Name, long Value, bool Broken, string Single), Group> previous = new();
+        private Dictionary<(string Identifier, string Name, long Value, bool Broken, string Signature, string? Single), Group> previous = new();
 
         internal IReadOnlyList<Group> Update(IEnumerable<WorkroomStorageState.Record> records)
         {
             var result = new List<Group>();
-            var next = new Dictionary<(string Name, long Value, bool Broken, string Single), Group>();
+            var next = new Dictionary<(string Identifier, string Name, long Value, bool Broken, string Signature, string? Single), Group>();
             var members = new Dictionary<Group, (List<WorkroomStorageState.Record> Records, List<object?> Entries)>();
             foreach (var record in records)
             {
                 if (record.Place != "box" && record.Place != "cleanup" && record.Place != "delivery") continue;
                 var item = record.Item;
                 var facts = ItemSnapshotFacts.Get(item);
-                object revision = facts;
-                var groupable = facts.Groupable;
-                var key = WorkroomQueryPresentation.GroupKey(item.DisplayName ?? "", item.Value, item.Broken,
-                    record.Place, record.Id, revision != null, groupable,
-                    ProductionCatalog.IsDieSupply(item.Identifier) ? item.Identifier : "");
+                var key = WorkroomQueryPresentation.GroupKey(item.Identifier, item.DisplayName, item.Value, item.Broken,
+                    record.Place, record.Id, complete: true, groupable: facts.Groupable,
+                    groupSignature: record.Place == "box" ? facts.GroupSignature : "");
                 if (!next.TryGetValue(key, out var group))
                 {
                     if (!previous.TryGetValue(key, out group)) group = new Group(record);
                     next.Add(key, group); result.Add(group);
                     members.Add(group, (new(), new()));
                 }
-                members[group].Records.Add(record); members[group].Entries.Add(revision);
+                members[group].Records.Add(record); members[group].Entries.Add(facts);
             }
             foreach (var pair in members) pair.Key.SetMembers(pair.Value.Records, pair.Value.Entries);
             previous = next;
-            return result;
+            return WorkroomQueryPresentation.SortGroups(result, group =>
+            {
+                var record = group.Representative;
+                var item = record.Item;
+                return (record.Place, CategoryFor(item.Identifier), item.DisplayName, item.Broken, item.Value);
+            });
         }
     }
 
-    // Keep first-occurrence catalog order; do not change custody order or counts.
+    // Preserve catalog order when filtering the already sorted rows.
     internal static int Query(IReadOnlyList<Group> catalog, List<Group> result,
         string? query, string? category, string? state, string? type, string? assembly)
     {
@@ -130,7 +133,9 @@ internal static class WorkroomStorageCatalog
 
     internal static string CategoryFor(string identifier)
     {
+        if (GalleryCatalog.IsItem(identifier)) return "gallery";
         if (HardwareProfile(identifier) is { } hardware) return hardware.Kind;
+        if (identifier == ServerRoomMiningModel.ArrayCoprocessor) return "gpu";
         if (WorkroomItemCodec.IsRepairMaterial(identifier)) return "material";
         if (WorkroomComponentTemplates.TryPart(identifier, out var family, out _, out _)) return family.Key;
         if (ComponentCatalog.IsDedicatedMachine(identifier)) return "case";

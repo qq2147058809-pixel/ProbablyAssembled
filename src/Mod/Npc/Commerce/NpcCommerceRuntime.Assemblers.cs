@@ -43,8 +43,18 @@ internal sealed partial class NpcCommerceRuntime
         else if (AssemblerClients.IsLowerAssembler(client)) StockLowerAssembler(store, client);
     }
 
-    private List<string> CreateLowerStockPlan() => AssemblerCommerceRules.LowerStock(random,
-        ComponentCatalog.All.Where(type => !type.IsCase && type.Tag != ComponentCatalog.CpuTag).Select(type => type.Stem).ToList());
+    private List<string> CreateLowerStockPlan()
+    {
+        var stems = ComponentCatalog.All.Where(type => !type.IsCase && type.Tag != ComponentCatalog.CpuTag)
+            .Select(type => type.Stem).ToList();
+        var plan = AssemblerCommerceRules.LowerStock(random, stems);
+        for (var slot = 2; slot < plan.Count; slot++)
+        {
+            var part = ComponentCatalog.Find(plan[slot])!;
+            plan[slot] = ComponentCatalog.PickModel(part.Owner, part.Tier, random.Next).Identifier(true);
+        }
+        return plan;
+    }
 
     private void StockLowerAssembler(PlayerStore store, StoreClient client)
     {
@@ -155,6 +165,11 @@ internal sealed partial class NpcCommerceRuntime
             existingFilter: item => Core.Clean(item.identifier) == NpcItemDefinitions.ComputerSignId,
             skipOffer: () => NpcItemDefinitions.ComputerSignOwnership.HasOwnedItem() ||
                 driver.Storage.State.HasStoredItem(store, NpcItemDefinitions.ComputerSignId));
+        Stock(store, client, AssemblerClients.PhoneStockTag, "PHONE_LAPTOP",
+            () => new List<string> { PortableLaptop.Id }, 1, 1, id => id == PortableLaptop.Id,
+            existingFilter: item => item.identifier == PortableLaptop.Id,
+            skipOffer: () => PortableLaptop.Ownership.HasOwnedItem() ||
+                driver.Storage.State.HasStoredItem(store, PortableLaptop.Id));
     }
 
 }

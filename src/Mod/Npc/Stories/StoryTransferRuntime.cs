@@ -65,8 +65,9 @@ internal sealed class StoryTransferRuntime
         if (NeedsGrantRetry && pending!.RollingBack)
         {
             RetryRecovery();
-            // A rollback restores a pending task, it never completes its grant.
-            reason = Text("counter_full"); return false;
+            // A rollback never completes delivery, including when its own cleanup fails.
+            reason = LanguageText.Get("workroom.storage.failed");
+            return false;
         }
         return NeedsGrantRetry && TryGrantStoryBatch(pending!.Batch, pending.Committed, out reason);
     }
@@ -139,29 +140,32 @@ internal sealed class StoryTransferRuntime
 
     internal bool TryGrantStoryBatch(IReadOnlyList<WorkroomItemCodec.Snapshot> batch,
         Action committed, out string reason)
-        => GrantBatch(batch, committed, null, null, out reason);
+        => GrantBatch(batch, committed, out reason, out _);
 
     internal bool TryGrantQuestBatch(IReadOnlyList<WorkroomItemCodec.Snapshot> batch,
         Action committed, Action rolledBack, out string reason)
-        => GrantBatch(batch, committed, rolledBack, null, out reason);
+        => GrantBatch(batch, committed, out reason, out _, rolledBack);
 
     internal bool TryGrantStoryItemAt(WorkroomItemCodec.Snapshot item, Action committed,
         int x, int y, int orientation, out string reason)
-        => GrantBatch(new[] { item }, committed, null, (x, y, orientation), out reason);
+        => GrantBatch(new[] { item }, committed, out reason, out _, fixedPlacement: (x, y, orientation));
 
-    private bool GrantBatch(IReadOnlyList<WorkroomItemCodec.Snapshot> batch,
-        Action committed, Action? rolledBack, (int X, int Y, int Orientation)? fixedPlacement, out string reason)
+    internal bool GrantBatch(IReadOnlyList<WorkroomItemCodec.Snapshot> batch, Action committed,
+        out string reason, out bool waitingForSpace, Action? rolledBack = null,
+        (int X, int Y, int Orientation)? fixedPlacement = null)
     {
+        waitingForSpace = false;
         reason = Text("busy");
         if (!executing && pending is { Consume: false } retry && Same(retry) &&
             batch.Select(Id).SequenceEqual(retry.Batch.Select(Id)))
         {
             if (retry.RollingBack) { RetryRecovery(); return false; }
             executing = true;
-            try { return PlaceGrant(retry, out reason); }
+            try { return PlaceGrant(retry, out reason, out _); }
             catch (Exception ex)
             {
                 if (!retry.PhysicalGrantCompleted) retry.RollingBack = true;
+                reason = Text("busy");
                 Core.Log?.Error("剧情台面交付等待恢复：" + ex); return false;
             }
             finally { executing = false; }
@@ -193,7 +197,7 @@ internal sealed class StoryTransferRuntime
 #if FORMAL_DIAGNOSTICS
             timing.Mark("restore");
 #endif
-            var received = PlaceGrant(value, out reason);
+            var received = PlaceGrant(value, out reason, out waitingForSpace);
 #if FORMAL_DIAGNOSTICS
             timing.Mark("accept-and-commit");
 #endif
@@ -202,6 +206,7 @@ internal sealed class StoryTransferRuntime
         catch (Exception ex)
         {
             if (value != null && ReferenceEquals(pending, value) && !value.PhysicalGrantCompleted) value.RollingBack = true;
+            waitingForSpace = false;
             Core.Log?.Error("洛夕整批交付等待恢复：" + ex);
             reason = Text("busy"); return false;
         }
@@ -211,6 +216,12 @@ internal sealed class StoryTransferRuntime
                 foreach (var c in value.Candidates)
                     if (!c.Cleaned && c.Root.parentInventory == null)
                         try { WorkroomItemCodec.Destroy(c); } catch (Exception ex) { Core.Log?.Warning(ex.Message); }
+            // Only a rejected placement with every temporary original retired can be offered again.
+            if (waitingForSpace && value!.Candidates.Any(candidate => !candidate.Cleaned))
+            {
+                waitingForSpace = false;
+                reason = Text("busy");
+            }
             executing = false;
         }
     }
@@ -358,9 +369,10 @@ internal sealed class StoryTransferRuntime
         BusinessRuntime.Wake();
     }
 
-    private bool PlaceGrant(Ticket value, out string reason)
+    private bool PlaceGrant(Ticket value, out string reason, out bool waitingForSpace)
     {
-        reason = Text("counter_full");
+        waitingForSpace = false;
+        reason = Text("busy");
         var desk = Desk;
         if (!Same(value) || !WorkroomNativeContext.InventoryTransferAllowed() || desk == null ||
             desk.IsInsertLocked() || !GeneralHelper.MayPlayerInsertInto(desk)) return false;
@@ -374,7 +386,12 @@ internal sealed class StoryTransferRuntime
             BatchPacking.Placement[] placements = Array.Empty<BatchPacking.Placement>();
             (int X, int Y)[] origins = Array.Empty<(int, int)>();
             if (!value.FixedPlacement.HasValue &&
-                !NativeInventoryAccess.TryPlanBatch(new[] { desk }, batch, out placements, out origins)) return false;
+                !NativeInventoryAccess.TryPlanBatch(new[] { desk }, batch, out placements, out origins))
+            {
+                waitingForSpace = true;
+                reason = Text("counter_full");
+                return false;
+            }
             if (value.FixedPlacement.HasValue && remaining.Length != 1) throw new InvalidOperationException("固定台面落点只接受单件货物。");
             var markers = new List<SlotMarker>();
             for (var i = 0; i < remaining.Length; i++)

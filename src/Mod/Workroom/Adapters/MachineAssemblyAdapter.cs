@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PCExpansion.Logic.Benchmark;
 using PCExpansion.Logic.Workroom;
 using PCExpansion.Presentation.Workroom;
 
@@ -35,6 +36,8 @@ internal sealed class MachineAssemblyAdapter : IMachineAssemblyAdapter
         internal readonly WorkroomStorageState.Record[] Sources;
         internal readonly WorkroomStorageState.Record? Body;
         internal readonly WorkroomMachineAssembly.MachineInfo? Draft;
+        // Owned by this preview ticket and its exact captured sources until confirmation.
+        internal BenchmarkReport? DraftReport;
         internal Facts(MachineAssemblyContext context, MachineAssemblyInput input, WorkroomStorageState.Record[] sources,
             WorkroomStorageState.Record? body, WorkroomMachineAssembly.MachineInfo? draft)
         { Context = context; Input = input; Sources = sources; Body = body; Draft = draft; }
@@ -44,6 +47,11 @@ internal sealed class MachineAssemblyAdapter : IMachineAssemblyAdapter
         if (!IsCurrent(context)) return null;
         var sources = WorkroomMachineAssembly.Slots(context.Family).Select(driver.Storage.State.FindSlot)
             .Where(record => record != null).Select(record => record!).ToArray();
+        var facts = CaptureSources(context, sources);
+        return SourcesCurrent(facts) ? facts : null;
+    }
+    private static Facts CaptureSources(MachineAssemblyContext context, WorkroomStorageState.Record[] sources)
+    {
         var body = sources.FirstOrDefault(record => record.Slot == MachineLayout.MainSlot(context.Family));
         var validBody = body != null && WorkroomMachineAssembly.IsBody(context.Family, body.Item);
         var bare = validBody && WorkroomMachineAssembly.Bare(body!.Item);
@@ -54,13 +62,13 @@ internal sealed class MachineAssemblyAdapter : IMachineAssemblyAdapter
             foreach (var kind in MachineLayout.Kinds(context.Family))
                 for (var index = 0; index < MachineLayout.Count(context.Family, kind, 5); index++)
                     if (part.Slot == MachineLayout.Slot(context.Family, kind, index))
-                        staged.Add(new MachineSlotFacts(kind, index, WorkroomMachineAssembly.Matches(kind, part.Item)));
+                        staged.Add(new MachineSlotFacts(kind, index, WorkroomMachineAssembly.Matches(kind, part.Item))
+                        { WrongPlatform = WorkroomMachineAssembly.WrongPlatform(body?.Item, part.Item) });
         var node = validBody ? body!.Item.Nodes[0] : null;
         var input = new MachineAssemblyInput(context.Family, body != null, validBody, bare, node?.Machine != null,
             validBody && WorkroomMachineAssembly.Sealed(body!.Item), tier, node?.SlotItems.Count ?? 0, staged);
-        var draft = bare ? WorkroomMachineAssembly.CreateDraft(context.Family, body!.Item, parts) : null;
-        var facts = new Facts(context, input, sources, body, draft);
-        return SourcesCurrent(facts) ? facts : null;
+        var draft = bare && !staged.Any(part => part.WrongPlatform) ? WorkroomMachineAssembly.CreateDraft(context.Family, body!.Item, parts) : null;
+        return new Facts(context, input, sources, body, draft);
     }
     private bool SourcesCurrent(Facts facts)
     {
@@ -106,6 +114,12 @@ internal sealed class MachineAssemblyAdapter : IMachineAssemblyAdapter
                 MachineAssembly.Value(body.Value, value.Draft.Parts.Select(part => part.Item.Value)),
                 ConfigurationQuote(value.Draft, assessment));
             detection = WorkroomMachineAssembly.DetectionText(assessment);
+            if (ComponentCatalog.AmdEnabled && value.Draft.Kind == WorkroomMachineAssembly.Case && assessment.Complete)
+            {
+                value.DraftReport ??= MachineBenchmarkRecord.Estimate(value.Draft, assessment);
+                if (value.DraftReport.Result.Workloads is { Limits: { } limits } scores)
+                    detection += "\n" + MachineBenchmark.DescribeWorkloads(scores, limits);
+            }
         }
         return new MachineAssemblyText(WorkroomPanelSkin.Text("summary"), summary, detection, "");
     }
@@ -145,7 +159,7 @@ internal sealed class MachineAssemblyAdapter : IMachineAssemblyAdapter
             if (plan.Mode == MachineAssemblyMode.Assemble)
             {
                 var draft = facts.Draft ?? throw new InvalidOperationException("机器命令缺少组成。");
-                var result = MachineSnapshot.Assemble(body.Item, draft, NativeCurrent);
+                var result = MachineSnapshot.Assemble(body.Item, draft, NativeCurrent, facts.DraftReport);
                 if (result == null || !Current()) return false;
                 if (!WorkroomStorageState.PlaceAll(next, new[] { WorkroomStorageState.Copy(body, "room", "", result) }))
                 { Refusal = "full"; return false; }

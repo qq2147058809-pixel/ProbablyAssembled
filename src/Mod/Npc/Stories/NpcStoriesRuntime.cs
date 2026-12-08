@@ -21,12 +21,14 @@ internal sealed partial class NpcStoriesRuntime
     private bool SameOwner() => ReferenceEquals(WorkroomDriver.Current, driver) && owner != null &&
         ReferenceEquals(NativeGameAccess.ExistingStore, owner) && owner.runID == run && owner.saveSlotId == slot &&
         driver.SaveSession.Current(owner) && driver.Storage.SessionMatches(owner);
-    internal bool Ready => SameOwner() && document != null && progress != null;
+    private bool ProgressReady => progress != null && SameOwner();
+    internal bool Ready => document != null && ProgressReady;
     internal PlayerStore? Store => Ready ? owner : null;
     internal NpcSmallStoryV1Codec.Document Data => document ?? throw new InvalidOperationException("小剧情尚未绑定。");
-    internal double LuoxiTurnover => Ready ? progress!.LuoxiTurnover : 0;
-    internal bool SecurityReached25 => Ready && progress!.SecurityReached25;
-    internal bool SecurityReached50 => Ready && progress!.SecurityReached50;
+    internal double LuoxiTurnover => ProgressReady ? progress!.LuoxiTurnover : 0;
+    internal bool SecurityReached25 => ProgressReady && progress!.SecurityReached25;
+    internal bool SecurityReached50 => ProgressReady && progress!.SecurityReached50;
+    private bool ProgressBound(PlayerStore store) => ProgressReady && ReferenceEquals(owner, store);
     private bool Bind(PlayerStore store) => Ready && ReferenceEquals(owner, store);
     internal void SessionReady(PlayerStore store)
     {
@@ -37,45 +39,66 @@ internal sealed partial class NpcStoriesRuntime
                 throw new InvalidOperationException("原剧情会话尚未退役。");
             return;
         }
-        // Strict parsing and the paying admission check precede active ownership.
-        // Rejected input stays untouched; no live payment or release barrier is fabricated.
+        // Parse both documents before taking ownership of the session.
         var nextRun=store.runID; var nextSlot=store.saveSlotId;
         var hasProgress=store.modData != null && store.modData.ContainsKey(NpcStoryProgressV1Codec.SaveKey);
         var hasSmall=store.modData != null && store.modData.ContainsKey(NpcSmallStoryV1Codec.SaveKey);
         var nextProgressRaw=hasProgress ? store.modData![NpcStoryProgressV1Codec.SaveKey] : null;
         var nextRaw=hasSmall ? store.modData![NpcSmallStoryV1Codec.SaveKey] : null;
         var nextProgress=hasProgress ? NpcStoryProgressV1Codec.Parse(nextProgressRaw!,nextRun,nextSlot) : NpcStoryProgressV1Codec.New(nextRun,nextSlot);
-        var nextSmall=hasSmall ? NpcSmallStoryV1Codec.Parse(nextRaw!,nextRun,nextSlot) : NpcSmallStoryV1Codec.New(nextRun,nextSlot);
-        if (nextSmall.Nodes.Values.Any(n => n.Status == "paying"))
-            throw new InvalidOperationException("加载的小剧情付款没有本会话原付款凭据，保留原文并拒收。");
+        NpcSmallStoryV1Codec.Document? nextSmall;
+        if (hasSmall)
+        {
+            try { nextSmall = NpcSmallStoryV1Codec.Parse(nextRaw!, nextRun, nextSlot); }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                // Keep the original bytes. Ordinary trade progress and the other Driver services bind independently.
+                nextSmall = null;
+                Core.Log?.Warning("小剧情记录读取失败，已停用本次会话的小剧情：" + error);
+            }
+        }
+        else nextSmall = NpcSmallStoryV1Codec.New(nextRun, nextSlot);
+        // A saved attempt has no live native money receipt. Close only that commission.
+        var interrupted = false;
+        if (nextSmall != null)
+        {
+            foreach (var node in nextSmall.Nodes.Values)
+            {
+                if (node.Status != "paying") continue;
+                node.Status = "interrupted";
+                interrupted = true;
+            }
+            if (interrupted) nextSmall.Revision = checked(nextSmall.Revision + 1);
+        }
         owner=store; run=nextRun; slot=nextSlot;
         progress=nextProgress; document=nextSmall;
         if (!hasProgress) PublishProgress(progress);
-        if (!hasSmall) Publish(document);
+        if (!hasSmall || interrupted) Publish(document!);
+        if (interrupted) Core.Log?.Warning("已结束读档时缺少付款回执的小委托，保留原交易记录。");
         ObserveSecurity(); ObserveVisits(store);
     }
     internal void WorldChanged(PlayerStore store)
     {
-        if (!driver.Enabled || !Bind(store)) return;
+        if (!driver.Enabled || !ProgressBound(store)) return;
         // World observations never replay a failed physical exchange or payment.
         DrainPayments(); ObserveSecurity(); ObserveVisits(store);
     }
-    internal bool LuoxiEligible(PlayerStore store) => driver.Enabled && Bind(store) && progress!.LuoxiTurnover >= StoryContent.Number("luoxi.core.turnover",5000);
+    internal bool LuoxiEligible(PlayerStore store) => driver.Enabled && ProgressBound(store) && progress!.LuoxiTurnover >= StoryContent.Number("luoxi.core.turnover",5000);
     internal bool JiangbaiEligible(PlayerStore store) => driver.Enabled && Bind(store) &&
         StoreStation.GetDayCounter() >= 20 && Data.Jiangbai.FinishedOnce && progress!.SecurityReached50;
     internal bool RecordLuoxiPayment(PlayerStore store, double amount, string receipt)
     {
         try {
-            if (!Bind(store)) return false;
+            if (!ProgressBound(store)) return false;
             if (progress!.PaymentReceipts.Contains(receipt)) return true;
             if (!double.IsFinite(amount) || amount <= 0 || string.IsNullOrWhiteSpace(receipt) || receipt.Length > 160)
                 throw new InvalidOperationException("剧情成交金额或凭据无效。");
             if (!payments.Any(p => p.Receipt == receipt)) payments.Enqueue(new PaymentReceipt(amount, receipt));
             DrainPayments();
-            return Bind(store) && progress!.PaymentReceipts.Contains(receipt);
+            return ProgressBound(store) && progress!.PaymentReceipts.Contains(receipt);
         } catch (Exception ex) {
             Warn(ex);
-            return Bind(store) && progress!.PaymentReceipts.Contains(receipt);
+            return ProgressBound(store) && progress!.PaymentReceipts.Contains(receipt);
         }
     }
     private void DrainPayments()
@@ -86,7 +109,7 @@ internal sealed partial class NpcStoriesRuntime
         drainingPayments = true;
         try {
             while (payments.Count != 0) {
-                RequireRaw();
+                if (!ProgressReady) throw new InvalidOperationException("剧情成交进度会话不可用。");
                 var payment=payments.Peek(); var next=NpcStoryProgressRules.Copy(progress!);
                 if (NpcStoryProgressRules.AddPayment(next,payment.Amount,payment.Receipt)) {
                     next.Revision=checked(next.Revision+1);
@@ -112,7 +135,7 @@ internal sealed partial class NpcStoriesRuntime
     }
     private void ObserveSecurity()
     {
-        RequireRaw();
+        if (!ProgressReady) return;
         var faction=StoreReputation.GetSecFaction(); if (faction == null) return;
         var next=NpcStoryProgressRules.Copy(progress!);
         NpcStoryProgressRules.ObserveSecurity(next,faction.GetReputationExact());
@@ -121,17 +144,18 @@ internal sealed partial class NpcStoriesRuntime
     }
     internal void SecurityChanged(PlayerStore store)
     {
-        if (!driver.Enabled || !Bind(store)) return;
+        if (!driver.Enabled || !ProgressBound(store)) return;
         ObserveSecurity();
     }
     internal bool BeforeTrade(PlayerStore store, StoreClient? client)
     {
         if (!AssemblerClients.IsPhoneAssembler(client) || LuoxiStoryRuntime.IsStory(client)) return true;
         try {
-            if (!driver.Enabled || !Bind(store)) return false;
+            if (!driver.Enabled || !ProgressBound(store)) return false;
             driver.LuoxiStory.Update(store);
             DrainPayments();
-            return ValidateRaw() && driver.LuoxiStory.ValidateRaw() && !ExchangePending && !drainingPayments && payments.Count == 0;
+            return ProgressBound(store) && driver.LuoxiStory.ValidateRaw() && !exchangeExecuting &&
+                document?.Nodes["L2"].Status != "paying" && !drainingPayments && payments.Count == 0;
         } catch(Exception ex) { Warn(ex); return false; }
     }
     internal void ObserveTrade(PlayerStore store, StoreClient? client, bool buy, int amount, bool callback, bool conflict, long ownDelta,
@@ -141,7 +165,7 @@ internal sealed partial class NpcStoriesRuntime
         // Evidence failure precedes publication admission. It owns no asset or
         // confirmed progress receipt, so it cannot poison the story/save state.
         var paid=buy ? -ownDelta : ownDelta;
-        if (!Bind(store) || !callback || conflict || amount <= 0 || paid != amount) {
+        if (!ProgressBound(store) || !callback || conflict || amount <= 0 || paid != amount) {
             if (ownDelta != 0 || callback) WarnObservation(amount, callback, conflict, ownDelta);
             return;
         }
@@ -163,9 +187,9 @@ internal sealed partial class NpcStoriesRuntime
     internal bool BeforeSave()
     {
         if (owner == null) return true;
-        if (!Ready || exchangeExecuting) return false;
+        if (!ProgressReady || exchangeExecuting) return false;
         try {
-            return ValidateRaw() && payments.Count == 0 && !ExchangePending && !driver.StoryTransfers.Pending;
+            return ProgressReady && payments.Count == 0 && !ExchangePending && !driver.StoryTransfers.Pending;
         } catch(Exception ex) { Warn(ex); return false; }
     }
     internal void PrepareRelease()

@@ -8,6 +8,7 @@ namespace PCExpansion;
 
 internal sealed class CollectionRoomAdapter : ICollectionRoomAdapter
 {
+    internal const string GalleryDisplayPlace = GalleryCustody.DisplayPlace;
     private readonly WorkroomDriver driver;
     private WorkroomStorageState State => driver.Storage.State;
     internal CollectionRoomAdapter(WorkroomDriver driver) { this.driver = driver; }
@@ -40,20 +41,27 @@ internal sealed class CollectionRoomAdapter : ICollectionRoomAdapter
     private sealed class Facts : ICollectionRoomFacts
     {
         public CollectionRoomContext Context { get; }
-        public CollectionRoomInput Input { get; }
+        public CollectionRoomPlan Plan { get; }
         internal readonly WorkroomStorageState.Record? Source;
-        internal Facts(CollectionRoomContext context, CollectionRoomInput input, WorkroomStorageState.Record? source)
-        { Context = context; Input = input; Source = source; }
+        internal Facts(CollectionRoomContext context, CollectionRoomPlan plan, WorkroomStorageState.Record? source)
+        { Context = context; Plan = plan; Source = source; }
     }
     public ICollectionRoomFacts? Capture(CollectionRoomContext context)
     {
         if (!IsCurrent(context)) return null;
+        if (GalleryCatalog.Find(context.TypeId) is { } model)
+        {
+            if (!GalleryContent.Enabled) return null;
+            var source = State.Find(context.InstanceId);
+            if (source == null || source.Item.Identifier != model.Id) return null;
+            return new Facts(context, GalleryPlan(model, source), source);
+        }
         var entry = State.Collection.Entries.SingleOrDefault(value => value.TypeId == context.TypeId &&
             value.InstanceId == context.InstanceId);
         var record = entry == null ? null : State.Find(entry.RecordId);
         var input = Input(context.TypeId, entry, record,
             CollectionServerFacts.ReadTransferFacts(context.TypeId, false));
-        return IsCurrent(context) ? new Facts(context, input, record) : null;
+        return IsCurrent(context) ? new Facts(context, CollectionRoom.Quote(input), record) : null;
     }
     private CollectionRoomInput Input(string typeId, CollectionLedger.Entry? entry,
         WorkroomStorageState.Record? record, CollectionTransferFacts transfer)
@@ -65,6 +73,21 @@ internal sealed class CollectionRoomAdapter : ICollectionRoomAdapter
             CollectionCustodyRules.DisplayPlace => CollectionRoomPlace.Display, _ => CollectionRoomPlace.Other };
         return new CollectionRoomInput(typeId, entry?.Status == "owned", root, place, transfer);
     }
+    private CollectionRoomPlan GalleryPlan(GalleryCatalog.Definition model, WorkroomStorageState.Record record)
+    {
+        var slot = model.Index.ToString(CultureInfo.InvariantCulture);
+        var place = record.Place switch
+        {
+            "room" => CollectionRoomPlace.Room,
+            "box" => CollectionRoomPlace.Box,
+            GalleryDisplayPlace when record.Slot == slot => CollectionRoomPlace.Display,
+            _ => CollectionRoomPlace.Other
+        };
+        var occupied = place != CollectionRoomPlace.Display &&
+            State.Items.Any(value => value.Place == GalleryDisplayPlace && value.Slot == slot);
+        return CollectionRoom.QuoteGallery(place, occupied);
+    }
+
     public ICollectionRoomCommand CreateCommand(ICollectionRoomFacts facts, CollectionRoomAction action, Func<bool> active) =>
         new Command(this, (Facts)facts, action, active);
 
@@ -86,6 +109,12 @@ internal sealed class CollectionRoomAdapter : ICollectionRoomAdapter
             if (attempted) throw new InvalidOperationException("收藏室命令不能重放。");
             attempted = true;
             if (!Current()) return false;
+            if (GalleryCatalog.Find(facts.Context.TypeId) is { } gallery)
+            {
+                if (!GalleryContent.Enabled) return false;
+                Refusal = adapter.GalleryPlan(gallery, facts.Source!).Refusal(action);
+                return Refusal.Length == 0 && Publish(GalleryDisplayPlace, gallery.Index);
+            }
             // E5/Doctor withdrawal performs the real server Update. Native/event
             // callbacks may replace this session or revoke its displayed ticket.
             var transfer = CollectionServerFacts.ReadTransferFacts(facts.Context.TypeId, action == CollectionRoomAction.Withdraw);
@@ -97,16 +126,22 @@ internal sealed class CollectionRoomAdapter : ICollectionRoomAdapter
             var fresh = CollectionRoom.Quote(adapter.Input(facts.Context.TypeId, entry, source, transfer));
             Refusal = fresh.Refusal(action);
             if (Refusal.Length != 0) return false;
+            return Publish(CollectionCustodyRules.DisplayPlace, CollectionCatalog.Find(facts.Context.TypeId)!.SlotIndex);
+        }
+
+        private bool Publish(string displayPlace, int slot)
+        {
+            var source = facts.Source!;
             var next = adapter.State.Items.ToList();
             var replacement = WorkroomStorageState.Copy(source,
-                action == CollectionRoomAction.Display ? CollectionCustodyRules.DisplayPlace : "box",
-                action == CollectionRoomAction.Display ? CollectionCatalog.Find(facts.Context.TypeId)!.SlotIndex.ToString(CultureInfo.InvariantCulture) : "");
+                action == CollectionRoomAction.Display ? displayPlace : "box",
+                action == CollectionRoomAction.Display ? slot.ToString(CultureInfo.InvariantCulture) : "");
             replacement.X = replacement.Y = 0;
             next[next.FindIndex(record => record.Id == source.Id)] = replacement;
             proof = adapter.driver.Storage.PrepareExternalReplacement(next, facts.Context.Epoch, facts.Context.Revision);
             if (!Current()) return false;
             adapter.driver.Storage.ApplyExternalPublication(proof);
-            BusinessRuntime.Wake();
+            if (displayPlace != GalleryDisplayPlace) BusinessRuntime.Wake();
             return true;
         }
         public RepairPublicationState Inspect()

@@ -363,8 +363,8 @@ internal sealed class WorkroomAcceptance
                 var raw = Raw(owner); var native = NativeSummary(); var cash = owner.GetCash();
                 var catalog = new WorkroomStorageCatalog.Index().Update(State.Items); var found = new List<WorkroomStorageCatalog.Group>();
                 var assembled = Record(gpu).Item;
-                Assert(WorkroomStorageCatalog.TypeFor(assembled) == "other" && !WorkroomItemCodec.CanDisplayGroup(assembled),
-                    "已组装GPU应沿现有规则归other且不能分组合并。");
+                Assert(WorkroomStorageCatalog.TypeFor(assembled) == "component" && WorkroomItemCodec.CanDisplayGroup(assembled),
+                    "已组装GPU应归硬件类别，结构相同时可合并显示。");
                 Assert(WorkroomStorageCatalog.Query(catalog, found, "COMPONENT_GPU", "gpu", "intact", "all", "assembled") == 1 &&
                     found.Single().Representative.Item.Nodes[0].UniqueId == gpu, "真实目录交集未找到同一已组装GPU。");
                 Assert(WorkroomStorageCatalog.Query(catalog, found, "COMPONENT_GPU", "gpu", "broken", "all", "assembled") == 0 &&
@@ -372,8 +372,7 @@ internal sealed class WorkroomAcceptance
                     WorkroomStorageCatalog.Query(catalog, found, "COMPONENT_GPU", "ram", "intact", "all", "assembled") == 0,
                     "真实目录的状态/组装/类别交集错误。");
                 Assert(Raw(owner) == raw && owner.GetCash() == cash && JToken.DeepEquals(native, NativeSummary()), "只读筛选改变了库存、原文或现金。");
-                ((JArray)report["Limits"]!).Add("现行已组装GPU的类型为other且不能分组合并；本批次以全部类型验证类别/状态/组装交集，不改变玩家分类规则。");
-                return "标识忽略大小写＋GPU＋完好＋全部类型＋已组装命中1；互斥条件各0；现行other/不可分组断言通过，查询零变更。";
+                return "标识忽略大小写＋GPU＋完好＋全部类型＋已组装命中1。互斥条件各0，组装件可分组，查询零变更。";
             });
             RunB(owner, report, log, identities);
             Step(owner, report, log, "unrelated_state_unchanged", () =>

@@ -9,7 +9,8 @@ namespace PCExpansion;
 internal static class HardwareEconomyPrices
 {
     private static readonly Dictionary<string, long> Parts = ComponentRecipes.Definitions.ToDictionary(
-        part => part.Identifier, part => ProductionCatalog.Find(part.Identifier).PerfectValue, StringComparer.Ordinal);
+        part => part.Identifier, part => ComponentCatalog.ForCore(part.Identifier)?.Gpu?.CoreValue ??
+            ProductionCatalog.Find(part.Identifier).PerfectValue, StringComparer.Ordinal);
     private static readonly Dictionary<string, long[]> Components = BuildComponents();
     private static readonly long[] MiningBodies = { 80, 225, 540, 1000, 1600 };
     private static readonly long[] ServerBodies = { 140, 180, 530, 1040, 2000 };

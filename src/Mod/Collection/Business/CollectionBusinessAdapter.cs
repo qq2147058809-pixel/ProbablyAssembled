@@ -74,13 +74,10 @@ internal sealed partial class CollectionBusinessAdapter
     internal void ChangeCash(CollectionBusinessContext context, int amount)
     { RequireCurrent(context); context.Owner.ModCash(amount, false); }
     internal int Day => StoreStation.GetDayCounter();
-    internal bool ShopAvailable => !driver.IsolatesStoreRegion && WorkroomNativeContext.InventoryTransferAllowed() &&
-        UnityEngine.Time.timeScale > 0 && !Interactable.isPaused;
     internal StoreClient? Client(CollectionBusinessContext context) => context.Owner.currentClientInstance?.GetClientBlueprint();
     internal bool ClientCurrent(CollectionBusinessContext context, StoreClient client) =>
         IsCurrent(context) && context.Owner.isClientArrived && Client(context)?.ReferenceKey() == client.ReferenceKey();
     internal bool HatMissed => driver.JiangbaiStory.Ready && driver.JiangbaiStory.Phase == "refused";
-    internal bool StoryReady => driver.JiangbaiStory.Ready;
     internal bool Ordinary(StoreClient client) => !LuoxiStoryRuntime.IsStory(client) && !JiangbaiStoryRuntime.IsStory(client) &&
         !ServerOrdersRuntime.IsDelivery(client) && (Core.Clean(client.identifier) == AssemblerClients.LowerId ||
             AssemblerClients.IsPhoneAssembler(client) || UpperBuyerClients.IsBuyer(client));

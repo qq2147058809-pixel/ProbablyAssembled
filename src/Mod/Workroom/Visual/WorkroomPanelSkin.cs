@@ -31,6 +31,25 @@ internal static class WorkroomPanelSkin
         internal int State = -1;
     }
     private static readonly Dictionary<UiReference, Binding> bindings = new();
+    private sealed class WindowButtons
+    {
+        internal GameObject Root;
+        internal readonly List<Binding> Buttons = new();
+        internal readonly List<WindowButtons> Children = new();
+
+        internal WindowButtons GetOrAddBranch(Transform parent)
+        {
+            var root = parent.gameObject;
+            if (ReferenceEquals(root, Root)) return this;
+            var ancestor = GetOrAddBranch(parent.parent);
+            foreach (var child in ancestor.Children)
+                if (ReferenceEquals(child.Root, root)) return child;
+            var branch = new WindowButtons { Root = root };
+            ancestor.Children.Add(branch);
+            return branch;
+        }
+    }
+    private static readonly Dictionary<UiReference, List<WindowButtons>> byCanvas = new();
     private static Binding pressed;
     internal static readonly Color Ink = new(.933f,.918f,.867f,1), Gold = new(.878f,.780f,.471f,1),
         Teal = new(.561f,.780f,.639f,1), Rust = new(.878f,.627f,.486f,1),
@@ -122,6 +141,11 @@ internal static class WorkroomPanelSkin
             binding.Label.overflowMode = TextOverflowModes.Ellipsis;
         }
         bindings[face.gameObject.ReferenceKey()] = binding;
+        if (!byCanvas.TryGetValue(owner.ReferenceKey(), out var windows))
+            byCanvas.Add(owner.ReferenceKey(), windows = new List<WindowButtons>());
+        var group = windows.Find(window => ReferenceEquals(window.Root, binding.Window));
+        if (group == null) windows.Add(group = new WindowButtons { Root = binding.Window });
+        group.GetOrAddBranch(parent).Buttons.Add(binding);
         Paint(binding, 0);
         return face.gameObject;
     }
@@ -195,22 +219,36 @@ internal static class WorkroomPanelSkin
     }
     internal static void Update(Canvas owner, bool allowPress)
     {
+        if (!Input.GetMouseButton(0)) pressed = null;
+        if (!byCanvas.TryGetValue(owner.ReferenceKey(), out var windows)) return;
+        var point = (Vector2)Input.mousePosition;
+        WindowButtons front = null;
+        var index = -1;
+        foreach (var window in windows)
+        {
+            if (!UiElements.Alive(window.Root) || !window.Root.activeInHierarchy ||
+                !RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(window.Root), point, null)) continue;
+            var sibling = window.Root.transform.GetSiblingIndex();
+            if (sibling > index) { index = sibling; front = window; }
+        }
         GameObject target = null;
         var targetRead = false;
-        // A single foreground root controls hover/press, including overlapping windows from other families.
-        GameObject front = null;
-        foreach (var binding in bindings.Values)
+        foreach (var window in windows)
         {
-            if (binding.Owner.ReferenceKey() != owner.ReferenceKey() || !UiElements.Alive(binding.Window) || !binding.Window.activeInHierarchy) continue;
-            if (!RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(binding.Window), Input.mousePosition, null)) continue;
-            if (front == null || binding.Window.transform.GetSiblingIndex() > front.transform.GetSiblingIndex()) front = binding.Window;
+            if (!UiElements.Alive(window.Root) || !window.Root.activeInHierarchy) continue;
+            var canHover = allowPress && Input.mousePresent && ReferenceEquals(front, window);
+            UpdateButtons(window, point, canHover, ref target, ref targetRead);
         }
-        if (!Input.GetMouseButton(0)) pressed = null;
-        foreach (var binding in bindings.Values)
+    }
+
+    private static void UpdateButtons(WindowButtons group, Vector2 point, bool canHover, ref GameObject target, ref bool targetRead)
+    {
+        // Only the top-level window determines occlusion. Nested branches gate visibility only.
+        foreach (var binding in group.Buttons)
         {
-            if (binding.Owner.ReferenceKey() != owner.ReferenceKey() || !binding.Root.activeInHierarchy) continue;
-            var hover = allowPress && binding.Context.Owner.UiState.AllowsButton(binding.Context, binding.Root) && front != null && binding.Window.ReferenceKey() == front.ReferenceKey() && Input.mousePresent &&
-                RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(binding.Root), Input.mousePosition, null);
+            if (!binding.Root.activeInHierarchy) continue;
+            var hover = canHover && RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(binding.Root), point, null)
+                && binding.Context.Owner.UiState.AllowsButton(binding.Context, binding.Root);
             if (hover)
             {
                 if (!targetRead) { target = UiPointer.Target(); targetRead = true; }
@@ -219,6 +257,8 @@ internal static class WorkroomPanelSkin
             if (hover && binding.Button.interactable && Input.GetMouseButtonDown(0)) pressed = binding;
             Paint(binding, !binding.Button.interactable ? 4 : hover && ReferenceEquals(pressed, binding) ? 2 : hover ? 1 : binding.Selected ? 3 : 0);
         }
+        foreach (var child in group.Children)
+            if (child.Root.activeInHierarchy) UpdateButtons(child, point, canHover, ref target, ref targetRead);
     }
     private static void Paint(Binding binding, int state)
     {
@@ -282,6 +322,12 @@ internal static class WorkroomPanelSkin
         var dead = new List<UiReference>();
         foreach (var pair in bindings)
             if (!UiElements.Alive(pair.Value.Owner) || pair.Value.Owner.ReferenceKey() == owner.ReferenceKey()) dead.Add(pair.Key);
-        foreach (var key in dead) { if (ReferenceEquals(pressed, bindings[key])) pressed = null; bindings.Remove(key); }
+        foreach (var key in dead)
+        {
+            var binding = bindings[key];
+            byCanvas.Remove(binding.Owner.ReferenceKey());
+            if (ReferenceEquals(pressed, binding)) pressed = null;
+            bindings.Remove(key);
+        }
     }
 }

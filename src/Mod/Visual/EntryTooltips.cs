@@ -16,13 +16,21 @@ internal static class EntryTooltips
     {
         internal TooltipContainer Container;
         internal bool InRoom, Failed;
+        internal RectTransform Bounds;
+        internal GraphicRaycaster Raycaster;
+        internal bool PointerInBounds() => Input.mousePresent && RectTransformUtility.RectangleContainsScreenPoint(
+            Bounds, Input.mousePosition, Raycaster == null ? null : Raycaster.eventCamera);
     }
     private static readonly Dictionary<UiReference, Source> sources = new();
     private static long warnAt;
     private static bool roomCleanupPending;
 
-    internal static void Register(TooltipContainer source, bool inRoom) => sources.Add(source.ReferenceKey(),
-        new Source { Container = source, InRoom = inRoom });
+    internal static Source Register(TooltipContainer source, bool inRoom, RectTransform bounds, GraphicRaycaster raycaster)
+    {
+        var binding = new Source { Container = source, InRoom = inRoom, Bounds = bounds, Raycaster = raycaster };
+        sources.Add(source.ReferenceKey(), binding);
+        return binding;
+    }
     // Registration establishes ownership even when a native liveness probe fails.
     private static bool Owns(Component source) => !ReferenceEquals(source, null) && sources.ContainsKey(source.ReferenceKey());
     private static bool Active(Component source) => Owns(source) && OwnedUiCleanup.IsAlive(source) &&
@@ -38,7 +46,7 @@ internal static class EntryTooltips
         if (own.Failed || own.InRoom && roomCleanupPending) return false;
         try
         {
-            if (!Active(source)) { Hide(source); return false; }
+            if (!Active(source) || !own.PointerInBounds()) { Hide(source); return false; }
             var current = TooltipManager._instance;
             var hit = UiPointer.Target();
             if (!OwnedUiCleanup.IsAlive(source) || !source.gameObject.activeInHierarchy ||
@@ -80,7 +88,7 @@ internal static class EntryTooltips
             if (lease.InRoom)
             {
                 var source = lease.Container;
-                var hit = UiPointer.Target();
+                var hit = lease.PointerInBounds() ? UiPointer.Target() : null;
                 if (hit != null && hit.ReferenceKey() == source.gameObject.ReferenceKey()) RoomTooltip.Show(source, current);
                 else Hide(source);
                 return false;
@@ -146,7 +154,7 @@ internal static class EntryTooltips
             if (own != null && !own.Failed && !roomCleanupPending)
                 try
                 {
-                    var hit = InRoom(sceneOwner) ? UiPointer.Target() : null;
+                    var hit = InRoom(sceneOwner) && own.PointerInBounds() ? UiPointer.Target() : null;
                     if (hit == null || hit.ReferenceKey() != sceneOwner.gameObject.ReferenceKey()) RoomTooltip.Hide();
                     else RoomTooltip.Move();
                 }
@@ -160,7 +168,7 @@ internal static class EntryTooltips
             if (!own.Failed)
                 try
                 {
-                    var hit = Active(owner) ? UiPointer.Target() : null;
+                    var hit = Active(owner) && own.PointerInBounds() ? UiPointer.Target() : null;
                     if (hit == null || hit.ReferenceKey() != owner.gameObject.ReferenceKey()) Hide(owner);
                 }
                 catch (Exception error) { Stop(own, error); }

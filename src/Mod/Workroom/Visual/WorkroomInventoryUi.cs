@@ -57,14 +57,21 @@ internal sealed partial class WorkroomInventoryUi
     private WorkroomItemCodec.Shape? heldShape;
     private int heldOrientation;
     private long epoch, revision = -1;
-    private Vector2 pressed, offset;
+    private Vector2 pressed;
+    private WorkroomViewLayout.DragGrip grip;
     private bool dragging;
     private readonly HashSet<string> selected = new(StringComparer.Ordinal);
     private WorkroomStorage.RoomDrop[]? groupHeld;
-    private readonly HashSet<string> groupIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> bandMatches = new(StringComparer.Ordinal);
     private readonly Dictionary<string, GroupView> groupIcons = new(StringComparer.Ordinal);
     private Vector2 groupPoint;
     private bool groupDragging;
+    private long groupSourceRevision = -1, prunedRevision = -1, bandRevision = -1;
+    private bool? groupRecyclable;
+    private float? groupIconScale;
+    private Sprite? groupLeadIcon;
+    private Color groupIconColor;
+    private Rect bandArea;
     private long groupPreviewRevision = -1, matPreviewRevision = -1;
     private int groupPreviewX, groupPreviewY, matPreviewOrientation;
     private string? matPreviewId;
@@ -106,6 +113,9 @@ internal sealed partial class WorkroomInventoryUi
         ghost = UiElements.Image(ghostRoot.transform, "ItemIcon", new Color(1,1,1,.7f), false);
         ghost.preserveAspect = true;
         groupGhostRoot = UiElements.New("InventoryGroupDragPreview", canvas.transform);
+        var groupRect = UiElements.Rect(groupGhostRoot);
+        groupRect.anchorMin = groupRect.anchorMax = new Vector2(.5f, .5f);
+        groupRect.pivot = new Vector2(0, 1);
         groupGhostRoot.SetActive(false);
         bandRoot = UiElements.Image(grid.transform, "SelectionBand", new Color(.28f,.65f,.91f,.30f), false).gameObject;
         bandRoot.SetActive(false);
@@ -126,8 +136,22 @@ internal sealed partial class WorkroomInventoryUi
     internal void Update(bool interactive, WorkroomPanels panels)
     {
         if (!context.IsCurrent) return;
-        panels.RoomPreview(null!, Vector2.zero, Vector2.zero, Color.clear, 0, false, false);
-        if (!grid.activeInHierarchy) { informationRoomVisible = false; Cancel(); return; }
+        if (!grid.activeInHierarchy)
+        {
+            if (informationRoomVisible)
+            {
+                panels.ClearRoomPreview();
+                Cancel();
+                informationRoomVisible = false;
+            }
+            return;
+        }
+        UpdateVisible(interactive, panels);
+        panels.FinishRoomPreviewFrame();
+    }
+
+    private void UpdateVisible(bool interactive, WorkroomPanels panels)
+    {
         if (!informationRoomVisible)
         {
             // This follows the room Canvas, never transient interaction/hover eligibility.
@@ -142,7 +166,8 @@ internal sealed partial class WorkroomInventoryUi
         if (panels.OwnsTextInput) { CloseSortMenu(); ResetClicks(); information.Clear(); return; }
         if (!interactive || !owner.Storage.State.Ready) { Cancel(); return; }
         if (UpdateSortMenu()) return;
-        var point = panels.HitWindow(Input.mousePosition) ? null : GridPoint(Input.mousePosition);
+        var overWindow = panels.HitWindow(Input.mousePosition);
+        var point = overWindow ? null : GridPoint(Input.mousePosition);
         var hovered = HoveredRecord(point);
         if (point.HasValue && hovered == null && !IsDragging && !panels.IsDragging &&
             !(ItemMouseDragHandler.current?.Native().isDragging ?? false) && Input.GetMouseButtonDown(1))
@@ -162,7 +187,7 @@ internal sealed partial class WorkroomInventoryUi
         {
             ClearSelection(owner.Storage.State.Epoch);
             selectionEpoch = owner.Storage.State.Epoch;
-            bandStart = point.Value; bandPressed = Input.mousePosition; bandPending = true; banding = false;
+            bandStart = point.Value; bandPressed = Input.mousePosition; bandPending = true; banding = false; bandRevision = -1;
             ResetClicks(); information.Clear(); return;
         }
         if (held == null && hovered != null && Input.GetMouseButtonDown(0))
@@ -171,17 +196,16 @@ internal sealed partial class WorkroomInventoryUi
             {
                 groupHeld = owner.Storage.State.RoomItems.Where(item => selected.Contains(item.Id))
                     .Select(item => new WorkroomStorage.RoomDrop(item)).ToArray();
-                groupIds.Clear();
-                foreach (var drop in groupHeld) groupIds.Add(drop.Id);
-                foreach (var drop in groupHeld)
-                    if (groupIcons.TryGetValue(drop.Id, out var preview)) preview.Icon.sprite = Icon(drop.Item);
+                groupSourceRevision = owner.Storage.State.Revision;
                 epoch = owner.Storage.State.Epoch; pressed = Input.mousePosition;
                 groupPoint = point!.Value; groupDragging = false; information.Clear(); return;
             }
             ClearSelection(owner.Storage.State.Epoch);
             held = hovered.Id; epoch = owner.Storage.State.Epoch; pressed = Input.mousePosition;
-            offset = point!.Value - new Vector2(hovered.X*Cell, hovered.Y*Cell); dragging = false;
             heldShape = hovered.Item.Footprint; heldOrientation = hovered.Item.Orientation;
+            var pickup = point!.Value - new Vector2(hovered.X*Cell, hovered.Y*Cell);
+            grip = new WorkroomViewLayout.DragGrip(pickup.x, pickup.y);
+            dragging = false;
             ghost.sprite = Icon(hovered.Item);
         }
         if (held == null) return;
@@ -196,8 +220,7 @@ internal sealed partial class WorkroomInventoryUi
         if (clockwise != counterclockwise && Input.GetMouseButton(0))
         {
             var rotated = ItemPose.Rotate(heldShape!.Width, heldShape.Height, heldShape.Cells, clockwise);
-            // Keep the preview centre at the same offset from the mouse.
-            offset += new Vector2(rotated.Width-heldShape!.Width, rotated.Height-heldShape.Height) * (Cell*.5f);
+            grip = grip.Turn(heldShape.Width, heldShape.Height, Cell);
             heldShape = new WorkroomItemCodec.Shape { Width = rotated.Width, Height = rotated.Height, Cells = rotated.Cells };
             heldOrientation = ItemPose.Turn(heldOrientation, clockwise);
             owner.RoomAudio.Play("rotate");
@@ -213,18 +236,23 @@ internal sealed partial class WorkroomInventoryUi
         rect.sizeDelta = new Vector2(size.Width*Cell*scale, size.Height*Cell*scale);
         WorkroomItemSprite.Pose(ghost, heldOrientation, itemHeld.Item.Flipped, rect.sizeDelta);
         RectTransformUtility.ScreenPointToLocalPointInRectangle(parent, Input.mousePosition, CanvasCamera, out var mouseLocal);
-        rect.anchoredPosition = mouseLocal - new Vector2(offset.x*scale, -offset.y*scale);
-        var x = point.HasValue ? Mathf.RoundToInt((point.Value.x-offset.x)/Cell) : -1;
-        var y = point.HasValue ? Mathf.RoundToInt((point.Value.y-offset.y)/Cell) : -1;
+        rect.anchoredPosition = mouseLocal - new Vector2(grip.X*scale, -grip.Y*scale);
+        // Rotation can leave the pickup point outside the item. At the grid rim
+        // its ghost can fit completely even while the pointer is off the mat.
+        var dropPoint = point;
+        if (!dropPoint.HasValue && dragging && !overWindow && LocalGridPoint(Input.mousePosition) is Vector2 outside &&
+            grip.ReachesPastMat(outside.x, outside.y, WorkroomStorageState.Columns * Cell, WorkroomStorageState.Rows * Cell,
+                size.Width * Cell, size.Height * Cell))
+            dropPoint = outside;
+        var (x, y) = dropPoint.HasValue ? grip.Drop(dropPoint.Value.x, dropPoint.Value.y, Cell) : (-1, -1);
         var intoBox = HitBox(panels, Input.mousePosition);
         var onRecycling = panels.HitRecycling(Input.mousePosition);
         var intoRecycling = onRecycling && BatchRecyclingAdapter.Eligible(itemHeld.Item);
-        var assemblySlot = panels.ResolveAssembly(Input.mousePosition, itemHeld.Item);
-        var intoAssembly = assemblySlot != null && (assemblySlot == WorkroomComponentAssembly.EntryBoard ? owner.Placement.CanRouteBody(itemHeld.Item) : WorkroomComponentAssembly.Accepts(assemblySlot, itemHeld.Item, uiState.Driver.Storage.State.FindSlot));
+        var (assemblySlot, intoAssembly, repair) = panels.ResolveAssembly(Input.mousePosition, itemHeld);
         var workbench = HitWorkbench(panels, Input.mousePosition);
         var onMat = workbench.HasValue;
         var intoMat = onMat && MatFits(held, heldOrientation, workbench!.Value);
-        var fits = point.HasValue && owner.Storage.State.Fits(size, x, y, held);
+        var fits = dropPoint.HasValue && owner.Storage.State.Fits(size, x, y, held);
         ghost.color = intoRecycling || intoBox || intoAssembly || intoMat || fits ? new Color(.65f,1,.65f,.75f) : new Color(1,.5f,.5f,.75f);
         if (panels.PreviewOpen)
         {
@@ -236,7 +264,7 @@ internal sealed partial class WorkroomInventoryUi
         {
             var id = held; var generation = epoch; var move = dragging; var orientation = heldOrientation;
             ReleaseHold();
-            panels.RoomPreview(null!, Vector2.zero, Vector2.zero, Color.clear, 0, false, false);
+            panels.ClearRoomPreview();
             if (!move)
             {
                 if (hovered?.Id == id) Click(id, generation, panels); else ResetClicks();
@@ -249,7 +277,7 @@ internal sealed partial class WorkroomInventoryUi
                 uiState.MarkConsumed();
                 panels.AddRecycling(new[] { id }, generation);
             }
-            else if (assemblySlot != null) owner.Placement.Stage(id, assemblySlot, generation, orientation);
+            else if (assemblySlot != null) owner.Placement.Stage(id, assemblySlot, generation, orientation, repair);
             else if (intoBox) owner.Placement.StoreRoom(id, generation, orientation);
             else if (onMat)
             {
@@ -316,16 +344,57 @@ internal sealed partial class WorkroomInventoryUi
         return groupPreviewFits;
     }
 
+    private void UpdateGroupIcons(WorkroomStorage.RoomDrop[] command, float scale, Color color)
+    {
+        if (groupIconScale != scale)
+        {
+            // Membership and origin are fixed for this drag. Refit the children if the canvas scale changes.
+            if (!groupIconScale.HasValue)
+                foreach (var preview in groupIcons.Values) preview.Root.SetActive(false);
+            foreach (var item in command)
+            {
+                if (!groupIcons.TryGetValue(item.Id, out var preview))
+                {
+                    var outer = UiElements.New(item.Id, groupGhostRoot.transform);
+                    var image = UiElements.Image(outer.transform, "Icon", color, false);
+                    image.preserveAspect = true;
+                    preview = new GroupView { Root = outer, Icon = image };
+                    groupIcons.Add(item.Id, preview);
+                }
+                if (!groupIconScale.HasValue) preview.Icon.sprite = ReferenceEquals(item, command[0]) ? groupLeadIcon : Icon(item.Item);
+                var size = new Vector2(item.Item.Footprint.Width*Cell*scale, item.Item.Footprint.Height*Cell*scale);
+                UiElements.Place(preview.Root, (item.X*Cell-groupPoint.x)*scale,
+                    (item.Y*Cell-groupPoint.y)*scale, size.x, size.y);
+                WorkroomItemSprite.Pose(preview.Icon, item.Item.Orientation, item.Item.Flipped, size);
+                preview.Icon.color = color;
+                preview.Root.SetActive(true);
+            }
+            groupIconScale = scale;
+        }
+        else if (groupIconColor != color)
+            foreach (var item in command) groupIcons[item.Id].Icon.color = color;
+        groupIconColor = color;
+    }
+
     private void UpdateGroup(WorkroomPanels panels, WorkroomStorageState.Record? hovered)
     {
         var command = groupHeld!;
-        if (epoch != owner.Storage.State.Epoch || command.Length == 0 || command.Any(item => !item.Unchanged))
+        var state = owner.Storage.State;
+        var released = Input.GetMouseButtonUp(0);
+        if (epoch != state.Epoch || command.Length == 0 ||
+            (groupSourceRevision != state.Revision || released) && command.Any(item => !item.Unchanged))
         { ReleaseGroup(); ResetClicks(); owner.Storage.NotifyFrom(owner.RoomAudio, "source_changed"); return; }
+        if (groupSourceRevision != state.Revision || released) groupRecyclable = null;
+        groupSourceRevision = state.Revision;
         if (!groupDragging && ((Vector2)Input.mousePosition - pressed).sqrMagnitude >= DragThresholdSquared())
-        { groupDragging = true; owner.RoomAudio.Play(DragCue(command.Select(item => item.Item.Identifier), false)); }
+        {
+            groupDragging = true;
+            groupLeadIcon = Icon(command[0].Item);
+            owner.RoomAudio.Play(DragCue(command.Select(item => item.Item.Identifier), false));
+        }
         var intoBox = HitBox(panels, Input.mousePosition);
         var onRecycling = panels.HitRecycling(Input.mousePosition);
-        var intoRecycling = onRecycling && command.All(item => BatchRecyclingAdapter.Eligible(item.Item));
+        var intoRecycling = onRecycling && (groupRecyclable ??= command.All(item => BatchRecyclingAdapter.Eligible(item.Item)));
         var point = panels.HitWindow(Input.mousePosition) ? null : GridPoint(Input.mousePosition);
         var dx = point.HasValue ? Mathf.RoundToInt((point.Value.x-groupPoint.x)/Cell) : 0;
         var dy = point.HasValue ? Mathf.RoundToInt((point.Value.y-groupPoint.y)/Cell) : 0;
@@ -340,44 +409,30 @@ internal sealed partial class WorkroomInventoryUi
             RectTransformUtility.ScreenPointToLocalPointInRectangle(parent, Input.mousePosition, CanvasCamera, out var mouse);
             // Preview follows the pointer continuously; dx/dy snap only the
             // placement check and the final committed formation to the grid.
-            var root = UiElements.Rect(groupGhostRoot);
-            root.anchorMin = root.anchorMax = new Vector2(.5f,.5f); root.pivot = new Vector2(0,1);
-            root.anchoredPosition = mouse;
-            foreach (var pair in groupIcons) pair.Value.Root.SetActive(groupIds.Contains(pair.Key));
-            foreach (var item in command)
-            {
-                if (!groupIcons.TryGetValue(item.Id, out var preview))
-                {
-                    var outer = UiElements.New(item.Id, groupGhostRoot.transform);
-                    var inner = UiElements.Image(outer.transform, "Icon", color, false);
-                    inner.preserveAspect = true; inner.sprite = Icon(item.Item);
-                    preview = new GroupView { Root = outer, Icon = inner }; groupIcons.Add(item.Id, preview);
-                }
-                var image = preview.Icon;
-                image.color = color; preview.Root.SetActive(true);
-                var size = new Vector2(item.Item.Footprint.Width*Cell*scale, item.Item.Footprint.Height*Cell*scale);
-                UiElements.Place(preview.Root, (item.X*Cell-groupPoint.x)*scale,
-                    (item.Y*Cell-groupPoint.y)*scale, size.x, size.y);
-                WorkroomItemSprite.Pose(image, item.Item.Orientation, item.Item.Flipped, size);
-            }
             var panelPreview = panels.PreviewOpen && !point.HasValue;
-            groupGhostRoot.transform.SetAsLastSibling(); groupGhostRoot.SetActive(!panelPreview);
+            if (!panelPreview)
+            {
+                UiElements.Rect(groupGhostRoot).anchoredPosition = mouse;
+                UpdateGroupIcons(command, scale, color);
+                if (groupGhostRoot.transform.GetSiblingIndex() != parent.childCount - 1)
+                    groupGhostRoot.transform.SetAsLastSibling();
+            }
+            if (groupGhostRoot.activeSelf == panelPreview) groupGhostRoot.SetActive(!panelPreview);
             // Keep the complete formation visible over the uncovered room grid.
             // Only use the panel's higher preview while outside that grid.
             if (panelPreview)
             {
-                var first = command[0]; var image = groupIcons[first.Id].Icon;
+                var first = command[0];
                 var size = new Vector2(first.Item.Footprint.Width*Cell*scale, first.Item.Footprint.Height*Cell*scale);
                 var position = mouse + new Vector2((first.X*Cell-groupPoint.x)*scale, -(first.Y*Cell-groupPoint.y)*scale);
-                panels.RoomPreview(image.sprite, position, size, color, first.Item.Orientation, first.Item.Flipped, true);
+                panels.RoomPreview(groupLeadIcon!, position, size, color, first.Item.Orientation, first.Item.Flipped, true);
             }
-            else panels.RoomPreview(null!, Vector2.zero, Vector2.zero, Color.clear, 0, false, false);
         }
-        if (Input.GetMouseButtonUp(0))
+        if (released)
         {
             var generation = epoch; var move = groupDragging;
             ReleaseGroup();
-            panels.RoomPreview(null!, Vector2.zero, Vector2.zero, Color.clear, 0, false, false);
+            panels.ClearRoomPreview();
             if (!move)
             {
                 if (hovered != null && selected.Contains(hovered.Id)) Click(hovered.Id, generation, panels);
@@ -459,13 +514,11 @@ internal sealed partial class WorkroomInventoryUi
                 Mathf.Clamp(point.Value.y, 0, WorkroomStorageState.Rows*Cell));
             var min = Vector2.Min(bandStart, last); var max = Vector2.Max(bandStart, last);
             var area = Rect.MinMaxRect(min.x, min.y, max.x, max.y);
-            var next = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var item in owner.Storage.State.RoomItems)
-                if (BandOverlaps(item, area)) next.Add(item.Id);
-            if (!selected.SetEquals(next))
-            { selected.Clear(); selected.UnionWith(next); selectionVersion++; }
-            UiElements.Place(bandRoot, min.x, min.y, max.x-min.x, max.y-min.y);
-            bandRoot.transform.SetAsLastSibling(); bandRoot.SetActive(true); PaintSelection();
+            if (UpdateBandSelection(area))
+            {
+                UiElements.Place(bandRoot, min.x, min.y, max.x-min.x, max.y-min.y);
+                bandRoot.transform.SetAsLastSibling(); bandRoot.SetActive(true); PaintSelection();
+            }
         }
         if (Input.GetMouseButtonUp(0))
         {
@@ -474,6 +527,20 @@ internal sealed partial class WorkroomInventoryUi
             PaintSelection(); return;
         }
         if (!Input.GetMouseButton(0)) Cancel();
+    }
+
+    private bool UpdateBandSelection(Rect area)
+    {
+        var state = owner.Storage.State;
+        if (bandRevision == state.Revision && bandArea.Equals(area)) return false;
+        bandMatches.Clear();
+        foreach (var item in state.RoomItems)
+            if (BandOverlaps(item, area)) bandMatches.Add(item.Id);
+        if (!selected.SetEquals(bandMatches))
+        { selected.Clear(); selected.UnionWith(bandMatches); selectionVersion++; }
+        bandArea = area;
+        bandRevision = state.Revision;
+        return true;
     }
 
     private static bool BandOverlaps(WorkroomStorageState.Record item, Rect area)
@@ -488,9 +555,12 @@ internal sealed partial class WorkroomInventoryUi
 
     private void PruneSelection()
     {
-        if (selectionEpoch != owner.Storage.State.Epoch)
-        { selected.Clear(); selectionEpoch = owner.Storage.State.Epoch; selectionVersion++; }
-        if (selected.RemoveWhere(id => owner.Storage.State.Find(id)?.Place != "room") > 0) selectionVersion++;
+        var state = owner.Storage.State;
+        if (selectionEpoch != state.Epoch)
+        { selected.Clear(); selectionEpoch = state.Epoch; selectionVersion++; }
+        else if (prunedRevision == state.Revision) return;
+        if (selected.Count > 0 && selected.RemoveWhere(id => owner.Storage.State.Find(id)?.Place != "room") > 0) selectionVersion++;
+        prunedRevision = state.Revision;
     }
 
     internal void ClearSelection(long generation)
@@ -572,6 +642,8 @@ internal sealed partial class WorkroomInventoryUi
     {
         try
         {
+            // Old collection snapshots can retain the artwork of their pre-repair variant.
+            if (CollectionCatalog.Find(item.Identifier) != null) return ItemSprites.Get(item.Identifier);
             if (ItemSprites.IsSpriteKey(item.Sprite)) return ItemSprites.Get(item.Sprite);
             var render = RenderHandler.current;
             if (render == null) return null;
@@ -610,12 +682,15 @@ internal sealed partial class WorkroomInventoryUi
     private void ResetHold()
     {
         held = null; heldShape = null; dragging = false;
-        heldOrientation = 0; pressed = offset = Vector2.zero;
+        heldOrientation = 0; pressed = Vector2.zero; grip = default;
         matPreviewId = null; matPreviewRevision = -1;
     }
 
     private void ResetGroup()
-    { groupHeld = null; groupIds.Clear(); groupDragging = false; groupPoint = Vector2.zero; groupPreviewRevision = -1; }
+    {
+        groupHeld = null; groupDragging = false; groupPoint = Vector2.zero;
+        groupRecyclable = null; groupIconScale = null; groupLeadIcon = null; groupSourceRevision = groupPreviewRevision = -1;
+    }
 
     private void ReleaseGroup()
     { ResetGroup(); OwnedUiCleanup.Deactivate(groupGhostRoot); }
@@ -646,9 +721,15 @@ internal sealed partial class WorkroomInventoryUi
             now >= clickedAt && now-clickedAt <= threshold &&
             ((Vector2)Input.mousePosition-clickedPosition).sqrMagnitude <= 16)
         {
+            var firstClickEpoch = clickEpoch;
             ResetClicks(); information.Clear();
             var record = owner.Storage.State.Find(id);
-            if (record?.Item.Identifier == ProductionMaterialCrate.Id) ProductionMaterialCrate.Open(owner, id);
+            if (record?.Item.Identifier == PortableLaptop.Id && record.Place == "room") owner.RequestLaptop();
+            else if (record?.Item.Identifier == GalleryCatalog.BoxId)
+            {
+                if (GalleryContent.Enabled) GalleryUnboxing.Open(owner, id, firstClickEpoch);
+            }
+            else if (record?.Item.Identifier == ProductionMaterialCrate.Id) ProductionMaterialCrate.Open(owner, id);
             else if (record != null && BatchServiceWorkroomHost.IsMachine(record.Item.Identifier))
                 BatchServiceWorkroomHost.Open(owner, id);
             else if (!BatchServiceWorkroomHost.TryInstallActive(owner, id)) panels.QuickStage(id, generation);
@@ -659,7 +740,7 @@ internal sealed partial class WorkroomInventoryUi
         clickedAt = now; clickedPosition = Input.mousePosition;
     }
 
-    internal void EnsureOverlay() => information.EnsureOverlay();
+    internal void EnsureOverlay(LetterboxCanvasBatch? batch = null) => information.EnsureOverlay(batch);
     internal void Dispose()
     {
         // The room canvas owns the visuals. Release gestures and cached wrappers

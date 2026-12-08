@@ -226,7 +226,7 @@ internal static class AssemblerTrading
         else if (!allowed && item.IsTag(AssemblerClients.PurchaseTag)) item.DisableTag(AssemblerClients.PurchaseTag, false);
     }
 
-    private static string? CasePurchaseRefusalReason(GameItem item, string? label,
+    internal static string? CasePurchaseRefusalReason(GameItem item, string? label,
         IReadOnlyList<CaseEconomy.PartRecord> parts, bool allowBottleneck = false)
     {
         var high = false; var broken = false;

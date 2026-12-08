@@ -38,27 +38,43 @@ internal static partial class WorkroomMachineAssembly
         return fields.TryGetValue("valueEnabled", out var active) && active.Type == JTokenType.Boolean && active.BoolValue();
     }
     internal static bool Bare(WorkroomItemCodec.Snapshot item) => item.Nodes[0].Machine == null && item.Nodes[0].SlotItems.Count == 0 && !Sealed(item);
-    internal static bool Matches(string kind, WorkroomItemCodec.Snapshot item)
+    internal static bool Matches(string kind, WorkroomItemCodec.Snapshot item) =>
+        MatchesPart(kind, item, ComponentCatalog.Find(item.Identifier)?.Owner.Tag);
+
+    private static bool MatchesPart(string kind, WorkroomItemCodec.Snapshot item, string? componentTag)
     {
         if (CollectionCatalog.Find(item.Identifier) != null)
             return kind == "gpu" && CollectionHardwareProfiles.CanInstall(item.Identifier, kind, Motherboard) &&
                 !ItemSnapshotFacts.SnapshotBroken(item) && WorkroomItemCodec.IsUnassembledSingle(item);
-        var spec = ComponentCatalog.Find(item.Identifier);
-        if (spec == null || item.Count != 1 || item.Nodes.Count != 1 || item.Nodes[0].Identifier != item.Identifier) return false;
+        if (componentTag == null || item.Count != 1 || item.Nodes.Count != 1 || item.Nodes[0].Identifier != item.Identifier) return false;
         var tag = TypeTag(kind);
-        return spec.Owner.Tag == tag &&
+        return componentTag == tag &&
             item.Nodes[0].SlotItems.Count == 0 && (kind == Motherboard || item.Nodes[0].Machine == null);
     }
+    internal static bool WrongPlatform(WorkroomItemCodec.Snapshot? board, WorkroomItemCodec.Snapshot item) =>
+        ComponentCatalog.AmdEnabled && board != null && ComponentCatalog.Find(board.Identifier) is { Owner.Tag: ComponentCatalog.MotherboardTag } boardSpec &&
+        ComponentCatalog.Find(item.Identifier) is { Owner.Tag: ComponentCatalog.CpuTag } cpu &&
+        !ComponentCatalog.Compatible(boardSpec.Model, cpu.Model);
+
     internal static string TypeTag(string kind) => kind switch { "cpu" => ComponentCatalog.CpuTag, "cooler" => ComponentCatalog.CoolerTag, "gpu" => ComponentCatalog.GpuTag,
         "ram" => ComponentCatalog.RamTag, "motherboard" => ComponentCatalog.MotherboardTag, "psu" => ComponentCatalog.PsuTag,
         "fan" => ComponentCatalog.FanTag, "ssd" => ComponentCatalog.HddTag, _ => "" };
     internal static bool Accepts(string slot, WorkroomItemCodec.Snapshot item)
         => Accepts(slot, item, (WorkroomDriver.Current?.Storage ?? throw new InvalidOperationException("库存拥有者尚未接入。")).State.FindSlot);
+    internal static readonly string CpuSlot = MachineLayout.Slot(Motherboard, "cpu");
+    internal static string CpuSlotRefusal(WorkroomItemCodec.Snapshot item, Func<string, WorkroomStorageState.Record?> find)
+    {
+        if (!Matches("cpu", item) || find(MainSlot(Motherboard))?.Item is not { } board || !IsBody(Motherboard, board) || !Bare(board))
+            return "incompatible";
+        if (WrongPlatform(board, item)) return "platform_mismatch";
+        return find(CpuSlot) == null ? "" : "incompatible";
+    }
     internal static bool Accepts(string slot, WorkroomItemCodec.Snapshot item, Func<string, WorkroomStorageState.Record?> find)
     {
+        if (slot == CpuSlot) return CpuSlotRefusal(item, find).Length == 0;
         var family = FamilyOfSlot(slot); if (family == null || find(slot) != null) return false;
         if (slot == MainSlot(family)) return IsBody(family, item) && !Slots(family).Any(s => find(s) != null);
-        if (find(MainSlot(family))?.Item is not { } body || !Bare(body)) return false;
+        if (find(MainSlot(family))?.Item is not { } body || !IsBody(family, body) || !Bare(body)) return false;
         return Kinds(family).Any(kind => Matches(kind, item) && Enumerable.Range(0, Count(family, kind, ComponentCatalog.Find(body.Identifier)!.Tier)).Any(i => slot == Slot(family, kind, i)));
     }
     internal static void ValidateSlots(List<WorkroomStorageState.Record> records)
@@ -68,11 +84,16 @@ internal static partial class WorkroomMachineAssembly
         {
             var family = FamilyOfSlot(record.Slot) ?? throw new InvalidOperationException("机器槽位无效。");
             var body = staged.FirstOrDefault(r => r.Slot == MainSlot(family));
-            if (body == null || !IsBody(family, body.Item)) throw new InvalidOperationException("机器缺少对应本体。");
+            if (body == null || body.Item.Count != 1 || body.Item.Nodes.Count != 1 || body.Item.Nodes[0].Identifier != body.Item.Identifier ||
+                ComponentCatalog.FindSaved(body.Item.Identifier) is not { } bodySpec ||
+                bodySpec.Owner.Tag != (family == Motherboard ? ComponentCatalog.MotherboardTag : ComponentCatalog.CaseTag))
+                throw new InvalidOperationException("机器缺少对应本体。");
             if (record == body) continue;
-            var tier = ComponentCatalog.Find(body.Item.Identifier)!.Tier;
-            if (!Bare(body.Item) || !Kinds(family).Any(kind => Matches(kind, record.Item) &&
-                Enumerable.Range(0, Count(family, kind, tier)).Any(i => record.Slot == Slot(family, kind, i))))
+            var part = ComponentCatalog.FindSaved(record.Item.Identifier);
+            var wrongPlatform = record.Slot == CpuSlot && body.Item.Identifier.StartsWith(ComponentCatalog.AmdBoardPrefix, StringComparison.Ordinal) !=
+                record.Item.Identifier.StartsWith(ComponentCatalog.AmdCpuPrefix, StringComparison.Ordinal);
+            if (wrongPlatform || !Bare(body.Item) || !Kinds(family).Any(kind => MatchesPart(kind, record.Item, part?.Owner.Tag) &&
+                Enumerable.Range(0, Count(family, kind, bodySpec.Tier)).Any(i => record.Slot == Slot(family, kind, i))))
                 throw new InvalidOperationException("机器安装件与本体槽位不符。");
         }
     }

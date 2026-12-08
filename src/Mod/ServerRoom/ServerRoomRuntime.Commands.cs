@@ -64,7 +64,7 @@ internal sealed partial class ServerRoomRuntime
         var fact = adapter.Machine(source, id);
         var next = adapter.Storage.Items.ToList();
         if (!WorkroomComponentParts.ConsumeMaterial(next, "common_electronic", ServerRoomEconomy.MaintenanceMaterials(fact.Tier)))
-        { LastFailure = new InvalidOperationException("工作间和储物箱内的电子零件不足。"); return null; }
+        { LastFailure = new InvalidOperationException(LanguageText.Get("serverroom.maintenance.missing_electronics")); return null; }
         return new PreparedChange(ServerRoomEconomy.PrepareMaintenance(source, id), next);
     }, true);
     internal bool TryLeaseQuote(string id, int days, out ServerRoomEconomy.LeaseQuote? quote, out string refusal)
@@ -98,7 +98,13 @@ internal sealed partial class ServerRoomRuntime
     {
         quote = null!;
         return document != null && CanTradeToday(document) && TryRead(source =>
-            ServerRoomTradeMath.Preview(source, ServerRoomMarket.CoinIndex(coin), units, buy, Benefits, adapter.PresentationRevision), out quote);
+        {
+            var index = ServerRoomMarket.CoinIndex(coin);
+            var benefits = Benefits;
+            var estimate = ServerRoomTradeProtocol.Estimate(source.Market.Prices[index], ServerRoomTradeMath.Depth(index),
+                units, buy, source.Coins[index].DailyNetMicro, ServerRoomTradeMath.FeeRate(benefits));
+            return new ServerRoomTradeMath.TradeQuote(source, index, units, buy, estimate, benefits, adapter.PresentationRevision);
+        }, out quote);
     }
     internal bool TradeConfirmed(string coin, long units, bool buy, int expectedDay, decimal expectedPrice,
         long expectedRevision, long expectedNet, long expectedCollectionRevision,

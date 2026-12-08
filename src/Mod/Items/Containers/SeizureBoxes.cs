@@ -17,7 +17,9 @@ internal static class SeizureBoxes
     internal const int LargePrice = SeizureBoxRules.LargePrice;
     internal const int SmallPrice = SeizureBoxRules.SmallPrice;
     private const int RandomPlanAttempts = 3;
-    private static readonly SeizureBoxRules.Catalog catalog = CreateCatalog();
+    private static SeizureBoxRules.Catalog? catalog;
+    internal static SeizureBoxRules.Catalog Catalog => catalog ??= CreateCatalog();
+    internal static void SetCatalog(SeizureBoxRules.Catalog? value) => catalog = value;
 
     private sealed class NativePlacementException : InvalidOperationException
     {
@@ -88,13 +90,19 @@ internal static class SeizureBoxes
         return SeizureBoxRules.CreateRandom(store.runID, store.saveSlotId, StoreStation.GetDayCounter(), large);
     }
 
-    private static SeizureBoxRules.Catalog CreateCatalog()
+    internal static SeizureBoxRules.Catalog CreateCatalog()
     {
         var whole = ComponentCatalog.All.Where(type =>
             type.Tag != ComponentCatalog.CaseTag && type.Tag != ComponentCatalog.MotherboardTag)
             .Select(type => new SeizureBoxRules.WholeType(type.Stem, type.Width, type.Height,
                 Enumerable.Range(1, ComponentCatalog.TierCount)
-                    .Select(tier => checked((int)ComponentCatalog.ValueFor(type, tier, false))).ToArray())).ToArray();
+                    .SelectMany(tier =>
+                    {
+                        var candidates = ComponentCatalog.ModelsFor(type, tier);
+                        var total = candidates.Sum(model => model.SupplyWeight);
+                        return candidates.Select(model => new SeizureBoxRules.WholeModel(model.IntactId,
+                            tier, checked((int)model.Value(false)), (double)model.SupplyWeight / total));
+                    }).ToArray())).ToArray();
         return new SeizureBoxRules.Catalog(whole, BuildLeafChoices(true), BuildLeafChoices(false));
     }
 
@@ -110,6 +118,19 @@ internal static class SeizureBoxes
                 {
                     var tierWeight = SeizureBoxRules.TierWeight(large, tier);
                     if (tierWeight == 0) continue;
+                    var weight = tierWeight / (100.0 * families.Count * kinds.Length * 2);
+                    if (family.Key == "gpu" && kind == "core")
+                    {
+                        var type = ComponentCatalog.All.Single(owner => owner.Tag == ComponentCatalog.GpuTag);
+                        var candidates = ComponentCatalog.ModelsFor(type, tier);
+                        var total = candidates.Sum(model => model.SupplyWeight);
+                        foreach (var model in candidates)
+                        {
+                            var gpu = model.Gpu!;
+                            AddPair(gpu.CoreId, checked((int)gpu.CoreValue), weight * model.SupplyWeight / total);
+                        }
+                        continue;
+                    }
                     var definition = WorkroomComponentTemplates.DefaultPart(family, kind, tier);
                     var intactId = WorkroomComponentTemplates.ItemId(definition, false);
                     // The damaged variant adds "_broken" to the same mapped ID.
@@ -117,11 +138,14 @@ internal static class SeizureBoxes
                         intactId.EndsWith("_t2", StringComparison.Ordinal)) continue;
                     var intact = checked((int)(definition.FixedValue ??
                         throw new InvalidOperationException("拆机子件缺少固定价值。")));
-                    var weight = tierWeight / (100.0 * families.Count * kinds.Length * 2);
-                    choices.Add(new SeizureBoxRules.LeafChoice(intactId, false, intact, weight));
-                    choices.Add(new SeizureBoxRules.LeafChoice(WorkroomComponentTemplates.ItemId(definition, true), true,
-                        checked((int)WorkroomComponentParts.BrokenValue(intact)), weight));
+                    AddPair(intactId, intact, weight);
                 }
+        }
+        void AddPair(string id, int value, double weight)
+        {
+            choices.Add(new SeizureBoxRules.LeafChoice(id, false, value, weight));
+            choices.Add(new SeizureBoxRules.LeafChoice(id + "_broken", true,
+                checked((int)WorkroomComponentParts.BrokenValue(value)), weight));
         }
         var totalWeight = choices.Sum(choice => choice.Weight);
         return choices.Select(choice => choice with { Weight = choice.Weight / totalWeight }).ToArray();
@@ -154,7 +178,7 @@ internal static class SeizureBoxes
         Exception? lastFailure = null;
         for (var attempt = 0; attempt < RandomPlanAttempts; attempt++)
         {
-            var plan = SeizureBoxRules.PlanBox(rng, large, catalog);
+            var plan = SeizureBoxRules.PlanBox(rng, large, Catalog);
             if (plan == null)
             {
                 lastFailure = new InvalidOperationException("江白箱子随机计划未形成合规内容。");
@@ -166,9 +190,7 @@ internal static class SeizureBoxes
             {
                 foreach (var whole in plan.Whole)
                 {
-                    var id = "pcrepair." + whole.Type.Stem + "_t" + whole.Tier;
-                    Place(inventory, ItemSetup.CreateNew(id), placed, rng,
-                        whole.Type.Values[whole.Tier - 1]);
+                    Place(inventory, ItemSetup.CreateNew(whole.Model.Identifier), placed, rng, whole.Model.Value);
                 }
                 foreach (var leaf in plan.Leaves)
                     Place(inventory, ItemSetup.CreateNew(leaf.Identifier),

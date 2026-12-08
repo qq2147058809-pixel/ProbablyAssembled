@@ -39,7 +39,7 @@ internal static class CollectionSaveAdmission
             var native = new Dictionary<string, Physical>(StringComparer.Ordinal);
             foreach (var root in WorkroomStorage.OwnedRoots())
             {
-                if (!CollectionProtection.Contains(root)) continue;
+                if (!CollectionProtection.ContainsFirstHall(root)) continue;
                 var snapshot = WorkroomItemCodec.Capture(root, out var liveNodes);
                 if (snapshot.Nodes.Count != liveNodes.Count)
                     throw new InvalidOperationException("收藏原生图与实体映射不完整。");

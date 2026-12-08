@@ -20,7 +20,7 @@ internal sealed partial class ProductionSupplyRuntime
     internal string Error { get; private set; } = "";
     internal ProductionSupplyRuntime(WorkroomDriver driver) { this.driver = driver; }
     internal bool Pending => executing || purchaseCall != null;
-    internal bool Ready => Current && document != null && Error.Length == 0;
+    internal bool Ready => Current && document != null;
     internal ProductionSupplyRules.Document? CurrentOrders => Ready ? document : null;
     private bool Current => context != null && ReferenceEquals(WorkroomDriver.Current, driver) && driver.Enabled &&
         ReferenceEquals(NativeGameAccess.ExistingStore, context.Owner) && context.Owner.runID == context.Run && context.Owner.saveSlotId == context.Slot &&
@@ -57,27 +57,44 @@ internal sealed partial class ProductionSupplyRuntime
         context.Owner.modData[ProductionSupplyCodec.SaveKey] = encoded;
         raw = encoded; document = next;
     }
-    internal bool Place(string itemId, int count, long revision, out string reason)
+    internal bool Place(string itemId, int count, long revision, out string reason) =>
+        PlaceWithDueDay(itemId, count, revision, out reason, out _);
+
+    internal bool PlaceWithDueDay(string itemId, int count, long revision, out string reason, out int dueDay)
     {
+        dueDay = -1;
         reason = "unavailable";
         if (!Ready || Pending || document!.Revision != revision || !WorkroomNativeContext.InventoryTransferAllowed()) return false;
         Require();
         var day = Today;
         reason = ProductionSupplyRules.CanOrder(document, itemId, count, day);
         if (reason.Length > 0) return false;
-        Commit(ProductionSupplyRules.Place(document, itemId, count, day, Guid.NewGuid().ToString("N")));
+        var next = ProductionSupplyRules.Place(document, itemId, count, day, Guid.NewGuid().ToString("N"));
+        Commit(next);
+        dueDay = next.Orders[next.Orders.Count - 1].DueDay;
         return true;
     }
 
-    internal bool PlaceBasket(ProductionSupplyChannel channel, IReadOnlyDictionary<string, int> quantities, long revision, out string reason)
+    internal bool PlaceBasket(ProductionSupplyChannel channel, IReadOnlyDictionary<string, int> quantities, long revision, out string reason) =>
+        PlaceBasketWithDueDay(channel, quantities, revision, out reason, out _);
+
+    internal bool PlaceBasketWithDueDay(ProductionSupplyChannel channel, IReadOnlyDictionary<string, int> quantities, long revision, out string reason, out int dueDay)
     {
+        dueDay = -1;
         reason = "unavailable";
         if (!Ready || Pending || document!.Revision != revision || !WorkroomNativeContext.InventoryTransferAllowed()) return false;
         Require();
         var day = Today;
-        reason = ProductionSupplyRules.CanPlaceBasket(document, channel, quantities, day);
+        var early = channel == ProductionSupplyChannel.Dies && day < ProductionSupplyRules.BasketOpeningDay;
+        reason = early ? ProductionSupplyRules.CanPlaceCpuOrder(document, quantities, day) :
+            ProductionSupplyRules.CanPlaceBasket(document, channel, quantities, day);
         if (reason.Length > 0) return false;
-        Commit(ProductionSupplyRules.PlaceBasket(document, channel, quantities, day, Guid.NewGuid().ToString("N")));
+        var id = Guid.NewGuid().ToString("N");
+        var first = document.Orders.Count;
+        var next = early ? ProductionSupplyRules.PlaceCpuOrder(document, quantities, day, id) :
+            ProductionSupplyRules.PlaceBasket(document, channel, quantities, day, id);
+        Commit(next);
+        dueDay = next.Orders[first].DueDay;
         return true;
     }
 
@@ -111,7 +128,7 @@ internal sealed partial class ProductionSupplyRuntime
         ProductionSupplyVisitors.IsSupplier(client) && client.IsTag(OrderPrefix + order.Id) && client.IsTag(VisitPrefix + order.VisitId);
     internal bool HasUnpostedStock(StoreClient visitor) =>
         Ready && context!.Owner.isClientArrived && ReferenceEquals(Visitor, visitor) &&
-        document!.Orders.Any(order => !order.Posted && Matches(visitor, order));
+        document!.Orders.Any(order => !order.Posted && ProductionCatalog.SupplyAvailable(order.ItemId) && Matches(visitor, order));
 
     internal void CounterChanged(GameInventory inventory)
     {
@@ -135,16 +152,16 @@ internal sealed partial class ProductionSupplyRuntime
             var arrived = visitor != null && store.isClientArrived;
             var refilled = false;
             var fullVisit = "";
-            foreach (var order in document!.Orders.ToArray())
+            foreach (var order in document!.Orders.Where(order => ProductionCatalog.SupplyAvailable(order.ItemId)).ToArray())
             {
                 if (arrived && Matches(visitor!, order))
                 {
                     if (order.ArrivedDay < 0) Commit(ProductionSupplyRules.Arrive(document, order.Id, order.VisitId, Today));
                     if (!order.Posted && !driver.NpcCommerce.Pending)
                     {
-                        if (Stock(visitor!, document!.Orders.Single(item => item.Id == order.Id)))
-                            refilled = true;
-                        else fullVisit = order.VisitId;
+                        var stocked = Stock(visitor!, document!.Orders.Single(item => item.Id == order.Id));
+                        if (stocked == true) refilled = true;
+                        else if (stocked == false) fullVisit = order.VisitId;
                     }
                 }
                 else if (order.ArrivedDay >= 0 && !Live(order) && !driver.NpcCommerce.Pending &&
@@ -166,7 +183,7 @@ internal sealed partial class ProductionSupplyRuntime
                 NegociationUIManager.Instance.RefreshUI();
             }
             if (openedDay != Today || (!opening && store.storeState != PlayerStore.StoreState.OPEN) || Queue == null) return;
-            var due = document!.Orders.Where(order => order.ArrivedDay < 0 && order.DueDay <= Today && !Live(order));
+            var due = document!.Orders.Where(order => order.ArrivedDay < 0 && order.DueDay <= Today && ProductionCatalog.SupplyAvailable(order.ItemId) && !Live(order));
             var batches = due.GroupBy(order => (
                 Basket: order.BasketId.Length > 0 ? order.BasketId : order.Id,
                 Channel: ProductionCatalog.Supply(order.ItemId).Channel)).ToArray();
@@ -191,8 +208,16 @@ internal sealed partial class ProductionSupplyRuntime
             if (order.VisitId.Length == 0) Commit(ProductionSupplyRules.Dispatch(document!, order.Id, visit));
         }
         BindDialogue(visitor, orders);
-        context!.Owner.storeClientManager.AddNextClient(visitor);
-        if (!Current) throw new InvalidOperationException("供应排队期间会话变化。");
+        var binding = context!;
+        try { binding.Owner.storeClientManager.AddNextClient(visitor); }
+        catch (Exception failure) when (ReferenceEquals(binding, context) && Current)
+        {
+            // The original visit ID was published first. Live() observes any insertion
+            // that took effect before a native callback threw.
+            Fault(failure);
+            return;
+        }
+        if (!ReferenceEquals(binding, context) || !Current) throw new InvalidOperationException("供应排队期间会话变化。");
     }
     private void RestoreDialogues()
     {
@@ -204,7 +229,7 @@ internal sealed partial class ProductionSupplyRuntime
         foreach (var client in clients.Where(ProductionSupplyVisitors.IsSupplier))
         {
             if (client.isIntroduced || configuredVisitors.Contains(client)) continue;
-            var orders = document.Orders.Where(value => Matches(client, value)).ToArray();
+            var orders = document.Orders.Where(value => ProductionCatalog.SupplyAvailable(value.ItemId) && Matches(client, value)).ToArray();
             if (orders.Length > 0) BindDialogue(client, orders);
         }
     }
@@ -213,12 +238,13 @@ internal sealed partial class ProductionSupplyRuntime
         ProductionSupplyVisitors.Configure(visitor, orders);
         configuredVisitors.Add(visitor);
     }
-    private bool Stock(StoreClient visitor, ProductionSupplyRules.Order order)
+    private bool? Stock(StoreClient visitor, ProductionSupplyRules.Order order)
     {
+        var binding = context!;
+        var packed = !order.LooseStock;
+        var stockId = packed ? ProductionMaterialCrate.Id : order.ItemId;
         try
         {
-            var packed = !order.LooseStock;
-            var stockId = packed ? ProductionMaterialCrate.Id : order.ItemId;
             driver.NpcCommerce.Stock(context!.Owner, visitor, StockTag, "PRODUCTION_SUPPLY_" + order.Id,
                 () => new List<string> { stockId }, 1, 1, id => id == stockId,
                 item => { if (packed) ProductionMaterialCrate.Pack(item, order);
@@ -233,6 +259,18 @@ internal sealed partial class ProductionSupplyRuntime
             // can still be offered after a sale or a counter rearrangement.
             return false;
         }
+        catch (Exception failure) when (ReferenceEquals(binding, context) && Current)
+        {
+            // A failed native insertion may already be visible. Keep that original
+            // purchasable. Otherwise end only this row and never create a replacement.
+            Require();
+            var offered = driver.NpcCommerce.Probe(item => item.IsTag(StockTag) && item.IsTag(OrderPrefix + order.Id));
+            Commit(offered == NpcStockState.Present ? ProductionSupplyRules.MarkPosted(document!, order.Id) :
+                ProductionSupplyRules.Depart(document!, order.Id));
+            Fault(failure);
+            return offered == NpcStockState.Present ? true : null;
+        }
+        if (!ReferenceEquals(binding, context)) throw new InvalidOperationException("供应摆货期间会话变化。");
         Require();
         Commit(ProductionSupplyRules.MarkPosted(document!, order.Id));
         return true;

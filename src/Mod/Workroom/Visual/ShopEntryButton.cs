@@ -13,6 +13,7 @@ internal sealed class ShopEntryButton
 {
     private readonly WorkroomUiContext context;
     private readonly RectTransform rect, reference;
+    private readonly GraphicRaycaster raycaster;
     private readonly Vector2 relativeSize;
     private Vector2 position, referenceSize;
     private readonly Vector2 initialPosition;
@@ -49,6 +50,7 @@ internal sealed class ShopEntryButton
         element.image.type = Image.Type.Simple;
         element.image.preserveAspect = true;
         rect = UiElements.Rect(root);
+        raycaster = root.GetComponentInParent<GraphicRaycaster>(true);
         var center = new Vector2(.5f, .5f);
         if (rect.anchorMin != center) rect.anchorMin = center;
         if (rect.anchorMax != center) rect.anchorMax = center;
@@ -108,7 +110,7 @@ internal sealed class ShopEntryButton
         if (dragging) position = ReadPosition(referenceSize);
         if (!dragging && Current && (placementPending || !ReferenceEquals(checkedSession, context.Owner.SaveSession.SessionToken)))
         {
-            if (CheckPlacement()) positions.Save(id, position);
+            FinishPlacement(dragged: false);
         }
     }
 
@@ -160,9 +162,14 @@ internal sealed class ShopEntryButton
         Clamp();
         position = ReadPosition(referenceSize);
         placementPending = true;
-        CheckPlacement();
+        FinishPlacement(dragged: true);
+    }
+
+    private void FinishPlacement(bool dragged)
+    {
+        if (!CheckPlacement() && !dragged) return;
         try { positions.Save(id, position); }
-        catch (Exception error)
+        catch (System.IO.IOException error)
         {
             Core.Log?.Warning("店铺入口位置暂未保存：" + error);
             OperationNotices.Feedback(() => OperationNotices.Show(LanguageText.Get("workroom.shop.position_save_failed")));
@@ -220,17 +227,11 @@ internal sealed class ShopEntryButton
     {
         if (pointerFrame == Time.frameCount) return;
         pointerFrame = Time.frameCount;
-        if (Input.GetMouseButtonDown(0) && Current && canActivate() && EventSystem.current != null)
+        if (Input.GetMouseButtonDown(0) && Current &&
+            RectTransformUtility.RectangleContainsScreenPoint(rect, Input.mousePosition, raycaster.eventCamera) && canActivate())
         {
-            var hits = new List<RaycastResult>();
-            EventSystem.current.RaycastAll(new PointerEventData(EventSystem.current) { position = Input.mousePosition }, hits);
-            foreach (var hit in hits)
-            {
-                if (!UiElements.Alive(hit.gameObject)) continue;
-                if (hit.gameObject.transform == Root.transform || hit.gameObject.transform.IsChildOf(Root.transform))
-                { pointerOwned = true; neutralFrames = 0; }
-                break;
-            }
+            var hit = UiPointer.Target();
+            if (hit != null && hit.transform.IsChildOf(rect)) { pointerOwned = true; neutralFrames = 0; }
         }
         if (!pointerOwned) return;
         var neutral = !Input.GetMouseButton(0) && !Input.GetMouseButtonDown(0) && !Input.GetMouseButtonUp(0);

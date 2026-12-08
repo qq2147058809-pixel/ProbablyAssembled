@@ -24,6 +24,8 @@ internal sealed class WorkroomComponentUi
         internal TextMeshProUGUI Hint = null!, Summary = null!, Status = null!;
         internal GameObject EmptyStrip = null!;
         internal GameObject Assemble = null!, Return = null!, AutoFill = null!;
+        internal int ShownTier = -1;
+        internal bool HasItems;
         internal long SummaryEpoch = -1, SummaryRevision = -1;
         internal string SummaryLocale = "";
         internal ComponentAssemblyRuntime.View? Preview;
@@ -39,6 +41,7 @@ internal sealed class WorkroomComponentUi
     private FamilyView? selectedFamily;
     private bool assemblyMode;
     private long workbenchEpoch = -1;
+    private (long Epoch, long Revision)? checkedFamily;
     private const float ProcessingWidth = 478, ProcessingHeight = 218;
     private readonly Dictionary<PartProcessingMode, GameObject> modeButtons = new();
     private PartProcessingMode mode;
@@ -50,15 +53,13 @@ internal sealed class WorkroomComponentUi
     private string splitLocale = "";
     private string displayText = "", displayStatus = "";
     private float previewOffset, previewHeight;
-    private readonly GameObject ghostRoot;
-    private readonly Image ghost;
+    internal WorkroomDragPreview Preview { get; }
     private long epoch, revision = -1, generation = -1;
     private IEnumerable<WorkroomAssemblyWindow> Windows => new[] { entry, disassemblyWindow }.Concat(families.Select(family => family.Window));
-    internal bool Open => Windows.Any(window => window.Open);
-    internal int TopIndex => Windows.Where(window => window.Open)
-        .Select(window => window.Root.transform.GetSiblingIndex()).DefaultIfEmpty(-1).Max();
-    internal bool Dragging => Windows.Any(window => window.Dragging);
-    private WorkroomAssemblyWindow? TopAt(Vector2 point) => WorkroomWindowTools.TopAt(Windows, point);
+    internal bool Open => activeWindow?.Open == true;
+    internal int TopIndex => Open ? activeWindow!.Root.transform.GetSiblingIndex() : -1;
+    internal bool Dragging => activeWindow?.Dragging == true;
+    internal WorkroomAssemblyWindow? TopAt(Vector2 point) => activeWindow?.Hit(point) == true ? activeWindow : null;
     internal int SiblingIndex(Vector2 point) => TopAt(point)?.Root.transform.GetSiblingIndex() ?? -1;
 
     internal static string FontText => string.Join("", new[] { "entry_title", "processing_title", "workbench_processing", "workbench_assembly", "entry_hint", "assembly_hint", "assembly_title",
@@ -142,8 +143,7 @@ internal sealed class WorkroomComponentUi
         UiElements.Place(execute, 188, 390, 250, 30); UiElements.Place(take, 444, 390, 248, 30);
         WorkroomPanelSkin.Style(execute, WorkroomPanelSkin.SkinStyle.Primary);
         disassemblyStatus = Result(disassemblyWindow.Root, font, 18, 318, 134, 66);
-        ghostRoot = UiElements.New("AssemblyDragPreview", canvas.transform); ghostRoot.SetActive(false);
-        ghost = UiElements.Image(ghostRoot.transform, "Icon", Color.white, false); ghost.preserveAspect = true;
+        Preview = new WorkroomDragPreview(canvas.transform, "AssemblyDragPreview", "Icon", true);
     }
 
     private FamilyView BuildFamily(Canvas canvas, Transform reference, TMP_FontAsset font, WorkroomComponentTemplates.Template template)
@@ -308,6 +308,7 @@ internal sealed class WorkroomComponentUi
     };
     private void InvalidateAssemblyViews(bool explicitOpen)
     {
+        checkedFamily = null;
         if (explicitOpen) assembly.OpenPreview(); else assembly.ResetPreviews();
         splitPreview = null; splitEpoch = splitRevision = -1; splitLocale = "";
         foreach (var family in families) { family.Preview = null; family.SummaryRevision = -1; }
@@ -372,30 +373,18 @@ internal sealed class WorkroomComponentUi
     }
     internal void CloseTop()
     {
-        var top = WorkroomWindowTools.TopOpen(Windows);
+        var top = Open ? activeWindow : null;
         if (top != null) Hide(top);
     }
     internal bool Hit(Vector2 point) => TopAt(point) != null;
-    internal string? HitSlot(Vector2 point)
-        => SlotAt(point)?.Target;
-    private WorkroomAssemblySlotUi? SlotAt(Vector2 point)
-    {
-        var top = TopAt(point);
-        return top == null ? null : slots.FirstOrDefault(slot => slot.Root.transform.parent.ReferenceKey() == top.Root.transform.ReferenceKey() && slot.Hit(point));
-    }
-    private WorkroomAssemblySlotUi? Compatible(WorkroomAssemblyWindow window, WorkroomItemCodec.Snapshot item) =>
-        slots.FirstOrDefault(slot => slot.Root.activeInHierarchy && slot.Root.transform.parent.ReferenceKey() == window.Root.transform.ReferenceKey() &&
-            slot.Enabled && uiState.At(slot.Slot) == null &&
-            Exposed(slot, window) && (slot.RouteBody ? placement.CanRouteBody(item) : WorkroomComponentAssembly.Accepts(slot.Target, item, uiState.Driver.Storage.State.FindSlot)));
-    internal string? ResolveBody(Vector2 point, WorkroomItemCodec.Snapshot item)
-    {
-        var top = TopAt(point);
-        return top != null && !Recycling.Open && top.HitBody(point)
-            ? Compatible(top, item)?.Target : null;
-    }
+    internal WorkroomAssemblySlotUi? SlotAt(WorkroomAssemblyWindow? top, Vector2 point) =>
+        top == null ? null : slots.FirstOrDefault(slot => slot.Root.transform.parent.ReferenceKey() == top.Root.transform.ReferenceKey() && slot.Hit(point));
+    internal IEnumerable<WorkroomAssemblySlotUi> ExposedSlots(WorkroomAssemblyWindow window) =>
+        slots.Where(slot => slot.Enabled && slot.Root.activeInHierarchy &&
+            slot.Root.transform.parent.ReferenceKey() == window.Root.transform.ReferenceKey() && Exposed(slot, window));
     internal WorkroomStorageState.Record? HoveredItem(Vector2 point)
     {
-        var slot = SlotAt(point);
+        var slot = SlotAt(TopAt(point), point);
         return slot == null ? null : uiState.At(slot.Slot);
     }
     private static Rect ScreenBounds(GameObject root) => WorkroomWindowTools.ScreenBounds(root);
@@ -418,11 +407,12 @@ internal sealed class WorkroomComponentUi
     {
         var record = placement.Storage.State.Find(id);
         if (record?.Place != "room" || generation != placement.Storage.State.Epoch) return false;
-        var top = Windows.Where(window => window.Open)
-            .OrderByDescending(window => window.Root.transform.GetSiblingIndex()).FirstOrDefault();
+        var top = Open ? activeWindow : null;
         if (top == null) return false;
         if (ReferenceEquals(top, disassemblyWindow) && Recycling.Open) return Recycling.Add(new[] { id }, generation);
-        var target = Compatible(top, record.Item);
+        var target = ExposedSlots(top).FirstOrDefault(slot => uiState.At(slot.Slot) == null &&
+            (slot.RouteBody ? placement.CanRouteBody(record) :
+            WorkroomComponentAssembly.Accepts(slot.Target, record.Item, uiState.Driver.Storage.State.FindSlot)));
         if (target == null)
         {
             uiState.Notice(audio, "quick_unavailable");
@@ -436,14 +426,17 @@ internal sealed class WorkroomComponentUi
     {
         if (!Open) return;
         epoch = placement.Storage.State.Epoch;
-        if (assemblyMode)
+        var inventoryVersion = (epoch, placement.Storage.State.Revision);
+        if (assemblyMode && checkedFamily != inventoryVersion)
         {
             var staged = families.FirstOrDefault(family => uiState.BoardTier(family.Template.Key) > 0);
             if (staged != null && !ReferenceEquals(staged, selectedFamily))
             { selectedFamily = staged; Activate(staged.Window); }
+            checkedFamily = inventoryVersion;
         }
-        var top = TopAt(Input.mousePosition);
-        foreach (var window in Windows) window.Update(allowPress && ReferenceEquals(window, top));
+        Vector2 point = Input.mousePosition;
+        var top = TopAt(point);
+        activeWindow!.Update(allowPress && ReferenceEquals(activeWindow, top));
         epoch = placement.Storage.State.Epoch;
         if (discardConfirmation != null && (!disassemblyWindow.Open || mode != PartProcessingMode.Discard ||
             !processing.IsDiscardPending(discardConfirmation))) CancelDiscard();
@@ -453,14 +446,11 @@ internal sealed class WorkroomComponentUi
             UiFonts.Require((text) + (text)); revision = placement.Storage.State.Revision; generation = epoch;
         }
         var enabled = uiState.Ready(epoch);
-        foreach (var pair in workbenchModes)
-        {
-            if (!pair.Key.Open) continue;
-            pair.Value.Processing.GetComponent<Button>().interactable = enabled;
-            pair.Value.Assembly.GetComponent<Button>().interactable = enabled;
-            WorkroomPanelSkin.Selected(pair.Value.Processing, !assemblyMode);
-            WorkroomPanelSkin.Selected(pair.Value.Assembly, assemblyMode);
-        }
+        var modes = workbenchModes[activeWindow];
+        modes.Processing.GetComponent<Button>().interactable = enabled;
+        modes.Assembly.GetComponent<Button>().interactable = enabled;
+        WorkroomPanelSkin.Selected(modes.Processing, !assemblyMode);
+        WorkroomPanelSkin.Selected(modes.Assembly, assemblyMode);
         foreach (var family in families)
         {
             var template = family.Template;
@@ -469,17 +459,19 @@ internal sealed class WorkroomComponentUi
             family.EmptyStrip.SetActive(tier == 0);
             family.Hint.gameObject.SetActive(tier > 0);
             family.Window.Picker.SetMissingEnabled(enabled && tier > 0);
-            foreach (var content in family.Content)
+            if (family.ShownTier != tier)
             {
-                content.Ui.Root.SetActive(true);
-                content.Ui.Enabled = tier > 0 && content.Index < template.Count(content.Kind, tier);
-                PlacePart(content.Ui, template.Key, content.Kind, content.Index);
+                foreach (var content in family.Content)
+                    content.Ui.Enabled = tier > 0 && content.Index < template.Count(content.Kind, tier);
+                family.ShownTier = tier;
+                uiState.SlotLayoutVersion++;
             }
             if (enabled && (family.Preview == null || family.SummaryEpoch != epoch || family.SummaryRevision != placement.Storage.State.Revision ||
                 family.SummaryLocale != LanguageText.LocaleCode))
             {
                 var snapshot = assembly.PreviewAssembly(template.Key, epoch);
                 family.Preview = snapshot;
+                family.HasItems = WorkroomComponentAssembly.Slots(template).Any(slot => uiState.At(slot) != null);
                 family.Hint.text = tier == 0 ? WorkroomComponentTemplates.Text("need_body") :
                     WorkroomComponentTemplates.Text(template.Key == "psu" ? "assembly_power_hint" : "assembly_body_hint");
                 if (family.Summary.text != snapshot.Summary)
@@ -492,14 +484,14 @@ internal sealed class WorkroomComponentUi
             }
             family.Status.text = "";
             family.Assemble.GetComponent<Button>().interactable = enabled && assembly.CanConfirm(family.Preview?.Token);
-            family.AutoFill.GetComponent<Button>().interactable = WorkroomAutoFillUi.CanFill(uiState, template.Key, false, epoch);
-            family.Return.GetComponent<Button>().interactable = enabled && WorkroomComponentAssembly.Slots(template).Any(slot => uiState.At(slot) != null);
+            family.AutoFill.GetComponent<Button>().interactable = enabled && tier > 0;
+            family.Return.GetComponent<Button>().interactable = enabled && family.HasItems;
         }
-        foreach (var slot in slots) if (slot.Root.activeInHierarchy) slot.Refresh();
+        activeWindow.Picker.RefreshSlots(enabled);
         entryStatus.text = WorkroomComponentTemplates.Text("need_body") + "\n" + PlacementAdapter.Text("return_hint");
         disassemblyStatus.text = "";
         if (allowPress && !Dragging && Input.GetMouseButtonDown(1) && !Recycling.Open)
-            SlotAt(Input.mousePosition)?.ReturnOnRightClick();
+            SlotAt(TopAt(point), point)?.ReturnOnRightClick();
         if (disassemblyWindow.Open)
         {
             var recycling = mode == PartProcessingMode.Recycle;
@@ -564,11 +556,6 @@ internal sealed class WorkroomComponentUi
         }
     }
 
-    internal void CancelPreview() => OwnedUiCleanup.Deactivate(ghostRoot);
-    internal void RoomPreview(Sprite? sprite, Vector2 position, Vector2 size, Color color,
-        int orientation, bool flipped, bool visible)
-    {
-        if (!Open || !visible || !UiElements.Alive(sprite)) { CancelPreview(); return; }
-        WorkroomWindowTools.ShowPreview(ghostRoot, ghost, sprite, position, size, color, orientation, flipped);
-    }
+    private void CancelPreview() => Preview?.Hide();
+
 }

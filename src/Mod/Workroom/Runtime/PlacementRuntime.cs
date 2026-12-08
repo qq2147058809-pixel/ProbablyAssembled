@@ -52,7 +52,11 @@ internal sealed class PlacementRuntime
     internal bool OperationValid => !executing || operationGeneration == generation;
     internal bool Pending => executing || pending != null || adapter.Storage.NativePlacementPending;
     internal bool OwnsOperation(object lease) => executing && ReferenceEquals(operation, lease) && pending == null;
-    internal void ResetPreviews() => generation++;
+    internal void ResetPreviews()
+    {
+        generation++;
+        adapter.ResetBodyPreview();
+    }
     internal bool Current(PlacementCandidate candidate) => ReferenceEquals(candidate.Owner, this) &&
         candidate.Generation == generation && candidate.Epoch == adapter.Storage.State.Epoch &&
         candidate.Revision == adapter.Storage.State.Revision && adapter.SessionCurrent;
@@ -68,17 +72,20 @@ internal sealed class PlacementRuntime
         !Current(candidate) || Pending ? PlacementAdapter.Text("changed") : adapter.Reason(slot, candidate, repair);
     internal bool Suitable(string slot, WorkroomItemCodec.Snapshot item, bool replacing = false, bool repair = false) =>
         adapter.Suitable(slot, item, replacing, repair);
+    internal string HoverRefusal(string slot, WorkroomItemCodec.Snapshot item, bool repair) =>
+        adapter.SuitabilityReason(slot, item, replacing: false, repair: repair);
     internal bool CanReturn(IReadOnlyList<WorkroomStorageState.Record> selected, string? incoming = null) =>
         !Pending && adapter.CanReturn(selected, incoming);
     internal bool Select(PlacementCandidate candidate, string slot, long epoch, bool repair = false, int? orientation = null) =>
         Execute(() => Current(candidate) && adapter.Select(this, candidate, slot, epoch, repair, orientation));
-    internal bool Stage(string id, string slot, long epoch, int orientation)
+    internal bool Stage(string id, string slot, long epoch, int orientation) => Stage(id, slot, epoch, orientation, repair: false);
+    internal bool Stage(string id, string slot, long epoch, int orientation, bool repair)
     {
         var record = adapter.Storage.State.Find(id);
         return record != null && record.Place is "room" or "box" &&
-            Select(FromRecord(record, epoch), slot, epoch, orientation: orientation);
+            Select(FromRecord(record, epoch), slot, epoch, repair, orientation);
     }
-    internal bool CanRouteBody(WorkroomItemCodec.Snapshot item) => !Pending && adapter.CanRouteBody(item);
+    internal bool CanRouteBody(WorkroomStorageState.Record source) => !Pending && adapter.CanRouteBody(source);
     internal bool StoreNative(GameItem item) => AcquireNative(item, notifyStored: true);
     internal bool AcquireNative(GameItem item, bool notifyStored)
     {
@@ -89,7 +96,17 @@ internal sealed class PlacementRuntime
     internal bool ReturnModeSlots(bool assemblyMode, long epoch) => ReturnSlots(assemblyMode ?
         StagingRules.ComponentModeSlots() : new[] { WorkroomComponentAssembly.Disassembly }, epoch);
     internal bool ReturnSlots(IEnumerable<string> slots, long epoch) =>
-        Execute(() => adapter.ReturnSlots(this, slots, epoch));
+        Execute(() => adapter.ReturnSlots(this, slots, epoch, out _));
+    internal RepairReturnOutcome ReturnRepairedSource(string id, long epoch)
+    {
+        if (!AutoReturn) return RepairReturnOutcome.Disabled;
+        var full = false;
+        var returned = Execute(() =>
+            adapter.ReturnSlots(this, new[] { WorkroomComponentAssembly.Disassembly }, epoch, out full, id) &&
+            LastOutcome != PlacementOutcome.Failed);
+        if (returned) return RepairReturnOutcome.Returned;
+        return full && LastOutcome == PlacementOutcome.Stale ? RepairReturnOutcome.Full : RepairReturnOutcome.Unavailable;
+    }
     internal bool TransferToRoom(GameItem item, long epoch) => Execute(() => adapter.TransferToRoom(this, item, epoch));
     internal bool Take(string id, bool inRoom, long epoch) => Execute(() => adapter.Take(this, id, inRoom, epoch));
     internal bool MoveRoom(string id, int x, int y, long epoch, int? orientation = null) =>

@@ -157,7 +157,7 @@ internal sealed class WorkroomAutoFillUi
     {
         if (capacityMenu != null) capacityMenu.SetActive(false);
         uiState.ActiveAutoFill = this; uiState.AutoFillPointerOwned = true; uiState.AutoFillNeutralFrames = 0;
-        layer.SetActive(true); layer.transform.SetAsLastSibling(); owner.Root.transform.SetAsLastSibling();
+        layer.SetActive(true); layer.transform.SetAsLastSibling(); owner.BringToFront();
         uiState.PreviewSlot = null; RenderSettings();
     }
     private void RenderSettings()

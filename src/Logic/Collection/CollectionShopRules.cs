@@ -4,18 +4,42 @@ namespace PCExpansion.Logic.Collection;
 
 internal static class CollectionShopRules
 {
+    internal const string DoctorOriginal = "doctor_machine";
+    internal const string Hat = "jiang_bai_hat";
+    internal const string Coprocessor = "array_coprocessor";
+    internal const string ProductionMachine = "doctor_machine_production";
+
     internal static int Price(string slug) => slug switch
     {
-        "doctor_machine" => 18000,
-        "jiang_bai_hat" => 30000,
+        DoctorOriginal => 18000,
+        Hat => 30000,
+        Coprocessor => 8000,
+        ProductionMachine => 20000,
         _ => throw new ArgumentException("Unknown collection offer.", nameof(slug))
     };
-    internal static bool FishIntroductionDue(int day, bool alreadyReserved) => day == 45 && !alreadyReserved;
-    internal static bool VisitDue(int day) => day >= 70 && (day - 70) % 7 == 0;
-    internal static bool DoctorUnlocked(int day, int qualifiedNights) => day >= 40 && qualifiedNights >= 7;
-    internal static bool CanOffer(string slug, bool obtained, bool doctorUnlocked, bool hatMissed) =>
-        !obtained && (slug == "doctor_machine" ? doctorUnlocked : slug == "jiang_bai_hat" && hatMissed);
-    internal static bool CanAfford(string slug, int cash) => cash >= Price(slug);
+
+    internal static int FirstSaleDay(int propertyDay, bool migratedWithGift) =>
+        checked(propertyDay + (migratedWithGift ? 1 : 8));
+
+    internal static bool VisitDue(int day, int firstSaleDay) =>
+        firstSaleDay >= 0 && day >= firstSaleDay && (day - firstSaleDay) % 7 == 0;
+
+    internal static bool FishIntroductionDue(int day, int propertyDay, bool pending, bool waitForSale, bool saleDue) =>
+        propertyDay >= 0 && day > propertyDay && pending && (!waitForSale || saleDue);
+
+    internal static bool DoctorUnlocked(int day) => day >= 40;
+
+    internal static bool Replenishes(string slug) => slug is Coprocessor or ProductionMachine;
+
+    internal static bool CanOffer(string slug, bool obtained, bool doctorUnlocked, bool sale, bool hatStock, bool productionStock) =>
+        !obtained && (slug switch
+        {
+            DoctorOriginal => doctorUnlocked,
+            Hat => sale && hatStock,
+            Coprocessor => sale,
+            ProductionMachine => sale && productionStock,
+            _ => false
+        });
 }
 
 internal enum CollectionBusinessOutcome { Committed, Refused, Stale, Waiting, Unknown, Failed }

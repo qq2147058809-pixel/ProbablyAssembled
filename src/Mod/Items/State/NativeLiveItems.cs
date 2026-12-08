@@ -78,9 +78,8 @@ namespace PCExpansion
                     throw new InvalidOperationException("完整状态侧车含跨根或已分离/真实库存之间的重复原物身份。");
         }
 
-        internal bool Publish(PlayerStore store)
+        internal string CaptureForSave(PlayerStore store)
         {
-            if (!session.Enabled) return false;
             RequireOwner(store);
             if (!session.Current(store)) throw new InvalidOperationException("当前会话未通过门禁，不能发布完整状态侧车。");
             var run = store.runID; var slot = store.saveSlotId;
@@ -104,11 +103,7 @@ namespace PCExpansion
             RequireOwner(store);
             if (!ReferenceEquals(session.SessionToken, token) || !session.Current(store) || store.runID != run || store.saveSlotId != slot)
                 throw new InvalidOperationException("捕获完整状态期间会话变化，未发布侧车。");
-            store.modData ??= new Dictionary<string, string>();
-            store.modData[Key] = raw;
-            if (!store.modData.TryGetValue(Key, out var actual) || actual != raw)
-                throw new InvalidOperationException("完整状态侧车发布未获原文回读确认。");
-            return true;
+            return raw;
         }
 
         internal bool Restore(PlayerStore store)
@@ -144,6 +139,7 @@ namespace PCExpansion
                     (string?)snapshot["Identifier"] != actual.identifier)
                     throw new InvalidOperationException("侧车原物缺失、重复或型号不符；不创建替代品。");
                 ValidateIdentities(snapshot, native, identities);
+                CollectionMaterialMigration.NormalizeSnapshot(snapshot);
                 snapshots.Add(id, snapshot);
             }
             if (snapshots.Count != roots.Count) throw new InvalidOperationException("真实Mod原物与侧车根集合不一致，不能丢弃未匹配状态。");

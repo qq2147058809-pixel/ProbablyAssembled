@@ -16,6 +16,7 @@ internal sealed class EntryOutlineView : IDisposable
     {
         internal GameObject Button, Proxy;
         internal Interactable Interaction;
+        internal EntryTooltips.Source Source;
         internal TooltipContainer Tooltip;
         internal Outlinable Outline;
         internal bool InRoom, Ready;
@@ -38,6 +39,11 @@ internal sealed class EntryOutlineView : IDisposable
     private readonly Sprite sourceBackground;
     private readonly Color? hoverColor;
     private bool disposed;
+    private Entry drawn;
+    private Rect drawnRect;
+    private Color drawnColor;
+    private Vector2Int drawnScreen;
+    private float drawnProjection, drawnAspect;
 
     internal EntryOutlineView(Sprite background = null, Color? hoverColor = null)
     { sourceBackground = background; this.hoverColor = hoverColor; live.Add(this); }
@@ -214,7 +220,7 @@ internal sealed class EntryOutlineView : IDisposable
         interactions.Add(interaction.ReferenceKey(), interaction);
         entry.Tooltip = button.AddComponent<TooltipContainer>();
         entry.Tooltip.Native().interactable = interaction;
-        EntryTooltips.Register(entry.Tooltip, inRoom);
+        entry.Source = EntryTooltips.Register(entry.Tooltip, inRoom, UiElements.Rect(button), button.GetComponentInParent<GraphicRaycaster>(true));
     }
 
     internal void Update(bool roomReady, bool shopReady)
@@ -223,20 +229,26 @@ internal sealed class EntryOutlineView : IDisposable
         foreach (var entry in entries)
         {
             if (entry.UiHover != null) continue;
+            var wasReady = entry.Ready;
             entry.Ready = entry.InRoom ? roomReady : shopReady;
+            if (!entry.Ready && !wasReady) continue;
             entry.Interaction.isAvailable = entry.Ready;
+            if (!entry.Ready)
+            {
+                if (entry.Description != null) EntryTooltips.Hide(entry.Tooltip);
+                continue;
+            }
             if (entry.Description != null)
             {
                 entry.Tooltip.content = entry.Description();
-                if (!entry.Ready) EntryTooltips.Hide(entry.Tooltip);
             }
             else if (!entry.InRoom) entry.Tooltip.content = WorkroomPanels.Name(WorkroomPanels.Kind.Storage);
             else if (entry.Button.name == "Exit") entry.Tooltip.content = LanguageText.Get("workroom.trial.exit");
             else if (entry.Button.name == "ServerRoomKey") entry.Tooltip.content = LanguageText.Get("serverroom.m1.entry");
             else entry.Tooltip.content = WorkroomPanels.Name(Enum.Parse<WorkroomPanels.Kind>(entry.Button.name));
         }
-        if (!roomReady && OwnedUiCleanup.IsAlive(roomImage)) roomImage.gameObject.SetActive(false);
-        if (!shopReady && OwnedUiCleanup.IsAlive(shopImage)) shopImage.gameObject.SetActive(false);
+        if (!roomReady && OwnedUiCleanup.IsAlive(roomImage) && roomImage.gameObject.activeSelf) roomImage.gameObject.SetActive(false);
+        if (!shopReady && OwnedUiCleanup.IsAlive(shopImage) && shopImage.gameObject.activeSelf) shopImage.gameObject.SetActive(false);
     }
 
     internal static bool AllowNativeClick(Interactable target) => target == null ||
@@ -256,54 +268,70 @@ internal sealed class EntryOutlineView : IDisposable
     private void Draw()
     {
         if (!Alive) return;
-        var active = false;
-        foreach (var entry in entries)
-            if (entry.UiHover == null && entry.Ready && OwnedUiCleanup.IsAlive(entry.Button) && entry.Button.activeInHierarchy)
-            { active = true; break; }
-        // Passing no hit still clears any outline from the previous active pass.
-        var hit = active ? UiPointer.Target() : null;
+        GameObject hit = null;
+        var readHit = false;
         Entry selected = null;
         foreach (var entry in entries)
         {
-            var on = entry.Ready && OwnedUiCleanup.IsAlive(entry.Button) && entry.Button.activeInHierarchy &&
-                (entry.UiHover != null ? entry.UiHover() :
-                    hit != null && hit.ReferenceKey() == entry.Button.ReferenceKey() && entry.Interaction.Native().isPointerOver);
+            if (!entry.Ready || !OwnedUiCleanup.IsAlive(entry.Button) || !entry.Button.activeInHierarchy) continue;
             if (entry.UiHover != null)
             {
-                if (OwnedUiCleanup.IsAlive(entry.Outline) && entry.Outline.enabled != on) entry.Outline.enabled = on;
-                if (on)
-                {
-                    var rect = entry.UiRect();
-                    var size = entry.UiSprite.bounds.size;
-                    var scale = Mathf.Min(rect.width / size.x, rect.height / size.y) / 100;
-                    entry.Proxy.transform.localScale = new Vector3(scale, scale, 1);
-                    entry.Proxy.transform.localPosition = new Vector3(rect.center.x / 100, -rect.center.y / 100, 0);
-                }
+                if (entry.UiHover()) selected = entry;
+                continue;
             }
-            entry.Proxy.SetActive(on);
-            if (on)
-            {
-                // Apply after native hover callbacks so this owner's explicit color reaches the render pass.
-                if (hoverColor.HasValue) entry.Outline.OutlineParameters.Color = hoverColor.Value;
+            if (!entry.Source.PointerInBounds()) continue;
+            if (!readHit) { hit = UiPointer.Target(); readHit = true; }
+            if (hit != null && hit.ReferenceKey() == entry.Button.ReferenceKey() && entry.Interaction.Native().isPointerOver)
                 selected = entry;
+        }
+
+        if (drawn != selected)
+        {
+            if (drawn != null)
+            {
+                drawn.Proxy.SetActive(false);
+                if (drawn.UiHover != null) drawn.Outline.enabled = false;
+            }
+            if (selected != null)
+            {
+                selected.Proxy.SetActive(true);
+                if (selected.UiHover != null) selected.Outline.enabled = true;
             }
         }
-        roomImage.gameObject.SetActive(selected != null && selected.InRoom);
-        if (OwnedUiCleanup.IsAlive(shopImage)) shopImage.gameObject.SetActive(selected != null && !selected.InRoom);
-        if (selected != null)
-            using (PerformanceTrace.Begin(PerformanceTrace.Part.OutlineRender))
-            {
-                // Native LetterboxManager also rescales disabled RT cameras on non-16:9 screens.
-                // Room artwork and its outline must retain the fixed 1280x720 projection at render time.
-                if (selected.InRoom) camera.orthographicSize = 3.6f;
-                camera.Render(); // Native Outliner.OnPreRender owns the outline pass.
-            }
+        var room = selected != null && selected.InRoom;
+        if (roomImage.gameObject.activeSelf != room) roomImage.gameObject.SetActive(room);
+        if (OwnedUiCleanup.IsAlive(shopImage) && shopImage.gameObject.activeSelf != (selected != null && !room))
+            shopImage.gameObject.SetActive(selected != null && !room);
+        if (selected == null) { drawn = null; return; }
+
+        var rect = selected.UiRect == null ? default : selected.UiRect();
+        var color = hoverColor ?? selected.Outline.OutlineParameters.Color;
+        var screen = new Vector2Int(Screen.width, Screen.height);
+        if (room && camera.orthographicSize != 3.6f) camera.orthographicSize = 3.6f;
+        if (selected == drawn && drawnRect == rect && drawnColor == color && drawnScreen == screen &&
+            drawnProjection == camera.orthographicSize && drawnAspect == camera.aspect && buffer.IsCreated()) return;
+        if (selected.UiHover != null)
+        {
+            var size = selected.UiSprite.bounds.size;
+            var scale = Mathf.Min(rect.width / size.x, rect.height / size.y) / 100;
+            selected.Proxy.transform.localScale = new Vector3(scale, scale, 1);
+            selected.Proxy.transform.localPosition = new Vector3(rect.center.x / 100, -rect.center.y / 100, 0);
+        }
+        if (hoverColor.HasValue) selected.Outline.OutlineParameters.Color = color;
+        using (PerformanceTrace.Begin(PerformanceTrace.Part.OutlineRender)) camera.Render();
+        drawn = selected;
+        drawnRect = rect;
+        drawnColor = color;
+        drawnScreen = screen;
+        drawnProjection = camera.orthographicSize;
+        drawnAspect = camera.aspect;
     }
 
     public void Dispose()
     {
         var cleanup = new OwnedUiCleanup();
-        cleanup.Run("entry-tooltip", EntryTooltips.Reset);
+        if (entries.Exists(entry => entry.UiHover == null))
+            cleanup.Run("entry-tooltip", EntryTooltips.Reset);
         cleanup.Run("entry-render.stop", () => OwnedUiCleanup.Deactivate(scene));
         foreach (var entry in entries)
         {

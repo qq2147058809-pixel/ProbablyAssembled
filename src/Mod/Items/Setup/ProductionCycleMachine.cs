@@ -10,6 +10,7 @@ internal static class ProductionCycleMachine
     internal const string ScannerId = "pcrepair.component_scanner", FormerId = "pcrepair.case_former",
         MillId = "pcrepair.parts_mill", PackagerId = "pcrepair.chip_packager";
     private const string BoostNonce = "PCREPAIR_PRODUCTION_BOOST_NONCE";
+    private static readonly HashSet<GameItem> activeCycles = new();
     private static readonly ItemAttachment[] behavior = { new PassiveMaterialAttachment(), new SavedSpriteAttachment() };
     internal static bool IsMachine(string id) => id is ScannerId or FormerId or MillId or PackagerId;
     internal static bool IsTurboTool(string id) => id is "turbo_booster" or "turbo_booster_adv" or "turbo_booster_hypertech";
@@ -54,13 +55,15 @@ internal static class ProductionCycleMachine
     {
         var power = new GameSlotInventory();
         var modules = new GameGridInventory(MachineHelper.DEFAULT_MODULE_BAY_CONFIG, MachineHelper.DEFAULT_MODULE_BAY_WIDTH);
+        var preview = WorkroomItemInformation.PreviewWindow(item, power, modules);
+        if (preview != null) return (preview, power, modules);
         var dashboard = new ProductionCycleDashboard(item);
         var window = MachineHelper.CreateMachineryWindow(!BatchServiceWorkroomHost.CreatingWindow, MachineHelper.PowerPanel(power),
             MachineHelper.Panel(LanguageText.Get("production.service.modules"), modules, "module"), dashboard.Controls);
         window.SetTitle(item.name);
         ProductionMachineSkin.Apply(window); ProductionMachineSkin.ApplyModules(modules);
         ProductionMachineSkin.EnablePanelDrops(window);
-        window.openCallback += dashboard.OnOpen;
+        MachineDashboardWindow.Attach(window, dashboard.OnOpen, dashboard.OnClose);
         return (window, power, modules);
     }
     internal static bool CanOperate(GameItem machine) => machine != null && IsMachine(machine.identifier) && machine.unitCount == 1 &&
@@ -85,7 +88,8 @@ internal static class ProductionCycleMachine
         _ => throw new InvalidOperationException("生产设备型号无效。")
     };
     internal static int WorkPoints(GameItem machine) => Math.Max(0, 100 + MachineryHelper.GetCurrentPerformanceBonus(machine));
-    internal static bool PowerOn(GameItem machine) => Kind(machine.identifier) == null ||
+    internal static bool PowerOn(GameItem machine) => Kind(machine.identifier) == null || NativePowerOn(machine);
+    private static bool NativePowerOn(GameItem machine) =>
         !machine.IsTag(MachineryHelper.IS_MACHINERY_POWERED) || machine.GetTagReadonly(MachineryHelper.IS_MACHINERY_POWERED).GetBool();
     internal static void SetPower(GameItem machine, bool on)
     {
@@ -97,13 +101,38 @@ internal static class ProductionCycleMachine
     {
         var basis = BasePower(machine.identifier);
         var efficiency = machine.GetTagReadonly("TOTAL_PERCENTAGE_POWER_BONUS_INT").GetInt();
-        return Math.Max(1, basis - basis * efficiency / 100);
+        return EffectivePower(basis, efficiency);
     }
-    internal static void RefreshPower(GameItem machine)
+    private static int EffectivePower(int basis, int efficiency) => Math.Max(1, basis - basis * efficiency / 100);
+
+    internal static void RefreshPower(GameItem machine) => SetOperatingLoad(machine, PowerOn(machine));
+
+    internal static void SetOperatingLoad(GameItem machine, bool enabled)
     {
-        var enabled = PowerOn(machine);
         var basis = enabled ? BasePower(machine.identifier) : 0;
         var power = enabled ? OperatingPower(machine) : 0;
+        WriteNativeLoad(machine, basis, power);
+    }
+
+    private static void RefreshCommittedPower(GameItem machine, ProductionRuntime runtime)
+    {
+        var basis = BasePower(machine.identifier);
+        bool enabled;
+        int efficiency;
+        try
+        {
+            enabled = NativePowerOn(machine);
+            efficiency = enabled ? machine.GetTagReadonly("TOTAL_PERCENTAGE_POWER_BONUS_INT").GetInt() : 0;
+        }
+        catch (Exception error) { runtime.BoundaryFailure(null, "读取设备功耗标签", error, true); return; }
+
+        var power = enabled ? EffectivePower(basis, efficiency) : 0;
+        try { WriteNativeLoad(machine, enabled ? basis : 0, power); }
+        catch (Exception error) { runtime.BoundaryFailure(null, "同步设备功耗标签", error, true); }
+    }
+
+    private static void WriteNativeLoad(GameItem machine, int basis, int power)
+    {
         // Native module recalculation starts from this backup. A powered-down machine
         // must not recover its operating load when a module is moved or loaded.
         if (machine.GetTagReadonly(MachineryHelper.MACHINERY_DRAWN_POWER_BASE).GetInt() != basis)
@@ -119,7 +148,7 @@ internal static class ProductionCycleMachine
     internal static void Cycle(GameItem machine)
     {
         var driver = WorkroomDriver.Current;
-        if (driver?.Enabled == true && CanOperate(machine) && PowerOn(machine)) ExecuteCycle(driver, machine, null, null);
+        if (driver?.Enabled == true) ExecuteCycle(driver, machine, null, null);
     }
 
     internal static bool UseTurbo(WorkroomDriver driver, GameItem machine, GameItemElement tool,
@@ -156,23 +185,48 @@ internal static class ProductionCycleMachine
 
     private static bool ExecuteCycle(WorkroomDriver driver, GameItem machine, GameItemElement? tool, WorkroomStorageState.Record? storedTool)
     {
-        try { return RunCycle(driver, machine, tool, storedTool); }
-        catch (Exception error)
+        var runtime = new ProductionRuntime(driver, machine);
+        if (!activeCycles.Add(machine)) return false;
+        var drewPower = false;
+        var advanced = false;
+        string reason;
+        try
         {
-            Core.Log?.Error("生产设备本次周期失败，不自动重复扣发：" + error);
-            driver.Storage.NotifyText(ReasonText("failed"));
-            return false;
+            advanced = RunCycle(driver, machine, tool, storedTool, runtime, ref drewPower, out reason);
+            if (advanced)
+            {
+                try { MachineHelper.OnMachineActioned(machine, MachineHelper.GetModuleInv(machine)); }
+                catch (Exception error) { runtime.BoundaryFailure(null, "设备模块回调", error, true); }
+                RefreshCommittedPower(machine, runtime);
+                var locked = runtime.Read().Locked;
+                try { SyncLock(machine, locked); }
+                catch (Exception error) { runtime.BoundaryFailure(null, "同步设备锁", error, true); }
+            }
         }
+        finally
+        {
+            try
+            {
+                if (drewPower) BatchServiceWorkroomHost.FlushProductionCycle(machine,
+                    error => runtime.BoundaryFailure(null, "周期归存", error, advanced));
+            }
+            finally { activeCycles.Remove(machine); }
+        }
+        if (reason == ProductionRuntime.CommittedWarning && runtime.Current)
+            driver.Storage.NotifyText(LanguageText.Get("production.cycle.committed_with_warning"));
+        return advanced;
     }
 
-    private static bool RunCycle(WorkroomDriver driver, GameItem machine, GameItemElement? tool, WorkroomStorageState.Record? storedTool)
+    private static bool RunCycle(WorkroomDriver driver, GameItem machine, GameItemElement? tool,
+        WorkroomStorageState.Record? storedTool, ProductionRuntime runtime, ref bool drewPower, out string reason)
     {
-        bool Wait(string reason)
+        reason = "";
+        bool Wait(string rejection)
         {
-            if (tool != null) driver.Storage.NotifyText(ReasonText(reason));
+            if (tool != null) driver.Storage.NotifyText(ReasonText(rejection));
             return false;
         }
-        var runtime = new ProductionRuntime(driver, machine);
+        if (tool == null && (!CanOperate(machine) || !PowerOn(machine))) return false;
         var points = WorkPoints(machine);
         var quality = MachineryHelper.GetCurrentQualityBonus(machine);
         RefreshPower(machine);
@@ -190,26 +244,25 @@ internal static class ProductionCycleMachine
         }
         if (!runtime.CanAdvance(cycleId, quality)) return Wait("waiting");
         var source = MachineHelper.GetBatterySlot(machine).childItem;
-        var immediateFee = !CurrentConverterHelper.isNightCycle && CurrentConverterHelper.IsCurrentConverter(source)
-            ? CurrentConverterHelper.ToCredits(MachineryHelper.GetMachinePowerUsage(machine), CurrentConverterHelper.GetRate(source)) : 0;
+        var immediateFee = BatchServiceMachine.ConverterCost(source, MachineryHelper.GetMachinePowerUsage(machine));
         if (store.GetCash() < runtime.Read().StartFee + immediateFee) return Wait("missing_cash");
-        if (!MachineHelper.TryDrawCyclePower(machine, MachineHelper.GetBatterySlot(machine))) return Wait("waiting");
-        try
+        var batterySlot = MachineHelper.GetBatterySlot(machine);
+        try { drewPower = MachineHelper.TryDrawCyclePower(machine, batterySlot); }
+        catch (Exception error)
         {
-            if (nonce != 0) machine.ModifyTag(BoostNonce, tag => tag.Enable().SetInt(nonce));
-            var advanced = tool == null
-                ? runtime.Advance(cycleId, points, quality, out var reason)
-                : runtime.AdvanceTurbo(cycleId, points, quality, tool, storedTool, out reason);
-            if (!advanced)
-            {
-                if (reason.Length != 0) driver.Storage.NotifyText(ReasonText(reason));
-                return false;
-            }
-            MachineHelper.OnMachineActioned(machine, MachineHelper.GetModuleInv(machine));
-            RefreshPower(machine);
-            SyncLock(machine, runtime.Read().Locked);
-            return true;
+            drewPower = true; // The native source may have spent power before throwing.
+            runtime.BoundaryFailure(cycleId, "周期用电", error);
+            return false;
         }
-        finally { BatchServiceWorkroomHost.FlushAll(driver); }
+        finally
+        {
+            if (drewPower && nonce != 0) machine.ModifyTag(BoostNonce, tag => tag.Enable().SetInt(nonce));
+        }
+        if (!drewPower) return Wait("waiting");
+        var advanced = tool == null
+            ? runtime.Advance(cycleId, points, quality, out reason)
+            : runtime.AdvanceTurbo(cycleId, points, quality, tool, storedTool, out reason);
+        if (!advanced && reason.Length != 0 && reason != "failed") driver.Storage.NotifyText(ReasonText(reason));
+        return advanced;
     }
 }

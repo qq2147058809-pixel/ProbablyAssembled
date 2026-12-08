@@ -84,7 +84,14 @@ namespace PCExpansion
         private static void Postfix(GameItemElement __instance, ref Sprite __result)
         {
             var identifier = Core.Clean(__instance.identifier);
-            if (!(NativeSaveHooks.Active?.Enabled == true) || CollectionCatalog.Find(identifier) == null) return;
+            if (NativeSaveHooks.Active?.Enabled != true) return;
+            if (GalleryCatalog.IsItem(identifier))
+            {
+                // A gallery footprint is a filled rectangle, including transparent sprite pixels.
+                if (__instance.background?.image != null) __instance.background.image.alphaHitTestMinimumThreshold = 0f;
+                return;
+            }
+            if (CollectionCatalog.Find(identifier) == null) return;
             var sprite = ItemSprites.Get(identifier);
             if (sprite == null) return;
             // Saved template paths are not collection identity. Restore the adopted

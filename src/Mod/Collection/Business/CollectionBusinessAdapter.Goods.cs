@@ -70,9 +70,9 @@ internal sealed partial class CollectionBusinessAdapter
             machine.Kind != ServerRoomMachine.Server || machine.Parts.Count != 2) return false;
         ServerRoomMachine.ValidateInfo(machine, node.Identifier, node.UniqueId);
         return ServerPartMatches("pcrepair.server_case_t4", machine.Body) &&
-            machine.Parts.Count(part => part.Kind == "cpu" && part.Index == 0 &&
+            machine.Parts.Count(part => part.Kind == "cpu" &&
                 ServerPartMatches("pcrepair.component_cpu_t4", part.Item)) == 1 &&
-            machine.Parts.Count(part => part.Kind == "ram" && part.Index == 0 &&
+            machine.Parts.Count(part => part.Kind == "ram" &&
                 ServerPartMatches("pcrepair.component_ram_t4", part.Item)) == 1;
     }
 }

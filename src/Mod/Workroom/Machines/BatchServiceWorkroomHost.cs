@@ -99,11 +99,24 @@ internal sealed class BatchServiceWorkroomHost
                 WorkroomItemCodec.Candidate native;
                 CreatingWindow = true;
                 try { native = WorkroomItemCodec.Restore(record.Item); }
+                catch (Exception error)
+                {
+                    ProductionNightHooks.ReportMachineFailure(driver, "恢复", record.Item.Nodes[0].UniqueId, error);
+                    continue;
+                }
                 finally { CreatingWindow = false; }
                 host = new BatchServiceWorkroomHost(driver, record, native);
-                live.Add(host); host.Attach(true);
+                live.Add(host);
+                try { host.Attach(true); }
+                catch (Exception error)
+                {
+                    ProductionNightHooks.ReportMachineFailure(driver, "连接设备", native.Root.uniqueId, error);
+                    host.CloseNight(false);
+                    continue;
+                }
             }
-            ProductionCycleMachine.RefreshPower(host.Root);
+            try { ProductionCycleMachine.RefreshPower(host.Root); }
+            catch (Exception error) { ProductionNightHooks.ReportMachineFailure(driver, "读取电源", host.Root.uniqueId, error); }
         }
     }
     internal static List<GameItem> AppendHostedItems(List<GameItem> items)
@@ -120,15 +133,21 @@ internal sealed class BatchServiceWorkroomHost
     }
     internal static void CycleHosted()
     {
-        foreach (var host in live.Where(value => value.Current && ProductionCycleMachine.IsMachine(value.Root.identifier)).ToArray())
-            ProductionCycleMachine.Cycle(host.Root);
+        foreach (var host in live.Where(value => ProductionCycleMachine.IsMachine(value.Root.identifier)).ToArray())
+            if (host.Current) ProductionCycleMachine.Cycle(host.Root);
     }
     internal static void CompleteHostedNight()
     {
         var driver = WorkroomDriver.Current;
         if (driver == null) return;
         foreach (var host in live.Where(value => ReferenceEquals(value.driver, driver) && ProductionCycleMachine.IsMachine(value.Root.identifier)).ToArray())
-            host.Close(true);
+            host.CloseNight(true);
+    }
+    private void CloseNight(bool save)
+    {
+        var identity = Root.uniqueId;
+        try { Close(save); }
+        catch (Exception error) { ProductionNightHooks.ReportMachineFailure(driver, "关闭设备", identity, error); }
     }
     private void Attach(bool attach)
     {
@@ -165,30 +184,48 @@ internal sealed class BatchServiceWorkroomHost
         candidate.Nodes = nodes; // Removed modules must never remain in the destruction list.
         return snapshot;
     }
-    private bool Flush()
+    private bool Flush() => FlushProjection(null);
+
+    private bool FlushProjection(Action<Exception>? reportBoundary)
     {
         if (!Current) return false;
         if (syncing || editing) return true;
         var complete = false;
+        Exception? boundaryError = null;
         var ran = driver.Storage.TryRunCommand(() =>
         {
             syncing = true;
             try
             {
                 var state = driver.Storage.State; var record = state.Find(id)!; var revision = state.Revision;
-                var snapshot = Capture();
+                WorkroomItemCodec.Snapshot snapshot;
+                try { snapshot = Capture(); }
+                catch (Exception error) when (reportBoundary != null) { boundaryError = error; return; }
                 if (!Current || !ReferenceEquals(state.Find(id), record)) return;
                 if (WorkroomItemCodec.Equivalent(snapshot, record.Item)) { published = record.Item; complete = true; return; }
                 pending = snapshot;
                 var next = state.Items.Select(value => value.Id == id ? WorkroomStorageState.Copy(value, item: snapshot) : value).ToList();
                 var proof = driver.Storage.PrepareExternalReplacement(next, epoch, revision);
-                driver.Storage.ApplyExternalPublication(proof);
+                driver.Storage.CommitExternalPublication(proof);
+                if (reportBoundary == null) state.RefreshExternalPublication();
+                else boundaryError = state.RefreshProductionNotification();
                 published = snapshot; pending = null; complete = true;
             }
             finally { syncing = false; }
         });
+        if (boundaryError != null) { reportBoundary!(boundaryError); return complete; }
         if (!ran || !complete) throw new InvalidOperationException("工作间设备状态未能保存到原记录。");
         return true;
+    }
+    internal static void FlushMachine(GameItem machine)
+    {
+        var host = live.Find(value => ReferenceEquals(value.Root, machine));
+        if (host?.Current == true) host.Flush();
+    }
+    internal static void FlushProductionCycle(GameItem machine, Action<Exception> reportBoundary)
+    {
+        var host = live.Find(value => ReferenceEquals(value.Root, machine));
+        if (host?.Current == true) host.FlushProjection(reportBoundary);
     }
     internal static bool FlushAll(WorkroomDriver driver)
     {
@@ -202,15 +239,20 @@ internal sealed class BatchServiceWorkroomHost
             if (host.Current && !host.Flush()) return false;
         return true;
     }
-    internal static void IncludeState(GameItem machine, List<WorkroomStorageState.Record> next)
+    internal static void IncludeState(GameItem machine, List<WorkroomStorageState.Record> next) =>
+        IncludeState(machine, next, reportCapture: false);
+
+    internal static Exception? IncludeState(GameItem machine, List<WorkroomStorageState.Record> next, bool reportCapture)
     {
         var host = live.FirstOrDefault(value => ReferenceEquals(value.Root, machine));
-        if (host == null) return;
+        if (host == null) return null;
         if (!host.Current) throw new InvalidOperationException("工作间设备原记录已经变化。");
         var index = next.FindIndex(value => value.Id == host.id);
         if (index < 0) throw new InvalidOperationException("拆修结果缺少正在使用的设备原件。");
-        host.pending = host.Capture();
+        try { host.pending = host.Capture(); }
+        catch (Exception error) when (reportCapture) { return error; }
         next[index] = WorkroomStorageState.Copy(next[index], item: host.pending);
+        return null;
     }
     internal static bool CloseAll(WorkroomDriver driver)
     {
@@ -237,6 +279,55 @@ internal sealed class BatchServiceWorkroomHost
         var host = live.FirstOrDefault(value => ReferenceEquals(value.driver, driver) && value.Current && value.Root.contentWindow.IsVisible());
         return host != null && TryInstallFromRecord(driver, host.id, sourceId);
     }
+    private static bool AcceptsExpansion(GameItem kit, GameItem machine) =>
+        !MachineHelper.GetModuleInv(machine).IsInsertLocked() && kit.mayItemTargetItemFunc != null &&
+        kit.canItemTargetItemFunc != null && kit.onItemTargetItemFunc != null &&
+        kit.mayItemTargetItemFunc.InvokeAllReduce(kit, machine, InvokeFuncExtensions.BoolReduceOR) &&
+        kit.canItemTargetItemFunc.InvokeAllReduce(kit, machine, InvokeFuncExtensions.BoolReduceOR);
+
+    internal static void ExpandShopMachine(WorkroomDriver driver, GameItem machine, WorkroomStorageState.Record source, long epoch)
+    {
+        var storage = driver.Storage;
+        var state = storage.State;
+        var accepted = false;
+        bool CurrentSource() => state.Epoch == epoch && driver.CanUseBatchService(machine) &&
+            NativeInventoryAccess.CanTransfer(machine) && ReferenceEquals(state.Find(source.Id), source);
+        if (source.Item.Identifier == "module_bay_expansion_kit" && CurrentSource())
+            storage.TryRunCommand(() =>
+            {
+                var kit = WorkroomItemCodec.Restore(source.Item);
+                try
+                {
+                    if (!AcceptsExpansion(kit.Root, machine) || !CurrentSource()) return;
+                    var afterUse = state.Items.Where(record => record.Id != source.Id).ToList();
+                    var removal = storage.PrepareExternalReplacement(afterUse, epoch, state.Revision);
+                    accepted = true;
+                    Exception? failure = null;
+                    try { kit.Root.onItemTargetItemFunc.Invoke(kit.Root, machine); }
+                    catch (Exception error) { failure = error; }
+                    var consumed = ((GameItemElement)kit.Root).IsDestroyed();
+                    if (consumed) kit.Native.Destroyed.Add(kit.Root);
+                    // Tinkerer can retain the original kit. An uncertain native use is retired once.
+                    if ((consumed || failure != null) && state.Epoch == epoch)
+                    {
+                        storage.CommitExternalPublication(removal);
+                        var notification = state.RefreshProductionNotification();
+                        if (notification != null)
+                        {
+                            Core.Log?.Error("店内设备扩容已交接，库存通知失败：" + notification);
+                            storage.NotifyText(LanguageText.Get("collection.ui.committed_with_warning"));
+                        }
+                    }
+                    if (failure != null)
+                    {
+                        Core.Log?.Error("店内设备扩容回调异常，本次套件交接已结束：" + failure);
+                        if (state.Epoch == epoch) storage.Notify("failed");
+                    }
+                }
+                finally { WorkroomItemCodec.Destroy(kit); }
+            });
+        if (!accepted && state.Epoch == epoch) storage.Notify("invalid_position");
+    }
     internal static bool TryInstallFromRecord(WorkroomDriver driver, string machineId, string sourceId)
     {
         var host = live.FirstOrDefault(value => ReferenceEquals(value.driver, driver) && value.id == machineId && value.Current);
@@ -258,10 +349,7 @@ internal sealed class BatchServiceWorkroomHost
                 var consumed = true;
                 if (expansion)
                 {
-                    if (MachineHelper.GetModuleInv(host.Root).IsInsertLocked() || native.Root.mayItemTargetItemFunc == null ||
-                        native.Root.canItemTargetItemFunc == null || native.Root.onItemTargetItemFunc == null ||
-                        !native.Root.mayItemTargetItemFunc.InvokeAllReduce(native.Root, host.Root, InvokeFuncExtensions.BoolReduceOR) ||
-                        !native.Root.canItemTargetItemFunc.InvokeAllReduce(native.Root, host.Root, InvokeFuncExtensions.BoolReduceOR)) return;
+                    if (!AcceptsExpansion(native.Root, host.Root)) return;
                     attempted = true;
                     native.Root.onItemTargetItemFunc.Invoke(native.Root, host.Root);
                     consumed = ((GameItemElement)native.Root).IsDestroyed();

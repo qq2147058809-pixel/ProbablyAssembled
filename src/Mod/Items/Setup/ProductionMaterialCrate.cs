@@ -56,22 +56,24 @@ internal static class ProductionMaterialCrate
         var split = value.IndexOf(':');
         if (split < 1 || !int.TryParse(value.Substring(split + 1), NumberStyles.None, CultureInfo.InvariantCulture, out count)) return false;
         material = value.Substring(0, split);
-        foreach (var supply in ProductionCatalog.Supplies)
-            if (supply.ItemId == material)
-                return count >= 1 && count <= supply.MaximumQuantity;
-        return false;
+        var limits = ProductionCatalog.SavedSupplyLimits(material);
+        return limits != null && count >= 1 && count <= limits.MaximumQuantity;
     }
 
-    internal static bool TryRead(GameItem item, out string material, out int count) =>
+    // A posted shipment retains its saved identity even while its item factory is withdrawn.
+    internal static bool TryReadShipment(GameItem item, out string material, out int count) =>
         Decode(item.identifier == Id && item.unitCount == 1 && item.IsTag(Payload) ?
             item.GetTagReadonly(Payload).valueString : null, out material, out count);
+
+    internal static bool TryRead(GameItem item, out string material, out int count) =>
+        TryReadShipment(item, out material, out count) && ProductionCatalog.SupplyAvailable(material);
 
     internal static bool TryRead(WorkroomItemCodec.Snapshot item, out string material, out int count)
     {
         var raw = item.Identifier == Id && WorkroomItemCodec.IsUnassembledSingle(item) &&
             WorkroomMachineAssembly.ActiveTag(item.Nodes[0], Payload) &&
             item.Nodes[0].State[Payload].TryGetValue("internalValueString", out var token) ? (string?)token : null;
-        return Decode(raw, out material, out count);
+        return Decode(raw, out material, out count) && ProductionCatalog.SupplyAvailable(material);
     }
 
     private sealed class OpenJob

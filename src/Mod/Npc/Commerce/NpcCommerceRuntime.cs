@@ -58,6 +58,7 @@ internal sealed partial class NpcCommerceRuntime
     internal void SessionLeaving()
     {
         candidates.Clear();
+        waitingGalleryClient = null;
         InvalidateIntroductions();
         owner = null; run = ""; slot = 0;
     }

@@ -1,4 +1,3 @@
-using System;
 using System.Globalization;
 
 namespace PCExpansion;
@@ -9,9 +8,9 @@ internal static class ProductionOutput
     internal static WorkroomItemCodec.Snapshot Create(ProductionRecipe recipe, bool good, long value) =>
         WorkroomComponentParts.CaptureFactory(() =>
         {
-            if (!recipe.OutputId.StartsWith("pcrepair.computer_case_t", StringComparison.Ordinal))
+            if (ComponentCatalog.Find(recipe.OutputId)?.Owner.IsCase != true)
             {
-                var id = recipe.OutputId + (good ? "" : "_broken");
+                var id = recipe.OutputFor(good);
                 var isPart = ItemSetup.Definitions[id].IsPart;
                 var part = ItemSetup.CreateNew(id, isPart ? new PartValues(recipe.PerfectValue, value) : null);
                 try { if (!isPart) part.SetValue(value); GeneralHelper.SetItemOwned(part, true); return part; }
@@ -31,7 +30,7 @@ internal static class ProductionOutput
                 WorkroomCrateContents.Clear(item);
                 if (!good)
                 {
-                    ComponentItemDefinitions.ApplyWhole(item, recipe.OutputId + "_broken");
+                    ComponentItemDefinitions.ApplyWhole(item, recipe.OutputFor(false));
                     item.ModifyTag(CaseValueTag, tag => tag.Enable().SetString(value.ToString(CultureInfo.InvariantCulture)));
                 }
                 item.SetValue(value); GeneralHelper.SetItemOwned(item, true);

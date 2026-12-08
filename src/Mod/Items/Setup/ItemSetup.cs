@@ -5,17 +5,21 @@ namespace PCExpansion;
 
 internal static class ItemSetup
 {
-    private static readonly Dictionary<string, ItemDefinition> definitions = BuildDefinitions();
+    private static Dictionary<string, ItemDefinition>? builtInDefinitions;
+    internal static Dictionary<string, ItemDefinition>? PlatformDefinitions { private get; set; }
     [ThreadStatic] private static int restoring;
     internal static bool Restoring => restoring != 0 || SaveManager.IsDecoding;
-    internal static IReadOnlyDictionary<string, ItemDefinition> Definitions => definitions;
-    private static Dictionary<string, ItemDefinition> BuildDefinitions()
+    internal static IReadOnlyDictionary<string, ItemDefinition> Definitions =>
+        PlatformDefinitions ?? (builtInDefinitions ??= BuildDefinitions());
+
+    internal static Dictionary<string, ItemDefinition> BuildDefinitions()
     {
         var result = new Dictionary<string, ItemDefinition>(StringComparer.Ordinal);
         void Add(IEnumerable<ItemDefinition> group) { foreach (var definition in group) result.Add(definition.Id, definition); }
         Add(ComponentItemDefinitions.All()); Add(HardwareItemDefinitions.All()); Add(BatchServiceMachine.Definitions());
         Add(ProductionSupplyItems.Definitions()); Add(ProductionCycleMachine.Definitions());
-        Add(CollectionItemDefinitions.All()); Add(NpcItemDefinitions.All());
+        Add(CollectionItemDefinitions.All()); Add(GalleryItemDefinitions.All()); Add(NpcItemDefinitions.All());
+        result.Add(PortableLaptop.Id, PortableLaptop.Definition());
         return result;
     }
     internal static GameItem CreateNew(string id, PartValues? values = null)
@@ -24,7 +28,7 @@ internal static class ItemSetup
         return Create(Require(id), values, true);
     }
     internal static GameItem CreateRegistered(ItemDefinition definition) => Create(definition, null, !Restoring);
-    private static ItemDefinition Require(string id) => definitions.TryGetValue(id, out var definition) ? definition :
+    private static ItemDefinition Require(string id) => Definitions.TryGetValue(id, out var definition) ? definition :
         throw new InvalidOperationException("物品定义未登记：" + id);
     private static GameItem Create(ItemDefinition definition, PartValues? values, bool newItem)
     {

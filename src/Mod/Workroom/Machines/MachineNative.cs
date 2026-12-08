@@ -56,7 +56,7 @@ internal static partial class WorkroomMachineAssembly
         var tier = ComponentCatalog.Find(identifier)!.Tier; var slots = new HashSet<string>(); var identities = new HashSet<int> { identity };
         foreach (var part in info.Parts)
         {
-            if (part == null || part.Index < 0 || part.Index >= Count(info.Kind, part.Kind, tier) || !Matches(part.Kind, part.Item) ||
+            if (part == null || part.Index < 0 || part.Index >= Count(info.Kind, part.Kind, tier) || !Matches(part.Kind, part.Item) || WrongPlatform(info.Body, part.Item) ||
                 !slots.Add(part.Kind + "." + part.Index)) throw new InvalidOperationException("机器内部安装槽无效。");
             WorkroomItemCodec.Validate(part.Item);
             foreach (var id in WorkroomItemCodec.Identities(part.Item)) if (!identities.Add(id)) throw new InvalidOperationException("机器内部身份重复。");
@@ -81,7 +81,7 @@ internal static partial class WorkroomMachineAssembly
     private static List<CaseEconomy.PartRecord> FlattenCore(MachineInfo info, bool sale)
     {
 #if FORMAL_R04
-        if (ServerRoomMachine.IsKind(info.Kind)) return ServerRoomMachine.Flatten(info);
+        if (ServerRoomMachine.IsKind(info.Kind)) return sale ? ServerRoomMachine.FlattenSale(info) : ServerRoomMachine.Flatten(info);
 #endif
         var result = new List<CaseEconomy.PartRecord>();
         if (info.Kind == Motherboard) Add(info.Body, result, false, sale);
@@ -104,7 +104,7 @@ internal static partial class WorkroomMachineAssembly
         ServerRoomMachine.IsKind(info.Kind) ? ServerRoomMachine.Value(info)
         : MachineAssembly.Value(info.Body.Value, info.Parts.Select(part => part.Item.Value));
     internal static long SaleValue(MachineInfo info) =>
-        ServerRoomMachine.IsKind(info.Kind) ? Value(info) :
+        ServerRoomMachine.IsKind(info.Kind) ? ServerRoomMachine.SaleValue(info) :
         MachineAssembly.Value(info.Body.Value, info.Parts.Select(part => SaleValue(part.Item)));
     internal static long SaleValue(WorkroomItemCodec.Snapshot item) =>
         item.Nodes[0].Machine is { } machine ? SaleValue(machine) :
@@ -175,9 +175,7 @@ internal static partial class WorkroomMachineAssembly
             item.RemoveItemFeatureByID(CaseEconomy.MachinePriceFeatureId);
             if (!ServerRoomMachine.TryDefinition(info.Body.Identifier, out var definition))
                 throw new InvalidOperationException("专用机器型号不存在。");
-            var dedicatedName = CollectionHardwareProfiles.IsDoctorBody(info.Body.Identifier)
-                ? LanguageText.Get("collection.doctor_machine.name")
-                : LanguageText.Get(info.Kind == ServerRoomMachine.Mining ? "serverroom.item.mining" : "serverroom.item.server", definition.Tier);
+            var dedicatedName = ServerRoomHardware.Name(definition);
             item.identifierName = dedicatedName; item.SetName(dedicatedName);
             var description = LanguageText.Get("serverroom.item.assembled_description", info.Parts.Count,
                 LanguageText.Get(dedicated.CanRun ? "serverroom.item.ready" : "serverroom.item.incomplete"));
@@ -194,13 +192,7 @@ internal static partial class WorkroomMachineAssembly
         item.DisableTag("BROKEN_MACHINE", false); item.DisableTag(CaseUnboxing.LockedTagName, false);
         item.EnableTag("IGNORE_CHILD_VALUE", false); item.lateUnitValue = 0;
         var name = ComponentItemText.Name(spec) + Text("assembled_name"); item.identifierName = name; item.SetName(name);
-        var desc = ComponentItemText.Description(spec) + "\n" + Text("contents_info", info.Parts.Count,
-            LanguageText.Get("workroom.machine.tier_display", ConfigurationTier(info))) + "\n" +
-            DetectionText(assessment);
-        var purchaseDescription = ComputerPurchaseDescription.Describe(info, assessment);
-        if (purchaseDescription.Length != 0) desc += "\n" + purchaseDescription;
-        if (info.Kind == Case) desc += "\n" + MachineBenchmark.Describe(info, assessment);
-        item.shortDescription = desc; item.longDescription = desc;
+        item.shortDescription = item.longDescription = AssembledDescription(ComponentItemText.Description(spec), info, assessment);
         if (info.Kind == Case) CaseEconomy.EvaluateCase(item, new WorkroomMachineFacts.Facts(info, assessment));
         else
         {
@@ -210,6 +202,16 @@ internal static partial class WorkroomMachineAssembly
             UpperBuyerTrading.RefreshPurchaseEligibilityForWorkroom(item);
         }
     }
+    internal static string AssembledDescription(string description, MachineInfo info, Assessment assessment)
+    {
+        var text = description + "\n" + Text("contents_info", info.Parts.Count,
+            LanguageText.Get("workroom.machine.tier_display", ConfigurationTier(info))) + "\n" + DetectionText(assessment);
+        var purchase = ComputerPurchaseDescription.Describe(info, assessment);
+        if (purchase.Length != 0) text += "\n" + purchase;
+        if (info.Kind == Case) text += "\n" + MachineBenchmark.Describe(info, assessment);
+        return text;
+    }
+
     internal static MachineInfo CreateDraft(string family, WorkroomItemCodec.Snapshot body, IEnumerable<WorkroomStorageState.Record> records)
     {
         var draft = new MachineInfo { Version = 3, Kind = family, Body = body };
@@ -228,6 +230,7 @@ internal static partial class WorkroomMachineAssembly
             ComponentCatalog.ValueFor(Array.Find(ComponentCatalog.All, type => type.IsCase)!, tier, false),
             ComponentCatalog.ValueFor(Array.Find(ComponentCatalog.All, type => type.Tag == ComponentCatalog.MotherboardTag)!, tier, false), kind =>
             {
+                if (kind == "cpu") return ComponentCatalog.ModelsFor(Array.Find(ComponentCatalog.All, type => type.Tag == ComponentCatalog.CpuTag)!, tier).Max(model => model.Value(false));
                 var template = WorkroomComponentTemplates.All.FirstOrDefault(type => type.Key == kind);
                 return template == null ? ComponentCatalog.ValueFor(Array.Find(ComponentCatalog.All, type => type.Tag == TypeTag(kind))!, tier, false) :
                     WorkroomComponentTemplates.MaximumWholeValue(template, tier);

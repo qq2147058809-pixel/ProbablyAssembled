@@ -21,22 +21,30 @@ internal static class ServerRoomEconomy
                 effectiveCompute < 0 || effectiveCompute > (kind == "mining" ? ServerRoomMiningModel.MaxMachineCompute : 240m) ||
                 watts <= 0 || watts > 2000m || !Token(configuration) || cards == null)
                 throw new InvalidOperationException("机器配置事实无效。");
-            RecordId = recordId; UniqueId = uniqueId; Kind = kind; Tier = tier; EffectiveCompute = effectiveCompute;
-            Watts = watts; CanRun = canRun; Configuration = configuration; DoctorBody = doctorBody;
+            RecordId = recordId; UniqueId = uniqueId; Kind = kind; Tier = tier; installedCompute = effectiveCompute;
+            Watts = watts; installedCanRun = canRun; Configuration = configuration; DoctorBody = doctorBody;
             if (doctorBody && (kind != "mining" || tier != 5)) throw new InvalidOperationException("博士机体类型无效。");
             Cards = Array.AsReadOnly(cards.Select(card => new ServerRoomMiningModel.Card
-                { Tier = card.Tier, VramGb = card.VramGb, Intact = card.Intact, Identifier = card.Identifier, Special = card.Special }).ToArray());
+                {
+                    SlotIndex = card.SlotIndex, Tier = card.Tier, VramGb = card.VramGb, Intact = card.Intact, Identifier = card.Identifier,
+                    Special = card.Special, OrdinaryProfile = card.OrdinaryProfile
+                }).ToArray());
         }
         internal string RecordId { get; }
         internal int UniqueId { get; }
         internal string Kind { get; }
         internal int Tier { get; }
-        internal decimal EffectiveCompute { get; }
+        private readonly decimal installedCompute;
+        private readonly bool installedCanRun;
+        internal bool PartsAvailable { get; init; } = true;
+        internal decimal EffectiveCompute => PartsAvailable ? installedCompute : 0m;
+        // A prepaid lease checks the installed configuration even if its optional factory was withdrawn.
+        internal decimal? InstalledLeaseCompute => installedCanRun ? installedCompute : null;
         internal decimal Watts { get; }
         internal bool DoctorBody { get; }
         // Compatibility display only; running totals come exclusively from Plan.
         internal int DailyFee => ServerRoomMiningModel.ElectricityCost(Watts, 1m);
-        internal bool CanRun { get; }
+        internal bool CanRun => PartsAvailable && installedCanRun;
         internal string Configuration { get; }
         internal IReadOnlyList<ServerRoomMiningModel.Card> Cards { get; }
     }
@@ -347,19 +355,15 @@ internal static class ServerRoomEconomy
         foreach (var lease in source.Leases)
         {
             var fact = facts[lease.RecordId];
-            if (!fact.CanRun || fact.Configuration != lease.Configuration || fact.EffectiveCompute != lease.EffectiveCompute ||
+            if (fact.Configuration != lease.Configuration || fact.InstalledLeaseCompute != lease.EffectiveCompute ||
                 fact.Watts != lease.Watts || lease.StartedDay > fromDay || lease.DueDay - fromDay != lease.RemainingDays)
                 throw new InvalidOperationException("出租期间机器配置或租约日期变化。");
         }
         var plan = PlanCore(source, facts, Math.Max(0, availableCash), true, 0,
             source.Maintenance.ToDictionary(m => m.UniqueId, m => m.Health), source.Network.ElectricityFactor,
             benefits ?? CollectionBenefits.Empty);
-        var next = ServerRoomState.Advance(source); var fresh = new long[5];
-        // Publish all dates together before adding next-day cash entries.
-        next.Market = CloneMarket(marketAfter); next.LastSettledDay = toDay;
-        next.Network = ServerRoomNetworkModel.Advance(source.Network, source.Run, source.Slot, fromDay,
-            source.Market.Prices, ServerRoomState.CompletedStages(source) >= 1);
-        foreach (var coin in next.Coins) { coin.DailyNetMicro = 0; coin.Pool = coin.NextPool; }
+        var next = AdvanceCalendar(source, marketAfter, out var expired);
+        var fresh = new long[5];
         foreach (var machine in plan.Machines)
         {
             if (!machine.Runs)
@@ -375,21 +379,6 @@ internal static class ServerRoomEconomy
             ServerRoomLedger.Add(next, toDay, a =>
             { a.ProducedCoins[machine.Coin] = production.ProducedCoin; a.PoolFees[machine.Coin] = production.PoolFeeCoin; });
         }
-        var expired = new List<string>();
-        foreach (var lease in next.Leases)
-        {
-            var before = lease.RemainingDays; lease.RemainingDays = lease.DueDay - toDay;
-            if (lease.RemainingDays < 0) throw new InvalidOperationException("租约越过到期日。");
-            var gross = ServerRoomLeaseContract.Remaining(lease.GrossRent, before, lease.DurationDays) -
-                ServerRoomLeaseContract.Remaining(lease.GrossRent, lease.RemainingDays, lease.DurationDays);
-            var rounding = lease.GrossRent - lease.PrepaidFees - lease.NetIncome;
-            var roundingEarned = ServerRoomLeaseContract.Remaining(rounding, before, lease.DurationDays) -
-                ServerRoomLeaseContract.Remaining(rounding, lease.RemainingDays, lease.DurationDays);
-            ServerRoomLedger.Add(next, toDay, a =>
-            { a.RentEarned = gross; a.LeaseFeesEarned = lease.DailyFee; a.LeaseRoundingEarned = roundingEarned; });
-            if (lease.RemainingDays == 0) expired.Add(lease.ContractId);
-        }
-        next.Leases.RemoveAll(l => l.RemainingDays == 0);
         ServerRoomLedger.Add(next, toDay, a => a.ElectricityCash = plan.Fees);
         var dayEntry = next.Ledger.Days[^1];
         dayEntry.ProductionFromDay = fromDay; dayEntry.MiningWatts = plan.MiningWatts;
@@ -400,6 +389,51 @@ internal static class ServerRoomEconomy
         cash = AutoSell(next, machines, fresh, cash, cashCeiling, benefits);
         return new DayResult(CheckedChange(next, checked(cash - availableCash)), cash, plan, expired);
     }
+    // Calendar and prepaid lease accrual have no native cash or item side effects.
+    internal static ServerRoomState.Document AdvanceCalendar(ServerRoomState.Document source,
+        ServerRoomState.MarketState marketAfter, out List<string> expired)
+    {
+        var fromDay = source.Market.QuoteDay!.Value;
+        var toDay = marketAfter.QuoteDay!.Value;
+        var next = ServerRoomState.Advance(source);
+        next.Market = CloneMarket(marketAfter); next.LastSettledDay = toDay;
+        // Freeze network samples across unobserved nights. Shift both endpoints so
+        // the bounded histories and adjustment periods still count actual samples.
+        var missed = toDay - fromDay - 1;
+        if (missed > 0)
+        {
+            next.Network.InitialDay += missed;
+            next.Network.Day += missed;
+            next.Network.ElectricityPreparedDay += missed;
+        }
+        next.Network = ServerRoomNetworkModel.Advance(next.Network, source.Run, source.Slot, toDay - 1,
+            source.Market.Prices, ServerRoomState.CompletedStages(source) >= 1);
+        foreach (var coin in next.Coins) { coin.DailyNetMicro = 0; coin.Pool = coin.NextPool; }
+        expired = new List<string>();
+        // Post in calendar order across all contracts. At most seven service days remain,
+        // regardless of how many days elapsed before the market reopened.
+        var serviceDays = Math.Min(toDay - fromDay, next.Leases.Select(lease => lease.RemainingDays).DefaultIfEmpty().Max());
+        for (var offset = 1; offset <= serviceDays; offset++)
+        {
+            foreach (var lease in next.Leases.Where(lease => lease.RemainingDays > 0))
+            {
+                var before = lease.RemainingDays--;
+                decimal Earned(decimal amount) => ServerRoomLeaseContract.Remaining(amount, before, lease.DurationDays) -
+                    ServerRoomLeaseContract.Remaining(amount, lease.RemainingDays, lease.DurationDays);
+                ServerRoomLedger.Add(next, fromDay + offset, a =>
+                {
+                    a.RentEarned = Earned(lease.GrossRent);
+                    a.LeaseFeesEarned = lease.DailyFee;
+                    a.LeaseRoundingEarned = Earned(lease.GrossRent - lease.PrepaidFees - lease.NetIncome);
+                });
+                if (lease.RemainingDays == 0) expired.Add(lease.ContractId);
+            }
+        }
+        next.Ledger.Days.RemoveAll(day => (long)day.Date < (long)toDay - 89);
+        next.Leases.RemoveAll(l => l.RemainingDays == 0);
+        return next;
+    }
+
     private static int AutoSell(ServerRoomState.Document next, IReadOnlyList<MachineFact> facts, long[] fresh, int cash, int cashCeiling, CollectionBenefits.Snapshot? benefits)
     {
         var frozen = benefits ?? CollectionBenefits.Empty;

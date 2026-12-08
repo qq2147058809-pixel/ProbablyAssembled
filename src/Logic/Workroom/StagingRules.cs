@@ -71,10 +71,25 @@ internal static class StagingRules
         return Matches(result.Destination, surface) ? result :
             new StagingRoute(result.Destination, result.Family, result.Slot, "unsupported");
     }
-    internal static bool CompatibleTiers(IEnumerable<(string Kind, int Tier)> source)
+    internal static bool CompatibleTiers(IEnumerable<(string Kind, int Tier)> source, bool allowBoardCpuTierGap)
     {
         var parts = source.ToArray();
-        return parts.Length == 0 || parts.Where(part => part.Kind == "ram").Select(part => part.Tier).Distinct().Count() <= 1 &&
-            parts.Max(part => part.Tier) - parts.Min(part => part.Tier) <= 3;
+        if (parts.Where(part => part.Kind == "ram").Select(part => part.Tier).Distinct().Skip(1).Any()) return false;
+        if (!allowBoardCpuTierGap) return WithinSpan(parts);
+        // Only the board/CPU pair is exempt. Both must still fit the other parts.
+        return WithinSpan(parts.Where(part => part.Kind != "cpu")) &&
+            WithinSpan(parts.Where(part => part.Kind != "motherboard"));
+    }
+    private static bool WithinSpan(IEnumerable<(string Kind, int Tier)> parts)
+    {
+        var min = int.MaxValue;
+        var max = int.MinValue;
+        foreach (var part in parts)
+        {
+            min = Math.Min(min, part.Tier);
+            max = Math.Max(max, part.Tier);
+            if (max - min > 3) return false;
+        }
+        return true;
     }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace PCExpansion;
 
@@ -11,9 +12,11 @@ internal static class CaseUnboxing
     internal const string SpawnedTagName = SpawnedTag;
     internal const string LockedTagName = LockedTag;
     private static readonly Random Rng = new();
-    private static readonly CrateLootPlanner planner = CreatePlanner();
+    private static CrateLootPlanner? planner;
+    internal static CrateLootPlanner Planner => planner ??= CreatePlanner();
+    internal static void SetPlanner(CrateLootPlanner? value) => planner = value;
 
-    private static CrateLootPlanner CreatePlanner()
+    internal static CrateLootPlanner CreatePlanner()
     {
         var slots = new List<IEnumerable<CrateLootPlanner.Model>>();
         foreach (var tag in CaseContents.SlotTags)
@@ -22,12 +25,16 @@ internal static class CaseUnboxing
                 ?? throw new InvalidOperationException("物资箱配件类别不存在。");
             var models = new List<CrateLootPlanner.Model>();
             for (var tier = 1; tier <= ComponentCatalog.TierCount; tier++)
-                for (var state = 0; state < 2; state++)
+            {
+                var candidates = ComponentCatalog.ModelsFor(type, tier);
+                var total = candidates.Sum(model => model.SupplyWeight);
+                foreach (var model in candidates)
                 {
-                    var broken = state == 1;
-                    models.Add(new CrateLootPlanner.Model("pcrepair." + type.Stem + "_t" + tier + (broken ? "_broken" : ""),
-                        tier, broken, checked((int)ComponentCatalog.ValueFor(type, tier, broken))));
+                    var share = (double)model.SupplyWeight / total;
+                    models.Add(new CrateLootPlanner.Model(model.IntactId, tier, false, checked((int)model.Value(false)), share));
+                    models.Add(new CrateLootPlanner.Model(model.Identifier(true), tier, true, checked((int)model.Value(true)), share));
                 }
+            }
             slots.Add(models);
         }
         var prices = new List<int>();
@@ -61,18 +68,11 @@ internal static class CaseUnboxing
         item.modifiedState?.dict?.Remove(LockedTag);
     }
 
-    /// <summary>从物品 ID 解析机箱等级（pcrepair.computer_case_t{n}_broken）。</summary>
-    internal static int TierOf(GameItem caseItem)
-    {
-        var id = Core.Clean(caseItem.identifier);
-        var tierStart = id.IndexOf("_t", StringComparison.Ordinal);
-        if (tierStart >= 0 && int.TryParse(id.Substring(tierStart + 2, 1), out var tier)) return tier;
-        return 1;
-    }
+    internal static int TierOf(GameItem caseItem) => ComponentCatalog.Find(caseItem.identifier)?.Tier ?? 1;
 
     private static void RollLoot(GameItem caseItem, int tier)
     {
-        var plan = planner.Roll(tier, Rng);
+        var plan = Planner.Roll(tier, Rng);
         // Finish every random choice before calling factories. Each temporary
         // entity has a cleanup custodian; no partial usable envelope is published.
         var contents = new List<WorkroomItemCodec.Snapshot>();

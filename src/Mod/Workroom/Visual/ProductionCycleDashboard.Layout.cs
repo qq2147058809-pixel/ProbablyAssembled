@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -253,7 +254,6 @@ internal sealed partial class ProductionCycleDashboard
             }
             if (!quantityInput.isFocused) quantityInput.SetTextWithoutNotify(quantity.ToString());
             powerButton.SetText(view.PowerOn ? LanguageText.Get("production.cycle.power_on") : LanguageText.Get("production.cycle.power_off"));
-            if (blueprintPopup != null && blueprintPopup.activeSelf) RefreshBlueprints();
         }
         RefreshBoundedButtons();
         foreach (var entry in boundedLabels)
@@ -320,22 +320,47 @@ internal sealed partial class ProductionCycleDashboard
         PlaceLayout(next, 155, 121, 37, 14, background.transform);
         blueprintPopup.SetActive(false);
     }
-    private void RefreshBlueprints()
+    private bool BlueprintsOpen => blueprintPopup != null && blueprintPopup.activeSelf;
+
+    private void RefreshBlueprints() => ShowBlueprintPage(runtime!.Recipes, MachineryHelper.GetCurrentQualityBonus(machine));
+
+    private void ShowBlueprintPage(IReadOnlyList<ProductionRecipe> recipes, int quality)
     {
-        var recipes = runtime!.Recipes;
         var pages = Math.Max(1, (recipes.Count + BlueprintPageSize - 1) / BlueprintPageSize);
         blueprintPage = (blueprintPage % pages + pages) % pages;
-        var quality = MachineryHelper.GetCurrentQualityBonus(machine);
+        PaintBlueprintLabels(BlueprintLabels(runtime!, recipes, blueprintPage, quality));
+    }
+
+    private void PaintBlueprintLabels(string[] labels)
+    {
         for (var i = 0; i < blueprintRows.Count; i++)
         {
-            var index = blueprintPage * BlueprintPageSize + i;
             var button = blueprintRows[i];
-            if (index >= recipes.Count) { button.Hide(); continue; }
-            var recipe = recipes[index];
+            if (i >= labels.Length) { button.Hide(); continue; }
             button.Show();
-            button.SetText(LanguageText.Get("production.cycle.blueprint_row", OutputName(recipe.OutputId), recipe.WorkPoints,
-                ProductionProgress.Yield(recipe.BaseYieldPercent, quality), quality));
+            button.SetText(labels[i]);
         }
         RefreshBoundedButtons();
+    }
+
+    private static string[] BlueprintLabels(ProductionRuntime runtime, IReadOnlyList<ProductionRecipe> recipes, int page, int quality)
+    {
+        var start = page * BlueprintPageSize;
+        var labels = new string[Math.Min(BlueprintPageSize, recipes.Count - start)];
+        IReadOnlyDictionary<string, int>? available = null;
+        for (var i = 0; i < labels.Length; i++)
+        {
+            var recipe = recipes[start + i];
+            var label = LanguageText.Get("production.cycle.blueprint_row", OutputName(recipe.OutputId), recipe.WorkPoints,
+                ProductionProgress.Yield(recipe.BaseYieldPercent, quality), quality);
+            if (ComponentCatalog.AmdEnabled && recipe.IsCpu)
+            {
+                var die = recipe.Materials.Keys.Single(id => ProductionCatalog.CpuForDie(id) != null);
+                available ??= runtime.AvailableMaterials();
+                if (available[die] == 0) label += " · " + LanguageText.Get("production.supply.missing_die");
+            }
+            labels[i] = label;
+        }
+        return labels;
     }
 }

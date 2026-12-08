@@ -27,16 +27,20 @@ internal sealed class ComponentAssemblyInput
     internal readonly int Count, NodeCount, SlotItemCount, Tier, Identity;
     internal readonly long Value, StandardResidual, IntactBaseline;
     internal readonly uint? Seed;
+    internal readonly ComponentCatalog.Model? SourceModel;
+    internal readonly IReadOnlyList<PlannedComponentPart>? FactorySplit;
     internal readonly IReadOnlyList<ComponentPartFacts> Parts;
     internal readonly IReadOnlyDictionary<string, long> Prices;
     internal ComponentAssemblyInput(ComponentAssemblyMode mode, string family, bool present, bool whole, bool protectedItem,
         bool broken, bool existing, int count, int nodes, int slots, int tier, int identity, long value,
         long residual, long intactBaseline, uint? seed, IEnumerable<ComponentPartFacts> parts,
-        IReadOnlyDictionary<string, long> prices)
+        IReadOnlyDictionary<string, long> prices, ComponentCatalog.Model? sourceModel = null,
+        IReadOnlyList<PlannedComponentPart>? factorySplit = null)
     {
         Mode = mode; Family = family; Present = present; Whole = whole; Protected = protectedItem; Broken = broken;
         ExistingComposition = existing; Count = count; NodeCount = nodes; SlotItemCount = slots; Tier = tier; Identity = identity;
         Value = value; StandardResidual = residual; IntactBaseline = intactBaseline; Seed = seed;
+        SourceModel = sourceModel; FactorySplit = factorySplit;
         Parts = Array.AsReadOnly(parts.ToArray());
         Prices = new System.Collections.ObjectModel.ReadOnlyDictionary<string, long>(prices.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal));
     }
@@ -127,14 +131,20 @@ internal static class ComponentAssembly
         return parts.Select(part => ComponentRecipes.TryPart(part.Identifier, out var definition) &&
             first.Family.PerformanceKind(definition.Kind) ? definition.Tier : 0).Where(tier => tier > 0).DefaultIfEmpty(0).Min();
     }
+    internal static string ProductIdentifier(ComponentRecipe family, int tier, bool broken, IReadOnlyList<ComponentPartFacts> parts) =>
+        family.Key == "gpu" ? ComponentCatalog.ForCore(parts.Single(part => part.Kind == "core").Identifier)!.Identifier(broken) :
+        ComponentRecipes.WholeId(family, tier, broken);
     internal static long Capacity(IReadOnlyList<ComponentPartFacts> parts) => parts.Sum(part => (long)part.CapacityGB);
     internal static long Value(IReadOnlyList<ComponentPartFacts> parts) => parts.Aggregate(0L, (sum, part) => checked(sum + part.Value));
     internal static int StandardGraphicsMemory(int tier) => tier switch
     { 1 => 8, 2 => 8, 3 => 12, 4 => 16, 5 => 32, _ => 0 };
     internal static double GraphicsPerformance(int tier, long memory) =>
         0.55 + 0.45 * Math.Min(1, (double)memory / StandardGraphicsMemory(tier));
-    internal static decimal GraphicsCoreValue(int tier, long coreValue, long usableMemory) =>
-        coreValue - .4m * coreValue * (1 - Math.Min(1m, (decimal)usableMemory / StandardGraphicsMemory(tier)));
+    internal static decimal GraphicsCoreValue(ComponentPartFacts core, long coreValue, long usableMemory)
+    {
+        var standardGB = ComponentCatalog.ForCore(core.Identifier)?.Gpu?.StandardMemoryGB ?? StandardGraphicsMemory(core.Tier);
+        return coreValue - .4m * coreValue * (1 - Math.Min(1m, (decimal)usableMemory / standardGB));
+    }
     // Quote only: the core and saved card retain their real component values.
     internal static long GraphicsQuote(IReadOnlyList<ComponentPartFacts> parts)
     {
@@ -142,18 +152,27 @@ internal static class ComponentAssembly
         if (parts.Any(part => part.Broken) || !parts.Any(part => part.Family == "gpu")) return value;
         var core = parts.Single(part => part.Kind == "core");
         var memory = parts.Where(part => part.Kind == "memory" && !part.Broken).Sum(part => (long)part.CapacityGB);
-        return (long)Math.Ceiling(value - core.Value + GraphicsCoreValue(core.Tier, core.Value, memory));
+        return (long)Math.Ceiling(value - core.Value + GraphicsCoreValue(core, core.Value, memory));
     }
     internal static long RatedPower(IReadOnlyList<ComponentPartFacts> parts, bool workingOnly = false) =>
         parts.Where(part => part.Family == "psu" && part.Kind == "power" && (!workingOnly || !part.Broken))
             .Sum(part => (long)ComponentRecipes.PsuWatts(part.Tier));
+    private static int FactoryDamageCount(int parts, int percent) =>
+        Math.Max(1, Math.Min(parts, (parts * percent + 99) / 100));
+
+    internal static bool IsFactoryDamageCount(int parts, int count) =>
+        count == FactoryDamageCount(parts, 25) || count == FactoryDamageCount(parts, 50) ||
+        count == FactoryDamageCount(parts, 75);
+
     internal static IReadOnlyList<PlannedComponentPart> PlanSplit(ComponentRecipe family, int tier, long value,
-        bool broken, uint seed, long standardResidual, long intactBaseline, IReadOnlyDictionary<string, long> prices)
+        bool broken, uint seed, long standardResidual, long intactBaseline, IReadOnlyDictionary<string, long> prices,
+        ComponentCatalog.Model? model = null)
     {
         if (value < 0) throw new InvalidOperationException("Invalid component value.");
         var budget = broken ? checked((long)((decimal)intactBaseline * value / standardResidual)) : value;
-        var definitions = family.Kinds.SelectMany(kind => Enumerable.Repeat(ComponentRecipes.DefaultPart(family, kind, tier), family.DefaultCount(kind, tier))).ToArray();
-        var values = definitions.Select(definition => ComponentRecipes.PartValue(family, definition.Kind, tier, budget, prices)).ToArray();
+        var definitions = ComponentRecipes.FactoryParts(family, tier, model).ToArray();
+        var standard = definitions.Sum(definition => prices[definition.Identifier]);
+        var values = definitions.Select(definition => (long)((decimal)prices[definition.Identifier] * budget / standard)).ToArray();
         var remainder = checked(budget - values.Sum());
         if (remainder < 0) throw new InvalidOperationException("Component allocation exceeds its budget.");
         var core = Array.FindIndex(definitions, definition => family.Key == "ram" ? definition.Kind == "memory" : family.PerformanceKind(definition.Kind));
@@ -164,7 +183,7 @@ internal static class ComponentAssembly
             var random = new FixedRandom(seed);
             var severity = random.Next(100);
             var fraction = severity < 50 ? 25 : severity < 85 ? 50 : 75;
-            var count = Math.Max(1, Math.Min(definitions.Length, (definitions.Length * fraction + 99) / 100));
+            var count = FactoryDamageCount(definitions.Length, fraction);
             var pool = Enumerable.Range(0, definitions.Length).ToList();
             for (var i = 0; i < count; i++)
             {
@@ -188,10 +207,17 @@ internal static class ComponentAssembly
             if (!input.Whole || input.Protected || input.Count != 1 || input.NodeCount != 1 || input.SlotItemCount != 0 || family == null)
                 return Refuse("processing_need_whole");
             if (input.ExistingComposition)
-                return ValidComposition(input.Parts) ? new(input.Mode, "", "", EffectiveTier(input.Parts), Value(input.Parts),
-                    input.Parts.Any(part => part.Broken), true, created) : Refuse("unavailable");
-            var planned = PlanSplit(family, input.Tier, input.Value, input.Broken,
-                input.Seed ?? StableSeed(input.Family, input.Identity), input.StandardResidual, input.IntactBaseline, input.Prices);
+            {
+                if (!ValidComposition(input.Parts) || input.Parts[0].Family != family.Key) return Refuse("unavailable");
+                var effectiveTier = EffectiveTier(input.Parts);
+                var damaged = input.Parts.Any(part => part.Broken);
+                if (input.SourceModel?.Gpu != null && (input.Broken != damaged ||
+                    input.SourceModel.Identifier(damaged) != ProductIdentifier(family, effectiveTier, damaged, input.Parts)))
+                    return Refuse("unavailable");
+                return new(input.Mode, "", "", effectiveTier, Value(input.Parts), damaged, true, created);
+            }
+            var planned = input.FactorySplit ?? PlanSplit(family, input.Tier, input.Value, input.Broken,
+                input.Seed ?? StableSeed(input.Family, input.Identity), input.StandardResidual, input.IntactBaseline, input.Prices, input.SourceModel);
             return new(input.Mode, "", "", input.Tier, planned.Sum(part => part.Broken ? BrokenValue(part.Intact) : part.Intact),
                 input.Broken, false, planned);
         }
@@ -201,6 +227,6 @@ internal static class ComponentAssembly
         if (input.Parts.Any(part => !ComponentRecipes.FitsSlot(ComponentRecipes.Definition(part.Identifier), part.Slot))) return Refuse("wrong_slot");
         var tier = EffectiveTier(input.Parts);
         var broken = input.Parts.Any(part => part.Broken);
-        return new(input.Mode, "", ComponentRecipes.WholeId(family, tier, broken), tier, Value(input.Parts), broken, false, created);
+        return new(input.Mode, "", ProductIdentifier(family, tier, broken, input.Parts), tier, Value(input.Parts), broken, false, created);
     }
 }

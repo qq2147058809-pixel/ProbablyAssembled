@@ -6,6 +6,9 @@ namespace PCExpansion;
 // The reservation catalog counts loose stock, never installed children or pending transfers.
 internal static class WorkroomOwnedCounts
 {
+    private static bool CatalogPart(string id) =>
+        ComponentCatalog.Find(id) is { Broken: false, Owner.IsCase: false };
+
     internal static Dictionary<string, int>? Read(WorkroomDriver owner)
     {
         var runtime = owner.Placement;
@@ -13,15 +16,16 @@ internal static class WorkroomOwnedCounts
         if (!storage.State.Ready || storage.Busy || storage.CandidateCleanupPending) return null;
         try
         {
-            var candidates = runtime.Candidates(PlacementSource.All);
+            var candidates = runtime.Candidates(PlacementSource.All, CatalogPart);
             if (!candidates.Complete) return null;
             var counts = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var candidate in candidates.Items)
             {
                 var item = candidate.Item;
-                if (item.Count != 1 || ComponentCatalog.Find(item.Identifier) == null ||
+                if (item.Count != 1 || !CatalogPart(item.Identifier) ||
                     !WorkroomComponentAssembly.Intact(item)) continue;
-                counts[item.Identifier] = checked(counts.GetValueOrDefault(item.Identifier) + 1);
+                counts.TryGetValue(item.Identifier, out var previous);
+                counts[item.Identifier] = checked(previous + 1);
             }
             return counts;
         }

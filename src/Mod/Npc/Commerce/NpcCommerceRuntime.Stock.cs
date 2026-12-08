@@ -205,6 +205,7 @@ internal sealed partial class NpcCommerceRuntime
             var plan = Plan(client, prefix, create, minimum, maximum, accepts, validate);
             var pending = new List<Candidate>();
             Exception? failure = null;
+            var counterFull = false;
             try
             {
                 for (var i = 0; i < plan.Count; i++)
@@ -238,7 +239,10 @@ internal sealed partial class NpcCommerceRuntime
                     RequireCurrent();
                     // 前台柜台没有空位时先不摆货，避免原生把摆不下的货直接销毁并留下待决保管。
                     if (!CounterHasRoom(store, candidate.Item))
-                        throw new NpcStockFullException();
+                    {
+                        counterFull = true;
+                        break;
+                    }
                     candidate.Submitted = true;
                     store.AddDirectSellingItemToTable(candidate.Item, false, false, false, 0);
                     RequireCurrent();
@@ -249,8 +253,18 @@ internal sealed partial class NpcCommerceRuntime
             }
             catch (Exception ex) { failure = ex; }
             try { Cleanup(); } catch (Exception ex) { failure = failure == null ? ex : new AggregateException(failure, ex); }
+            if (counterFull && !(GalleryContent.Enabled && (group == "UPPER" || group == GalleryBoxGroup)))
+            {
+                var full = new NpcStockFullException();
+                failure = failure == null ? full : new AggregateException(full, failure);
+            }
             if (failure != null) throw new InvalidOperationException("NPC货单未完成；保留计划、交付标记和恢复候选。", failure);
             RequireCurrent();
+            if (counterFull)
+            {
+                waitingGalleryClient = client;
+                return;
+            }
             for (var i = 0; i < plan.Count; i++)
                 if (!client.IsTag(prefix + "POSTED_" + batch + "_" + i)) throw new InvalidOperationException("NPC货单仍有未交付项。");
             client.AddTag(prefix + "DONE");

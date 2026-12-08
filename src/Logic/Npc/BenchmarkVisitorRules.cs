@@ -11,6 +11,9 @@ internal static class BenchmarkVisitorRules
     internal const string FactionPrefix = "pcrepair.benchmark_visitor.v2/";
     internal static bool IsIdentity(string id) => id.StartsWith(FactionPrefix, StringComparison.Ordinal);
 
+    internal static int MinimumScore(BenchmarkResult reference, BenchmarkWorkload workload) =>
+        Math.Max(1, reference.ScoreFor(workload)!.Value * (workload == BenchmarkWorkload.Overall ? 90 : 97) / 100);
+
     internal static string Identity(ComputerDemand demand, int budget)
     {
         if (!demand.Valid || demand.RequiredTier <= 0 || budget <= 0) throw new ArgumentException("Invalid benchmark visitor demand.");
@@ -25,14 +28,15 @@ internal static class BenchmarkVisitorRules
         return FactionPrefix + demand.VisitId + "/" + demand.AlgorithmVersion.ToString(CultureInfo.InvariantCulture) + "/" +
             demand.MinimumScore.ToString(CultureInfo.InvariantCulture) + "/" + budget.ToString(CultureInfo.InvariantCulture) + "/" +
             demand.PremiumBasisPoints.ToString(CultureInfo.InvariantCulture) + "/" + cpu + "/" + gpu +
-            "/" + demand.Faction + "/" + demand.RequiredTier.ToString(CultureInfo.InvariantCulture);
+            "/" + demand.Faction + "/" + demand.RequiredTier.ToString(CultureInfo.InvariantCulture) +
+            (demand.Workload == BenchmarkWorkload.Overall ? "" : demand.Workload == BenchmarkWorkload.Gaming ? "/game" : "/render");
     }
 
     internal static ComputerDemand Read(string id, out int budget)
     {
         budget = 0;
         var fields = IsIdentity(id) ? id.Substring(FactionPrefix.Length).Split('/') : Array.Empty<string>();
-        if (fields.Length != 9 || !Guid.TryParseExact(fields[0], "N", out _) ||
+        if (fields.Length is not (9 or 10) || !Guid.TryParseExact(fields[0], "N", out _) ||
             !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var version) ||
             !int.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out var score) ||
             !int.TryParse(fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out budget) || budget <= 0 ||
@@ -52,7 +56,14 @@ internal static class BenchmarkVisitorRules
         var tier = 0;
         if (!int.TryParse(fields[8], NumberStyles.None, CultureInfo.InvariantCulture, out tier) || tier < 1)
             throw new InvalidOperationException("Invalid saved visitor tier; demand must not be rerolled.");
-        var demand = new ComputerDemand(fields[0], score, version, requirements, premium, faction, tier);
+        var demand = new ComputerDemand(fields[0], score, version, requirements, premium, faction, tier)
+        {
+            Workload = fields.Length == 9 ? BenchmarkWorkload.Overall : fields[9] switch
+            {
+                "game" => BenchmarkWorkload.Gaming, "render" => BenchmarkWorkload.Rendering,
+                _ => throw new InvalidOperationException("Invalid saved benchmark workload.")
+            }
+        };
         if (!demand.Valid) throw new InvalidOperationException("Invalid saved benchmark demand.");
         return demand;
     }

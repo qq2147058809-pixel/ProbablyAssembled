@@ -9,8 +9,7 @@ using PCExpansion.Logic.Workroom;
 
 namespace PCExpansion;
 
-// Both native outer callers mutate UI/travel state before OnLeaveStore and
-// continue after it. Reject at their own entry, before those side effects.
+// Report busy workroom operations at the outer travel entry. The game owns departure.
 [HarmonyPatch]
 internal static class CashRepairLeavePatch
 {
@@ -58,18 +57,17 @@ internal static class CashRepairLeavePatch
     }
 
     [HarmonyPriority(Priority.First)]
-    private static bool Prefix()
+    private static void Prefix()
     {
-        if (!WorkroomDriver.PartProcessingPending && !WorkroomDriver.RecyclingPending && !WorkroomDriver.ComponentAssemblyPending && !WorkroomDriver.MachineAssemblyPending && !WorkroomDriver.PlacementPending && !WorkroomDriver.CollectionRoomPending && !WorkroomDriver.CollectionRewardPending && !WorkroomDriver.CollectionBusinessPending) return true;
+        if (!WorkroomDriver.PartProcessingPending && !WorkroomDriver.RecyclingPending && !WorkroomDriver.ComponentAssemblyPending && !WorkroomDriver.MachineAssemblyPending && !WorkroomDriver.PlacementPending && !WorkroomDriver.CollectionRoomPending && !WorkroomDriver.CollectionRewardPending && !WorkroomDriver.CollectionBusinessPending) return;
         var driver = WorkroomDriver.Current;
         var audio = driver?.RoomAudio;
-        if (WorkroomDriver.RecoverProcessing()) return true;
+        if (WorkroomDriver.RecoverProcessing()) return;
         OperationNotices.Feedback(() =>
         {
             if (WorkroomDriver.CollectionRoomPending || WorkroomDriver.CollectionRewardPending || WorkroomDriver.CollectionBusinessPending) driver?.Storage.NotifyText(LanguageText.Get("collection.ui.unavailable"));
             else if (WorkroomDriver.RecyclingPending) driver?.Storage.NotifyText(BatchRecyclingAdapter.Label("unavailable"));
             else WorkroomComponentAssembly.Notice(audio, (WorkroomDriver.ComponentAssemblyPending || WorkroomDriver.MachineAssemblyPending) ? "unavailable" : "processing_cash_recovery");
         });
-        return false;
     }
 }

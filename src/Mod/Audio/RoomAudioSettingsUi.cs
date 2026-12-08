@@ -115,11 +115,7 @@ internal sealed class RoomAudioSettingsUi
                 slider.fillRect = UiElements.Rect(fill.gameObject); slider.handleRect = UiElements.Rect(handle.gameObject);
                 slider.targetGraphic = handle; slider.transition = Selectable.Transition.None;
                 slider.onValueChanged.AddListener(NativeGameAccess.Action<float>((Action<float>)(value =>
-                    context.Bind(() =>
-                    {
-                        if (sliderGeneration != generation || !open) return;
-                        owner.RoomAudio.Set(channel, Mathf.RoundToInt(value)); Refresh();
-                    })())));
+                    context.Bind(() => MoveSlider(sliderGeneration, channel, value))())));
                 sliders[i] = slider;
             }
             var hint = UiElements.Text(panel.transform, "Hint", Text("hint"), font, 13);
@@ -132,10 +128,10 @@ internal sealed class RoomAudioSettingsUi
         }
         finally { owner.EndUiBuild(); }
     }
-    internal void EnsureOverlay()
+    internal void EnsureOverlay(LetterboxCanvasBatch? batch = null)
     {
         if (cleanupPending || !UiElements.Alive(canvas)) return;
-        WorkroomNativeContext.ForgetLetterboxCanvases(canvas, null, null);
+        LetterboxCanvasBatch.CollectOrForget(batch, canvas);
         WorkroomView.Overlay(canvas!);
         canvas!.sortingOrder = 32690;
     }
@@ -155,6 +151,13 @@ internal sealed class RoomAudioSettingsUi
         UiElements.Stretch(label.gameObject);
         return go;
     }
+    private void MoveSlider(long sliderGeneration, int channel, float value)
+    {
+        if (sliderGeneration != generation || !open) return;
+        owner.RoomAudio.Set(channel, Mathf.RoundToInt(value));
+        Refresh();
+    }
+
     private void Refresh()
     {
         var amounts = new[] { owner.RoomAudio.MusicPercent, owner.RoomAudio.AmbiencePercent, owner.RoomAudio.EffectsPercent };

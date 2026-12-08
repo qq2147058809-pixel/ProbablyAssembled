@@ -37,6 +37,8 @@ internal static class BatchServiceMachine
     {
         var power = new GameSlotInventory();
         var modules = new GameGridInventory(MachineHelper.DEFAULT_MODULE_BAY_CONFIG, MachineHelper.DEFAULT_MODULE_BAY_WIDTH);
+        var preview = WorkroomItemInformation.PreviewWindow(item, power, modules);
+        if (preview != null) return (preview, power, modules);
         var dashboard = new BatchServiceDashboard(item);
         var window = MachineHelper.CreateMachineryWindow(!BatchServiceWorkroomHost.CreatingWindow, MachineHelper.PowerPanel(power),
             MachineHelper.Panel(LanguageText.Get("production.service.modules"), modules, "module"), dashboard.Controls);
@@ -44,7 +46,7 @@ internal static class BatchServiceMachine
         ProductionMachineSkin.Apply(window);
         ProductionMachineSkin.ApplyModules(modules);
         ProductionMachineSkin.EnablePanelDrops(window);
-        window.openCallback += dashboard.OnOpen;
+        MachineDashboardWindow.Attach(window, dashboard.OnOpen, dashboard.OnClose);
         return (window, power, modules);
     }
     private static void InitializeModule(GameItem item)
@@ -74,12 +76,11 @@ internal static class BatchServiceMachine
     private static readonly Func<int, int>? BilledEnergy = typeof(CurrentConverterHelper)
         .GetMethod("GetBilledEnergy", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
             null, new[] { typeof(int) }, null)?.CreateDelegate(typeof(Func<int, int>)) as Func<int, int>;
-    internal static int PowerCost(GameItem machine)
-    {
-        var source = MachineHelper.GetBatterySlot(machine)?.childItem;
-        return source != null && CurrentConverterHelper.IsCurrentConverter(source) && !CurrentConverterHelper.isNightCycle
-            ? CurrentConverterHelper.ToCredits(BilledEnergy?.Invoke(2) ?? 2, CurrentConverterHelper.GetRate(source)) : 0;
-    }
+    internal static int PowerCost(GameItem machine) => ConverterCost(MachineHelper.GetBatterySlot(machine)?.childItem, 2);
+
+    internal static int ConverterCost(GameItem? source, int energy) =>
+        source != null && !CurrentConverterHelper.isNightCycle && CurrentConverterHelper.IsCurrentConverter(source)
+            ? CurrentConverterHelper.ToCredits(BilledEnergy?.Invoke(energy) ?? energy, CurrentConverterHelper.GetRate(source)) : 0;
     internal static bool CanPower(GameItem machine) => CanOperate(machine) &&
         PowerHelper.CanDrawPowerSource(MachineHelper.GetBatterySlot(machine).childItem, 2);
     internal static bool UsePower(GameItem machine)

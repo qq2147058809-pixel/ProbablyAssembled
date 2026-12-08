@@ -55,8 +55,11 @@ internal sealed partial class WorkroomStorage
     internal void WorldChanged(PlayerStore store)
     {
         if (!SessionMatches(store)) return;
-        if (batch != null && !busy && !BatchInputValid(batch)) CancelBatch();
+        var cancelled = batch != null && !busy && !BatchInputValid(batch) ? CancelBatch() : null;
         RecoverPending();
+#if FORMAL_R04
+        if (cancelled != null) driver.CollectionBusiness.StorageBatchReleased(cancelled.Epoch);
+#endif
     }
     internal string? StoreNative(GameItem item) => AcquireNative(item, notifyStored: true);
     internal string? AcquireNative(GameItem item, bool notifyStored)
@@ -169,9 +172,10 @@ internal sealed partial class WorkroomStorage
 
     // Admission only. Existing records remain readable and withdrawable.
     internal static bool AcceptsIdentifier(string? identifier) => identifier != null &&
-        (BatchServiceWorkroomHost.AcceptsIdentifier(identifier) || CollectionCatalog.Find(identifier) != null || ComponentCatalog.Find(identifier) != null ||
+        (GalleryCatalog.IsItem(identifier) || BatchServiceWorkroomHost.AcceptsIdentifier(identifier) || CollectionCatalog.Find(identifier) != null || ComponentCatalog.Find(identifier) != null ||
 #if FORMAL_R04
-        identifier == ProductionMaterialCrate.Id || ProductionCatalog.IsDieSupply(identifier) || ServerRoomMachine.TryDefinition(identifier, out _) ||
+        identifier == PortableLaptop.Id || identifier == ProductionMaterialCrate.Id || ProductionCatalog.IsDieSupply(identifier) ||
+        identifier == ServerRoomMiningModel.ArrayCoprocessor || ServerRoomMachine.TryDefinition(identifier, out _) ||
 #endif
         WorkroomComponentTemplates.TryPart(identifier, out _, out _, out _) ||
         ElectronicsStorageAdmission.Accepts(identifier) || ProductionCycleMachine.IsTurboTool(identifier) ||
@@ -348,12 +352,21 @@ internal sealed partial class WorkroomStorage
             {
                 var room = State.RoomItems.Where(item => item.Item.Count == 1 && AcceptsBoxItem(item.Item.Identifier)).ToArray();
                 skipped = State.RoomItems.Count - room.Length;
-                var ids = room.Select(item => item.Id).ToArray();
-                var selected = new HashSet<string>(ids, StringComparer.Ordinal);
-                failed = ids.Length;
+                if (room.Length == 0) return;
+                failed = room.Length;
+                var selected = new HashSet<string>(room.Select(item => item.Id), StringComparer.Ordinal);
                 var next = State.Items.Select(item => selected.Contains(item.Id) ? WorkroomStorageState.Copy(item, "box", "") : item).ToList();
-                if (ids.Length != 0) State.Replace(next);
-                moved = ids.Length; failed = 0;
+                var proof = PrepareExternalReplacement(next, epoch, State.Revision);
+                try { CommitExternalPublication(proof); }
+                catch
+                {
+                    if (InspectForwardPublication(proof) == Logic.Workroom.CashRepairOutcome.Committed)
+                    { moved = room.Length; failed = 0; }
+                    throw;
+                }
+                moved = room.Length; failed = 0;
+                State.RefreshExternalPublication();
+                BusinessRuntime.Wake();
             });
         }
         else
@@ -497,7 +510,7 @@ internal sealed partial class WorkroomStorage
     }
 
     // No yield between publishing intents and resolving native ownership. Each
-    // bounded chunk shares its two publications; collectible transfers retain
+    // bounded chunk shares its two publications; first-hall originals retain
     // their existing dedicated admission and recovery path.
     private System.Collections.IEnumerator RunBatch(StoreBatch current)
     {
@@ -511,7 +524,11 @@ internal sealed partial class WorkroomStorage
                 var before = index;
                 var ok = false;
                 Run(() => { StoreChunk(current, ref index); ok = true; }, current);
-                if (!ok || batchCustody != null) { current.Failed += current.Items.Length - index; break; }
+                if (!ok || batchCustody != null)
+                {
+                    current.Failed = current.Items.Length - current.Moved - current.Skipped;
+                    break;
+                }
                 if (index == before)
                 {
                     var item = current.Items[index++];
@@ -525,7 +542,14 @@ internal sealed partial class WorkroomStorage
         {
             if (ReferenceEquals(batch, current))
             {
-                if (!current.Cancelling) { batch = null; EndCommand(); }
+                if (!current.Cancelling)
+                {
+                    batch = null;
+                    EndCommand();
+#if FORMAL_R04
+                    driver.CollectionBusiness.StorageBatchReleased(current.Epoch);
+#endif
+                }
                 if (State.Ready && State.Epoch == current.Epoch)
                 {
                     if (current.Drops != null) NotifyGroupResult(current.Audio, "shop", current.Moved, current.Skipped, current.Failed);
@@ -558,7 +582,7 @@ internal sealed partial class WorkroomStorage
             if (!AcceptsBoxItem(item.identifier) || !GeneralHelper.IsItemOwned(item)) { current.Skipped++; continue; }
             // Store's busy guard is intentional. Leave the chunk lock before
             // calling that path; do not weaken it for reentrant native callbacks.
-            if (CollectionProtection.Contains(item)) break;
+            if (CollectionProtection.ContainsFirstHall(item)) break;
             if (item.unitCount != 1 || source.IsRemoveLocked() || !Sources().Any(root => root.ReferenceKey() == source.ReferenceKey()))
             { current.Failed++; continue; }
             try
@@ -609,16 +633,18 @@ internal sealed partial class WorkroomStorage
         }
     }
 
-    private void CancelBatch()
+    private StoreBatch? CancelBatch()
     {
         var previous = batch;
-        if (previous?.Handle == null) return;
+        if (previous?.Handle == null) return null;
         // Stop may run the original enumerator's finally. Keep its handle and
         // owner reachable until both the stop and completion cleanup succeed.
         previous.Cancelling = true;
         ModRuntime.Coroutines.Stop(previous.Handle);
         previous.Handle = null;
-        if (ReferenceEquals(batch, previous)) batch = null;
+        if (!ReferenceEquals(batch, previous)) return null;
+        batch = null;
+        return previous;
     }
 
     private void NotifyGroupResult(RoomAudioRuntime? audio, string source, int moved, int skipped, int failed)

@@ -145,7 +145,11 @@ internal static class MarketVisual
         private static Exception? Finalizer(MarketQuoteRuntime.LabelScope? __state, Exception? __exception)
         {
             try { if (__state != null) __state.Owner.FinishLabel(__state); }
-            catch (Exception error) { MarketEventCatalog.Report(error); }
+            catch (Exception error)
+            {
+                MarketEventCatalog.Report(error);
+                OperationNotices.Feedback(() => OperationNotices.Show(LanguageText.Get("market.sale_label.cleanup_failed")));
+            }
             return __exception;
         }
     }

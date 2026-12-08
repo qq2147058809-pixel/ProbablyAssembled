@@ -33,6 +33,7 @@ internal static class StartingPerks
             if (previous != null && previous.source != StartingPerkRules.Source)
                 throw new InvalidOperationException("开局特性ID已被其他模组占用：" + definitions[i].Id);
         }
+        StartingMerchant.Register();
         var perks = new List<StartingPerk>();
         foreach (var definition in definitions)
         {
@@ -53,5 +54,9 @@ internal static class StartingPerks
                 throw new InvalidOperationException("开局特性注册回读不符：" + perk.id);
         }
     }
-    internal static void Unregister() => StartingPerkList.RemoveModPerks(StartingPerkRules.Source);
+    internal static void Unregister()
+    {
+        StartingMerchant.Unregister();
+        StartingPerkList.RemoveModPerks(StartingPerkRules.Source);
+    }
 }

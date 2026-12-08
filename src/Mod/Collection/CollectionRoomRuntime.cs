@@ -25,7 +25,7 @@ internal sealed class CollectionRoomContext
 internal interface ICollectionRoomFacts
 {
     CollectionRoomContext Context { get; }
-    CollectionRoomInput Input { get; }
+    CollectionRoomPlan Plan { get; }
 }
 internal interface ICollectionRoomCommand
 {
@@ -44,7 +44,7 @@ internal interface ICollectionRoomAdapter
     ICollectionRoomCommand CreateCommand(ICollectionRoomFacts facts, CollectionRoomAction action, Func<bool> active);
     void Report(string phase, Exception error);
 }
-internal enum CollectionRoomOutcome { Rejected, Stale, Committed, Failed, Unknown }
+internal enum CollectionRoomOutcome { Rejected, Stale, Committed, Failed, Unknown, CommittedWithWarning }
 
 // One displayed token executes once. An unconfirmed publication ends the
 // operation instead of retaining a recovery command across saves or scenes.
@@ -103,9 +103,7 @@ internal sealed class CollectionRoomRuntime
                 { result = view; return; }
                 var facts = adapter.Capture(context);
                 if (facts == null || ticket != generation || !adapter.IsCurrent(context)) return;
-                var plan = CollectionRoom.Quote(facts.Input);
-                if (ticket != generation || !adapter.IsCurrent(context)) return;
-                result = new View(new PreviewToken(this, ticket, facts, plan), "");
+                result = new View(new PreviewToken(this, ticket, facts, facts.Plan), "");
             });
             if (ticket != generation || result?.Token != null && !adapter.IsCurrent(result.Token.Facts.Context)) result = null;
             if (result?.Token != null) view = result;
@@ -132,6 +130,7 @@ internal sealed class CollectionRoomRuntime
         token.Used = true;
         executing = true; operation = new object();
         var result = CollectionRoomOutcome.Rejected;
+        bool commandFaulted = false;
         try
         {
             adapter.TryRunCommand(operation, () =>
@@ -142,19 +141,20 @@ internal sealed class CollectionRoomRuntime
                 pending = adapter.CreateCommand(token.Facts, action, () => executing && token.Generation == generation);
                 var before = CollectionRoomOutcome.Failed;
                 try { if (!pending.Commit()) before = CollectionRoomOutcome.Stale; }
-                catch (Exception error) { Report("commit", error); }
+                catch (Exception error) { commandFaulted = true; Report("commit", error); }
                 result = Resolve(before);
             });
         }
         catch (Exception error)
         {
+            commandFaulted = true;
             Report("execute", error);
             if (result != CollectionRoomOutcome.Committed)
                 result = pending != null ? Resolve() : CollectionRoomOutcome.Failed;
         }
         finally { pending = null; operation = null; executing = false; ResetPreviews(); }
         if (result is CollectionRoomOutcome.Failed or CollectionRoomOutcome.Unknown) faulted = true;
-        return result;
+        return commandFaulted && result == CollectionRoomOutcome.Committed ? CollectionRoomOutcome.CommittedWithWarning : result;
     }
     private CollectionRoomOutcome Resolve(CollectionRoomOutcome before = CollectionRoomOutcome.Failed)
     {

@@ -19,16 +19,8 @@ internal static class ServerRoomMiningModel
     private static readonly decimal[] Bases = { 50m, 200m, 800m, 100m, 1500m };
     private static readonly decimal[] Algorithms = { 1m, .95m, .65m, .95m, 1m };
 
-    // One unique doctor chassis (10 slots), nine ordinary T5 chassis (6 each).
-    // The strongest legal stable combination installs bride + sponsor, displays
-    // 690, and fills all remaining slots with ordinary T5 cards (large algorithm).
-    internal const decimal MaxMachineNominalHash = 17m * 95m * 1.12m * 1.05m;
-    internal const decimal MaxMachineEffectiveHash = MaxMachineNominalHash * .98m;
-    internal const decimal MaxFleetNominalHash = 71m * 95m * 1.12m * 1.05m;
-    internal const decimal MaxFleetEffectiveHash = MaxFleetNominalHash * .98m;
-    internal const decimal MaxMachineWatts = 45m + 10m * 190m * 1.35m;
-    // Configuration envelope before capacity/automatic downshift restrictions.
-    internal const decimal MaxFleetWatts = 10m * 45m + 64m * 190m * 1.35m;
+    internal const string ArrayCoprocessor = "pcrepair.array_coprocessor";
+    private const decimal CoprocessorHashBonus = .25m;
     internal const decimal MaxMachineCompute = 600m;
 
     // Registry values are ordinary copied facts supplied by the Mod mapper.
@@ -48,10 +40,12 @@ internal static class ServerRoomMiningModel
     internal sealed class Card
     {
         public string Identifier { get; set; } = "";
+        public int SlotIndex { get; set; }
         public int Tier { get; set; }
         public int VramGb { get; set; }
         public bool Intact { get; set; }
         public SpecialCard? Special { get; set; }
+        public ComponentCatalog.GpuProfile? OrdinaryProfile { get; set; }
     }
     internal sealed class CardResult
     {
@@ -89,6 +83,8 @@ internal static class ServerRoomMiningModel
         if (coin < 0 || coin >= 5) throw new ArgumentOutOfRangeException(nameof(coin));
     }
 
+    internal static int MinimumVram(int coin) => coin switch { 2 => 16, 1 or 3 => 8, _ => 4 };
+
     // Modes: 0 eco, 1 standard, 2 overclock. Pools: 0 stable, 1 floating.
     internal static Capability Evaluate(int boxTier, IReadOnlyList<Card> cards, int coin, int mode, decimal maintenance)
         => Evaluate(boxTier, cards, coin, mode, maintenance, 0, CollectionBenefits.Empty, false);
@@ -105,7 +101,8 @@ internal static class ServerRoomMiningModel
         var bonus = benefits.MiningBonusPercent + (pool == 0 ? benefits.StableMiningBonusPercent : 0) +
             (mode == 2 ? benefits.OverclockMiningBonusPercent : 0);
         var specials = new HashSet<string>(StringComparer.Ordinal);
-        var minimumVram = coin == 2 ? 16 : coin == 1 || coin == 3 ? 8 : 4;
+        var coprocessors = 0;
+        var minimumVram = MinimumVram(coin);
         for (var i = 0; i < cards.Count; i++)
         {
             var card = cards[i];
@@ -119,17 +116,24 @@ internal static class ServerRoomMiningModel
             var item = new CardResult { Index = i };
             result.Cards.Add(item);
             if (!card.Intact) { item.Reason = "broken"; continue; }
+            if (card.Identifier == ArrayCoprocessor) { coprocessors++; continue; }
             if (card.VramGb < minimumVram) { item.Reason = "vram"; continue; }
             var multiplier = special ? (pool == 0 ? profile.Stable5090Multiplier : profile.Market5090Multiplier) : 0m;
             var t = multiplier > 0 ? 4 : card.Tier - 1;
-            var h = coin == 2 ? Large[t] * (.6m + .4m * Math.Min((card.VramGb - 16m) / 16m, 1m)) :
-                coin == 1 || coin == 3 ? Memory[t] * (.75m + .25m * Math.Min((card.VramGb - 8m) / 8m, 1m)) : Core[t];
+            var ordinary = card.OrdinaryProfile;
+            var h = coin switch
+            {
+                2 => (ordinary?.LargeHash ?? Large[t]) * (.6m + .4m * Math.Min((card.VramGb - 16m) / 16m, 1m)),
+                1 or 3 => (ordinary?.MemoryHash ?? Memory[t]) * (.75m + .25m * Math.Min((card.VramGb - 8m) / 8m, 1m)),
+                _ => ordinary?.CoreHash ?? Core[t]
+            };
             item.Hash = h * (multiplier > 0 ? multiplier : 1m) * HashFactors[mode] * (1m + bonus / 100m);
             item.Watts = (special ? profile.Watts : GpuWatts[t]) * PowerFactors[mode];
             result.NominalHash += item.Hash; result.Watts += item.Watts; result.EligibleCards++;
         }
         result.Reason = maintenance == 0 ? "maintenance" : maintenance < 30 && mode == 2 ? "overclock-maintenance" : result.EligibleCards == 0 ? "no-eligible-card" : "";
         result.CanRun = result.Reason.Length == 0;
+        result.NominalHash *= 1m + CoprocessorHashBonus * coprocessors;
         result.EffectiveHash = result.NominalHash * (1m - result.RejectRate);
         result.Watts = result.CanRun ? result.Watts + BoxWatts[boxTier - 1] : 0m;
         result.CapacityWatts = doctorBody ? 0m : result.Watts;
@@ -142,7 +146,7 @@ internal static class ServerRoomMiningModel
         RequireCoin(coin); ValidateResidue(residueCoin);
         if (capacity == null || difficulty < .00000001m || difficulty > 100000000m || pool < 0 || pool > 1 ||
             (luck != .70m && luck != .85m && luck != 1m && luck != 1.15m && luck != 1.30m) ||
-            capacity.EffectiveHash < 0 || capacity.EffectiveHash > MaxMachineEffectiveHash)
+            capacity.EffectiveHash < 0)
             throw new ArgumentException("产出计算输入无效。");
         if (!capacity.CanRun) return new Production { ResidueCoin = residueCoin };
         var raw = ServerRoomTradeProtocol.Ratio.Of(capacity.EffectiveHash) * ServerRoomTradeProtocol.Ratio.Of(Algorithms[coin]) *

@@ -5,6 +5,7 @@ namespace PCExpansion.Presentation.Collection;
 /// <summary>Only gestures and visible fade animation. No storage or native objects.</summary>
 internal sealed class CollectionNavigation
 {
+    internal bool Gallery { get; private set; }
     internal int Selected { get; private set; }
     internal bool HasSelection { get; private set; }
     internal bool Closeup { get; private set; }
@@ -22,6 +23,18 @@ internal sealed class CollectionNavigation
         HasSelection = true;
         if (again) { Begin(true); return true; }
         return false;
+    }
+
+    // These buttons belong to the overview, which is itself hidden in closeup.
+    internal (bool Right, bool Left) OverviewSigns(bool enabled) => (enabled && !Gallery, enabled && Gallery);
+
+    internal bool SwitchHall(bool gallery)
+    {
+        if (Moving || Closeup || Gallery == gallery) return false;
+        Gallery = gallery;
+        HasSelection = false;
+        Selected = 0;
+        return true;
     }
 
     internal void Step(int direction)
@@ -64,7 +77,7 @@ internal sealed class CollectionNavigation
 
     internal void Reset()
     {
-        HasSelection = false; Selected = 0; Closeup = targetCloseup = false;
+        Gallery = false; HasSelection = false; Selected = 0; Closeup = targetCloseup = false;
         phase = 0; elapsed = Opacity = 0; escapeFrame = -1;
     }
 }

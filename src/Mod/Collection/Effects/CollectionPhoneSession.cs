@@ -3,8 +3,8 @@ using System.Collections.Generic;
 
 namespace PCExpansion;
 
-// This instance owns the exact native call. Scene/release failures retain its
-// phone, manager and graph; an old call never resolves through a newer Driver.
+// A failed stop retains its original call. A newly admitted storage epoch retires
+// the old callbacks without touching the new session's native phone.
 internal sealed class CollectionPhoneSession
 {
     internal const long Number = 512;
@@ -33,9 +33,10 @@ internal sealed class CollectionPhoneSession
         if (changedSession || !projection.Ready)
         {
             Invalidate();
-            if (activePhone != null) cleanupPending = true;
+            if (changedSession && projection.Ready) Cancel();
+            else if (activePhone != null) cleanupPending = true;
         }
-        storageEpoch = projection.Epoch;
+        if (projection.Ready) storageEpoch = projection.Epoch;
         if (projection.Ready && (changedSession || previousUnlock != unlocked) && effects.Owner?.PhoneClientDict is { } contacts)
             Register(contacts);
     }
@@ -174,6 +175,7 @@ internal sealed class CollectionPhoneSession
     {
         Invalidate();
         var phone = activePhone;
+        var oldDialogue = dialogue;
         try
         {
             if (phone != null)
@@ -188,12 +190,13 @@ internal sealed class CollectionPhoneSession
                     throw new InvalidOperationException("0512原电话清理上下文已变化，保留原调用并保护其他电话。");
                 cleanupPending = true; stopAttempted = true;
                 phone.StopCall();
+                if (!ReferenceEquals(dialogue, oldDialogue)) return;
                 if (ReferenceEquals(activePhone, phone))
                     throw new InvalidOperationException("0512原停止调用尚未确认完成，保留原调用等待清理。");
             }
             Cancel();
         }
-        catch { cleanupPending = true; throw; }
+        catch { if (ReferenceEquals(dialogue, oldDialogue)) cleanupPending = true; throw; }
     }
 
     private void Cancel()

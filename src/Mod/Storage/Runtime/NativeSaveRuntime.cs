@@ -151,6 +151,19 @@ internal sealed class NativeSaveRuntime
         state = Enabled && pendingNew && ReferenceEquals(owner, store) && IsNativeCurrent(store);
         if (!state) return true;
         var token = SessionToken;
+#if FORMAL_R04
+        if (driver.StartingGifts.Executing)
+        {
+            // This native call allocates its own identity. Keep the outer
+            // preparation receipt and publish only handoffs already confirmed.
+            if (initialSave) { state = false; return true; }
+            try { driver.StartingGifts.InterruptForInitialSave(store); }
+            catch (Exception error) { if (ReferenceEquals(token, SessionToken)) Failed("保存已确认的开局赠品", error); }
+            state = ReferenceEquals(token, SessionToken);
+            if (state) { initialWriteCompleted = false; initialSave = true; }
+            return true;
+        }
+#endif
         var operation = InitialOperation = new object();
 #if FORMAL_R04
         try
@@ -173,6 +186,16 @@ internal sealed class NativeSaveRuntime
     {
         if (state)
         {
+#if FORMAL_R04
+            if (driver.StartingGifts.Executing)
+            {
+                // The outer new-game sequence will still perform its own InitialSave.
+                // Do not bind a storage session or retire its operation on the inner slot.
+                initialSave = false; initialWriteCompleted = false;
+                if (error != null) Failed("首次保存", error);
+                return error;
+            }
+#endif
             initialSave = false; InitialOperation = null;
             if (error != null) Failed("首次保存", error);
             if (initialWriteCompleted && Matches(store))
@@ -230,7 +253,7 @@ internal sealed class NativeSaveRuntime
         if (pendingNew && initialSave && ReferenceEquals(owner, store) && IsNativeCurrent(store) && !string.IsNullOrEmpty(store.runID))
         {
 #if FORMAL_R04
-            try { driver.StartingGifts.BindInitialSave(store); }
+            try { if (!driver.StartingGifts.Executing) driver.StartingGifts.BindInitialSave(store); }
             catch (Exception error) { if (ReferenceEquals(token, SessionToken)) Failed("新档赠品绑定", error); }
 #endif
             if (!ReferenceEquals(token, SessionToken)) return true;
@@ -254,11 +277,16 @@ internal sealed class NativeSaveRuntime
                 if (!driver.Storage.BeforeSave()) throw new InvalidOperationException("储物保存准备未通过，本次跳过物品侧车和储物文档写入。");
                 if (!ReferenceEquals(token, SessionToken)) return true;
             }
-            if (!preserveLiveItemRecord && !liveItems.Publish(store)) throw new InvalidOperationException("完整状态侧车未发布。");
+            var liveRecord = preserveLiveItemRecord ? null : liveItems.CaptureForSave(store);
 #if FORMAL_WORKROOM
             if (!ReferenceEquals(token, SessionToken)) return true;
             if (!driver.Storage.Writer.PrepareSave()) throw new InvalidOperationException("储物状态未能编码。");
 #endif
+            if (liveRecord != null)
+            {
+                store.modData ??= new Dictionary<string, string>();
+                store.modData[NativeLiveItems.Key] = liveRecord;
+            }
         }
         catch (Exception error) { if (ReferenceEquals(token, SessionToken)) Failed("模组保存准备", error); }
         return true;

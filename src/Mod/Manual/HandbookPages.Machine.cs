@@ -38,13 +38,13 @@ internal static partial class HandbookPages
         }),
         new(LanguageText.Get("handbook.c7.title"), HandbookLayout.Dies, string.Empty, new HandbookRow[] {
             new("memory_die", LanguageText.Get("handbook.c7.h1"), LanguageText.Get("handbook.c7.t1")),
-            new("gpu_die", LanguageText.Get("handbook.c7.h2"), LanguageText.Get("handbook.c7.t2")),
+            new("gpu_die", LanguageText.Get("handbook.c7.h2"), ComponentCatalog.AmdEnabled ? LanguageText.Get("handbook.c7.amd") : LanguageText.Get("handbook.c7.t2")),
             new("chip_packager_idle", LanguageText.Get("handbook.c7.h3"), LanguageText.Get("handbook.c7.t3")),
         }),
         new(LanguageText.Get("handbook.c8.title"), HandbookLayout.Queue, string.Empty, new HandbookRow[] {
             new("parts_mill_idle", LanguageText.Get("handbook.c8.h1"), LanguageText.Get("handbook.c8.t1")),
             new("case_former_idle", LanguageText.Get("handbook.c8.h2"), LanguageText.Get("handbook.c8.t2")),
-            new("material_supply_crate", LanguageText.Get("handbook.c8.h3"), LanguageText.Get("handbook.c8.t3")),
+            new("material_supply_crate", LanguageText.Get("handbook.c8.h3"), ComponentCatalog.AmdEnabled ? LanguageText.Get("handbook.c8.amd") : LanguageText.Get("handbook.c8.t3")),
         }),
     };
 }

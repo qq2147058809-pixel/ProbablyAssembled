@@ -121,10 +121,10 @@ internal sealed partial class HandbookDiagram
         Text(rows[0].Text, 79, 444, 241, 129, 18);
         Fill(329, 400, 1, 168, PageInk.Rule);
         Text(rows[1].Heading, 341, 396, 241, 45, 21, PageInk.Heading);
-        Text(rows[1].Text, 341, 444, 241, 129, 18);
-        Rule(578);
-        Text(rows[2].Heading, 79, 588, 504, 41, 21, PageInk.Heading);
-        Text(rows[2].Text, 79, 630, 504, 97, 18);
+        Text(rows[1].Text, 341, 444, 241, 179, 18);
+        Rule(627);
+        Text(rows[2].Heading, 79, 633, 504, 27, 21, PageInk.Heading);
+        Text(rows[2].Text, 79, 663, 504, 65, 18);
     }
 
     private void Queue()
@@ -145,8 +145,8 @@ internal sealed partial class HandbookDiagram
         Art(rows[1].Art, 456, 405, 124, 76);
         Text(rows[1].Text, 79, 461, 359, 104, 18);
         Rule(572);
-        Art(rows[2].Art, 81, 594, 102, 85);
-        Text(rows[2].Heading, 204, 591, 377, 45, 21, PageInk.Heading);
-        Text(rows[2].Text, 204, 639, 377, 89, 18);
+        Art(rows[2].Art, 81, 578, 37, 29);
+        Text(rows[2].Heading, 131, 577, 452, 31, 21, PageInk.Heading);
+        Text(rows[2].Text, 79, 611, 504, 119, 18);
     }
 }

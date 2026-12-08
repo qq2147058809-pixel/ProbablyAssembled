@@ -14,7 +14,7 @@ internal static class RepairVisitorRules
             !FactionCommerceRules.AllowsTier(faction, broken.Tier, int.MaxValue))
             throw new ArgumentException("Invalid repair visitor model/faction/tier.");
         // Freeze the starting budget; restoring never consults current prices.
-        var budget = checked((int)Math.Min(int.MaxValue, Math.Max(1, ComponentCatalog.ValueFor(broken.Owner, broken.Tier, false) * 2)));
+        var budget = checked((int)Math.Min(int.MaxValue, Math.Max(1, broken.Model.Value(false) * 2)));
         if (faction == FactionCommerceRules.Upper) budget = checked(budget * 115 / 100);
         return FactionPrefix + broken.Id + "/" + budget.ToString(CultureInfo.InvariantCulture) + "/" + faction;
     }
@@ -41,5 +41,5 @@ internal static class RepairVisitorRules
 
     internal static bool Matches(ComponentCatalog.Item broken, string identifier, int count, bool damaged,
         int actualTier, bool alreadyBought) => !alreadyBought && count == 1 && !damaged &&
-        actualTier == broken.Tier && identifier == new ComponentCatalog.Item(broken.Owner, broken.Tier, false).Id;
+        actualTier == broken.Tier && identifier == broken.Model.IntactId;
 }

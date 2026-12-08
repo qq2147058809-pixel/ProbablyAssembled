@@ -66,7 +66,26 @@ internal static class NativeInventoryAccess
             {
                 if (item == null || item.unitCount != 1 || item.uniqueId == 0 || !IsStorageContainer(item) ||
                     !WorkroomStorage.Contains(pair.Grid, item) || !GeneralHelper.IsItemOwned(item)) continue;
-                var children = item.contentWindow?.As<GraphNodeStorage>()?.children;
+                var window = item.contentWindow;
+                var key = "container:" + item.identifier + ":" + item.uniqueId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (window?.childElement is MachineryPanelRow row &&
+                    item.IsGameItemType("STORAGE") && row.GetPanel("storage")?.content is MachineryTabs pages)
+                {
+                    var grids = row.children;
+                    if (grids.Count != pages.count) continue;
+                    var page = 0;
+                    while (page < grids.Count && grids[page] is GameGridInventory grid &&
+                        ReferenceEquals(grid, pages.GetTabInventory(page)) && ReferenceEquals(grid.GetParentItem(), item))
+                        page++;
+                    if (page != grids.Count) continue;
+                    for (page = 0; page < grids.Count; page++)
+                    {
+                        var pageKey = page == 0 ? key : key + ".page." + page.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        pending.Enqueue((pageKey, (GameGridInventory)grids[page], pair.Depth + 1));
+                    }
+                    continue;
+                }
+                var children = window?.As<GraphNodeStorage>()?.children;
                 if (children == null) continue;
                 GameGridInventory? content = null; var ambiguous = false;
                 foreach (var node in children)
@@ -81,7 +100,7 @@ internal static class NativeInventoryAccess
                     content = grid;
                 }
                 if (!ambiguous && content != null)
-                    pending.Enqueue(("container:" + item.identifier + ":" + item.uniqueId.ToString(System.Globalization.CultureInfo.InvariantCulture), content, pair.Depth + 1));
+                    pending.Enqueue((key, content, pair.Depth + 1));
             }
         }
     }

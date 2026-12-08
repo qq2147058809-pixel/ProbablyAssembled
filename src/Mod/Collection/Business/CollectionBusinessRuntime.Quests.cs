@@ -212,7 +212,7 @@ internal sealed partial class CollectionBusinessRuntime
             if (cash < 0 || (long)cash + node.Quote > int.MaxValue) throw new InvalidOperationException("服务器货款无法结算。");
             // The batch receipt proves all three removals; Delivery retains the empty body as its payment witness.
             node.Goods = transfer.Receipt; node.Delivery = transfer.Batch[0]; node.CashBefore = cash; node.Phase = "payment";
-            starting = new Payment(token.Context, PaymentKind.QuestCredit, "xiya", node.Receipt, cash, node.Quote);
+            starting = new Payment(token.Context, node.Receipt, cash, node.Quote);
         }
         else
         {

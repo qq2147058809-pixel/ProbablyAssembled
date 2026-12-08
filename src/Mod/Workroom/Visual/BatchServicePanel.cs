@@ -12,6 +12,8 @@ internal sealed class BatchServicePanel
     private readonly WorkroomAssemblyWindow window;
     private BatchServiceDashboard? dashboard;
     private ProductionCycleDashboard? production;
+    private object? displaySession;
+    private bool Bound => displaySession != null && ReferenceEquals(displaySession, dashboard?.DisplaySession ?? production?.DisplaySession);
     private bool placeOnOpen, dragging;
     private Vector2 dragOffset;
     internal bool Visible => (dashboard != null || production != null) && window.Open;
@@ -33,51 +35,59 @@ internal sealed class BatchServicePanel
     }
     internal void Show(BatchServiceDashboard source)
     {
-        if (!source.Current) return;
-        WorkroomPickerUi.CloseActive(driver.UiState);
-        WorkroomAutoFillUi.CloseActive(driver.UiState);
-        dashboard = source; production = null;
-        placeOnOpen = true;
-        dragging = false;
-        layer.SetActive(true); layer.transform.SetAsLastSibling();
-        window.Show(); window.Picker.ShowService(this);
+        if (source.Current && source.DisplaySession is { } session) ShowPicker(source, null, session);
     }
     internal void Show(ProductionCycleDashboard source)
     {
-        if (!source.Current) return;
+        if (source.Current && source.DisplaySession is { } session) ShowPicker(null, source, session);
+    }
+    private void ShowPicker(BatchServiceDashboard? batch, ProductionCycleDashboard? cycle, object session)
+    {
         WorkroomPickerUi.CloseActive(driver.UiState);
         WorkroomAutoFillUi.CloseActive(driver.UiState);
-        production = source; dashboard = null;
+        dashboard = batch; production = cycle; displaySession = session;
         placeOnOpen = true; dragging = false;
         layer.SetActive(true); layer.transform.SetAsLastSibling();
         window.Show(); window.Picker.ShowService(this);
     }
     internal void Close()
     {
-        dashboard = null; production = null;
+        dashboard = null; production = null; displaySession = null;
         dragging = false;
         window.Hide();
         OwnedUiCleanup.Deactivate(layer);
     }
     internal bool Scanning => production?.Scanner == true;
-    internal int ScanQuality => Scanning ? production!.DisplayedQuality : 0;
-    internal bool ListsSample(PlacementCandidate candidate) => production!.ListsCandidate(candidate);
+    internal int ScanQuality => Scanning && Bound ? production!.DisplayedQuality : 0;
+    internal bool ListsSample(PlacementCandidate candidate) => Bound && production?.ListsCandidate(candidate) == true;
     internal bool BoxOnly => production != null;
-    internal int IngotCount => production?.IngotCount ?? 0;
-    internal bool Melting => production?.BulkMelting == true;
-    internal bool Confirm() => production?.ConfirmPicker() ?? true;
-    internal bool Contains(PlacementCandidate candidate) => dashboard?.Contains(candidate) ?? production?.Contains(candidate) == true;
-    internal int Priority(PlacementCandidate candidate) => dashboard?.Priority(candidate) ?? production?.Priority(candidate) ?? int.MaxValue;
-    internal string Reason(PlacementCandidate candidate) => dashboard?.Reason(candidate) ?? production?.Reason(candidate) ?? LanguageText.Get("production.service.unavailable");
+    internal int IngotCount => Bound ? production?.IngotCount ?? 0 : 0;
+    internal bool Melting => Bound && production?.BulkMelting == true;
+    internal bool Confirm() => Bound && (production?.ConfirmPicker() ?? true);
+    internal bool Contains(PlacementCandidate candidate) => Bound && (dashboard?.Contains(candidate) ?? production!.Contains(candidate));
+    internal int Priority(PlacementCandidate candidate, string reason)
+    {
+        if (!Bound) return int.MaxValue;
+        if (dashboard != null) return dashboard.Priority(candidate);
+        return reason.Length == 0 ? 0 : 1;
+    }
+    internal string Reason(PlacementCandidate candidate) => Bound ? dashboard?.Reason(candidate) ?? production!.Reason(candidate) : LanguageText.Get("production.service.unavailable");
     internal void Toggle(PlacementCandidate candidate)
-    { if (dashboard != null) dashboard.Toggle(candidate); else production?.Toggle(candidate); }
+    {
+        if (!Bound) return;
+        if (dashboard != null) dashboard.Toggle(candidate); else production!.Toggle(candidate);
+    }
     internal void Update()
     {
-        if ((dashboard?.Current ?? production?.Current) != true || driver.UiState.ActivePicker != window.Picker)
+        if (!Bound || driver.UiState.ActivePicker != window.Picker)
         {
             Close();
             return;
         }
+        UpdatePopupPosition();
+    }
+    private void UpdatePopupPosition()
+    {
         var popup = window.Picker.ServicePopupRect;
         if (popup == null) return;
         var parent = (RectTransform)popup.parent;

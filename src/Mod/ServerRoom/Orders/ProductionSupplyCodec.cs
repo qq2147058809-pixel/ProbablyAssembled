@@ -22,7 +22,7 @@ internal static class ProductionSupplyCodec
             Fields(root, "Version", "Run", "Slot", "Revision", "LastDieOrderDay", "LastBasketDay", "MaterialNextDay", "Orders");
             Types(root, JTokenType.Integer, "LastBasketDay");
         }
-        else if (version == ProductionSupplyRules.CurrentVersion)
+        else if (version is 3 or ProductionSupplyRules.CurrentVersion)
         {
             Fields(root, "Version", "Run", "Slot", "Revision", "LastDieOrderDay", "MaterialLastOrderDay", "DieLastOrderDay",
                 "MaterialNextDay", "Orders");
@@ -33,7 +33,8 @@ internal static class ProductionSupplyCodec
             throw new InvalidOperationException("供应订单列表无效。");
         Types(root, JTokenType.Integer, "Slot", "Revision", "LastDieOrderDay");
         Types(root, JTokenType.String, "Run");
-        IntegerMap(root["MaterialNextDay"]!, false);
+        foreach (var field in ((JObject)root["MaterialNextDay"]!).Properties())
+            if (field.Value.Type != JTokenType.Integer) throw new InvalidOperationException("材料预约日期类型无效。");
         foreach (var token in orders)
         {
             if (version == 1)
@@ -52,7 +53,7 @@ internal static class ProductionSupplyCodec
             Types(order, JTokenType.String, "Id", "ItemId", "VisitId");
             Types(order, JTokenType.Boolean, "Posted");
             if (version != 1) Types(order, JTokenType.String, "BasketId");
-            if (version == ProductionSupplyRules.CurrentVersion)
+            if (version >= 3)
                 Types(order, JTokenType.Boolean, "CompanyOrder", "LooseStock");
             else
             {
@@ -60,9 +61,29 @@ internal static class ProductionSupplyCodec
                 Types(order, JTokenType.Integer, "BlueprintPrice");
                 order.Remove("BlueprintId");
                 order.Remove("BlueprintPrice");
-                order["LooseStock"] = (bool)order["Posted"]! && ProductionCatalog.IsDieSupply((string)order["ItemId"]!);
+                order["LooseStock"] = (bool)order["Posted"]! && ProductionCatalog.SavedSupplyLimits((string)order["ItemId"]!)?.Channel == ProductionSupplyChannel.Dies;
             }
-            IntegerMap(order["Receipts"]!, true);
+            var receipts = (JObject)order["Receipts"]!;
+            foreach (var field in receipts.Properties().ToArray())
+            {
+                if (!int.TryParse(field.Name, NumberStyles.None, CultureInfo.InvariantCulture, out var nativeId) ||
+                    nativeId <= 0 || nativeId.ToString(CultureInfo.InvariantCulture) != field.Name)
+                    throw new InvalidOperationException("供应成交原物身份无效。");
+                if (version < 4)
+                {
+                    if (field.Value.Type != JTokenType.Integer) throw new InvalidOperationException("旧供应成交数量无效。");
+                    field.Value = new JObject { ["Quantity"] = (int)field.Value, ["Cost"] = null,
+                        ["WholesaleId"] = "", ["WholesaleTotal"] = null };
+                    continue;
+                }
+                var receipt = field.Value;
+                Fields(receipt, "Quantity", "Cost", "WholesaleId", "WholesaleTotal");
+                Types(receipt, JTokenType.Integer, "Quantity");
+                Types(receipt, JTokenType.String, "WholesaleId");
+                if (receipt["Cost"]!.Type is not (JTokenType.Integer or JTokenType.Null) ||
+                    receipt["WholesaleTotal"]!.Type is not (JTokenType.Integer or JTokenType.Null))
+                    throw new InvalidOperationException("供应成交金额类型无效。");
+            }
         }
         var lastSharedOrderDay = -1;
         if (version == 2)
@@ -100,7 +121,7 @@ internal static class ProductionSupplyCodec
         return value;
 
         int LastSavedOrderDay(ProductionSupplyChannel channel) =>
-            ProductionSupplyRules.ForCompany(value, channel).Where(order => order.BasketId.Length != 0)
+            ProductionSupplyRules.SavedCompanyOrders(value, channel).Where(order => order.BasketId.Length != 0)
                 .Select(order => order.OrderDay).DefaultIfEmpty(-1).Max();
     }
     internal static string Serialize(ProductionSupplyRules.Document value) => FormalServerRoomJson.Serialize(value);
@@ -108,13 +129,6 @@ internal static class ProductionSupplyCodec
     {
         foreach (var key in keys)
             if (owner[key]?.Type != type) throw new InvalidOperationException("供应订单字段类型无效：" + key);
-    }
-    private static void IntegerMap(JToken token, bool numericKeys)
-    {
-        foreach (var field in ((JObject)token).Properties())
-            if (field.Value.Type != JTokenType.Integer || numericKeys &&
-                (!int.TryParse(field.Name, NumberStyles.None, CultureInfo.InvariantCulture, out var key) || key <= 0 || key.ToString(CultureInfo.InvariantCulture) != field.Name))
-                throw new InvalidOperationException("供应订单日期或成交字典类型无效。");
     }
     private static void Fields(JToken token, params string[] expected)
     {

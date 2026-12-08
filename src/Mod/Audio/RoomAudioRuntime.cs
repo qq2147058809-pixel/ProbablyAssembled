@@ -14,16 +14,19 @@ internal sealed partial class RoomAudioRuntime
     {
         internal AudioSource Source = null!;
         internal int Priority;
-        internal float Gain;
+        internal float Gain, AppliedVolume;
         internal string Cue = "";
     }
     private GameObject? root;
     private readonly List<GameObject> unparented = new();
     private AudioSource[] music = Array.Empty<AudioSource>(), ambience = Array.Empty<AudioSource>();
+    private static readonly string[] AmbienceLoops = { "workroom_loop", "ventilation_loop", "fan_loop" };
+    private readonly float[] musicVolumes = new float[2], ambienceVolumes = new float[3];
     private readonly List<Voice> voices = new();
     private readonly Dictionary<string, long> cooldown = new(StringComparer.Ordinal);
     private readonly Dictionary<UiReference, float> nativeGains = new();
     private IModPreferenceGroup? preferences;
+    private bool volumeChanged;
     private IModPreference<int>? musicSetting, ambienceSetting, effectsSetting;
     private WorkroomTransition.Region region;
     private int activeMusic, mainThread, batchDepth;
@@ -61,6 +64,7 @@ internal sealed partial class RoomAudioRuntime
         RoomAudioNative.ValidateBindings();
         mainThread = Thread.CurrentThread.ManagedThreadId;
         preferences = category;
+        volumeChanged = false;
         musicSetting = category.CreateEntry("RoomMusicVolume", 60, Text("music"));
         ambienceSetting = category.CreateEntry("RoomAmbienceVolume", 35, Text("ambience"));
         effectsSetting = category.CreateEntry("RoomEffectsVolume", 70, Text("effects"));
@@ -108,12 +112,22 @@ internal sealed partial class RoomAudioRuntime
     internal void Set(int channel, int value)
     {
         var entry = channel == 0 ? musicSetting : channel == 1 ? ambienceSetting : effectsSetting;
-        if (entry != null) entry.Value = Percent(value);
+        var percent = Percent(value);
+        if (entry == null || entry.Value == percent) return;
+        entry.Value = percent;
+        volumeChanged = true;
     }
     internal void SaveSettings()
     {
-        try { preferences?.Save(); }
-        catch (Exception ex) { Warn(ex); }
+        if (!volumeChanged) return;
+        try { preferences!.Save(); }
+        catch (System.IO.IOException ex)
+        {
+            Warn(ex);
+            OperationNotices.Feedback(() => OperationNotices.Show(LanguageText.Get("preferences.save_failed")));
+            return;
+        }
+        volumeChanged = false;
     }
     private AudioSource Source(string name)
     {
@@ -127,8 +141,16 @@ internal sealed partial class RoomAudioRuntime
         source.ignoreListenerPause = false;
         return source;
     }
+    private static void ApplyVolume(AudioSource source, ref float applied, float target)
+    {
+        if (applied == target) return;
+        source.volume = target;
+        applied = target;
+    }
     private void Build()
     {
+        Array.Clear(musicVolumes, 0, musicVolumes.Length);
+        Array.Clear(ambienceVolumes, 0, ambienceVolumes.Length);
         root = new GameObject("PCExpansion.RegionAudio");
         music = new[] { Source("MusicA"), Source("MusicB") };
         ambience = new[] { Source("Room"), Source("Ventilation"), Source("Fans") };
@@ -159,10 +181,9 @@ internal sealed partial class RoomAudioRuntime
             (region == WorkroomTransition.Region.ServerRoom && !assets.TryLoop("fan_loop", out _))) return;
         if (!nativeCaptured) CaptureNative();
         if (!cassettePriority) PlayTheme(theme!);
-        var names = new[] { "workroom_loop", "ventilation_loop", "fan_loop" };
         for (var i = 0; i < ambience.Length; i++)
         {
-            if (!assets.TryLoop(names[i], out var clip) || SameClip(ambience[i].clip, clip!)) continue;
+            if (!assets.TryLoop(AmbienceLoops[i], out var clip) || SameClip(ambience[i].clip, clip!)) continue;
             ambience[i].Stop();
             ambience[i].clip = clip;
             ambience[i].Play();
@@ -170,8 +191,9 @@ internal sealed partial class RoomAudioRuntime
     }
     private void PlayTheme(AudioClip theme)
     {
-        var target = Array.FindIndex(music, source => SameClip(source.clip, theme));
-        var newClip = target < 0;
+        var target = 0;
+        while (target < music.Length && !SameClip(music[target].clip, theme)) target++;
+        var newClip = target == music.Length;
         if (newClip)
         {
             target = 1 - activeMusic;
@@ -201,11 +223,15 @@ internal sealed partial class RoomAudioRuntime
             ReadRunning();
             var frame = mix.Step((RoomAudioRegion)region, Time.unscaledDeltaTime, paused, priorityTakeover,
                 EmporiumOption.Instance?.musicVolume ?? 1, MusicPercent, AmbiencePercent, EffectsPercent);
-            music[0].volume = frame.MusicA; music[1].volume = frame.MusicB;
+            ApplyVolume(music[0], ref musicVolumes[0], frame.MusicA);
+            ApplyVolume(music[1], ref musicVolumes[1], frame.MusicB);
             for (var index = 0; index < music.Length; index++)
                 if (mix.MusicSilent(index) && music[index].isPlaying) RoomAudioNative.Stop(music[index]);
-            ambience[0].volume = frame.Room; ambience[1].volume = frame.Ventilation; ambience[2].volume = frame.Fans;
-            foreach (var voice in voices) voice.Source.volume = Math.Clamp(frame.Effects * voice.Gain, 0, 1);
+            ApplyVolume(ambience[0], ref ambienceVolumes[0], frame.Room);
+            ApplyVolume(ambience[1], ref ambienceVolumes[1], frame.Ventilation);
+            ApplyVolume(ambience[2], ref ambienceVolumes[2], frame.Fans);
+            foreach (var voice in voices)
+                ApplyVolume(voice.Source, ref voice.AppliedVolume, Math.Clamp(frame.Effects * voice.Gain, 0, 1));
             if (region == WorkroomTransition.Region.Shop && !paused && mix.Faded)
             {
                 RestoreNative();
@@ -272,7 +298,7 @@ internal sealed partial class RoomAudioRuntime
             var original = !clip!.name.StartsWith("PCExpansion.", StringComparison.Ordinal);
             voice.Gain = original ? NativeGain(clip) : 1;
             if (cue is "ui" or "door") voice.Gain *= .65f;
-            voice.Source.volume = Mathf.Clamp01(EffectsPercent / 100f * voice.Gain);
+            ApplyVolume(voice.Source, ref voice.AppliedVolume, Mathf.Clamp01(EffectsPercent / 100f * voice.Gain));
             voice.Priority = priority; voice.Cue = cue; voice.Source.Play();
             cooldown[throttle] = now + RoomAudioCues.Cooldown(cue);
             if (cue == "warning") warningLatched = true;

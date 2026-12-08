@@ -16,7 +16,11 @@ internal sealed partial class CollectionBusinessRuntime
         internal readonly StoreClient? Client;
         internal readonly int Cash, Day;
         internal readonly bool Buy;
+        internal readonly bool DirectPurchase;
         internal readonly TradeScope? Parent;
+        internal (string Visit, string Slug)? AyeOffer;
+        internal AyeWholesaleCall? Wholesale;
+        internal bool DoctorOriginal;
         internal long ChildrenDelta;
         internal int Amount, Id, Tier;
         internal UiReference Item;
@@ -25,8 +29,13 @@ internal sealed partial class CollectionBusinessRuntime
         internal readonly NpcStoriesRuntime? Stories;
         internal readonly string StoryReceipt = "native-trade:" + Guid.NewGuid().ToString("N");
         internal TradeScope(CollectionBusinessRuntime runtime, CollectionBusinessContext context, StoreClient? client,
-            int cash, int day, bool buy, TradeScope? parent)
-        { Runtime = runtime; Context = context; Client = client; Cash = cash; Day = day; Buy = buy; Parent = parent; Stories=WorkroomDriver.Current?.NpcStories; }
+            int cash, int day, MethodBase method, TradeScope? parent)
+        {
+            Runtime = runtime; Context = context; Client = client; Cash = cash; Day = day; Parent = parent;
+            Buy = method.Name != nameof(PlayerStore.SellItem);
+            DirectPurchase = method.Name == nameof(PlayerStore.BuyItem);
+            Stories = WorkroomDriver.Current?.NpcStories;
+        }
     }
     internal sealed class ScavengeScope
     {
@@ -51,7 +60,7 @@ internal sealed partial class CollectionBusinessRuntime
             int requested, bool scavenged, bool box)
         { Runtime = runtime; Context = context; Scope = scope; Requested = requested; Scavenged = scavenged; Box = box; }
     }
-    private enum ReceiptKind { Box, Sale, Scavenge }
+    private enum ReceiptKind { Box, Sale, Scavenge, AyePurchase, AyeWholesale, DoctorPurchase }
     private sealed class Receipt
     {
         internal readonly CollectionBusinessContext Context;
@@ -59,8 +68,18 @@ internal sealed partial class CollectionBusinessRuntime
         internal readonly int Id, Tier, Day;
         internal readonly string Source;
         internal readonly bool Computer;
+        internal readonly CollectionShopsState.Purchase? AyePurchase;
+        internal readonly CollectionShopsState.WholesalePurchase? AyeWholesale;
         internal Receipt(CollectionBusinessContext context, ReceiptKind kind, int id, int tier, int day, string source, bool computer = false)
         { Context = context; Kind = kind; Id = id; Tier = tier; Day = day; Source = source; Computer = computer; }
+
+        internal Receipt(CollectionBusinessContext context, CollectionShopsState.Purchase purchase)
+            : this(context, ReceiptKind.AyePurchase, 0, 0, 0, "")
+        { AyePurchase = purchase; }
+
+        internal Receipt(CollectionBusinessContext context, CollectionShopsState.WholesalePurchase purchase)
+            : this(context, ReceiptKind.AyeWholesale, 0, 0, 0, "")
+        { AyeWholesale = purchase; }
     }
     private sealed class ReceiptFault
     {
@@ -99,6 +118,21 @@ internal sealed partial class CollectionBusinessRuntime
             if (scope == null) return false;
             trade = scope; return true;
         }
+        // Each native BuyItem in Aye's cart can finish before its receipt can
+        // acquire the writer. The next original still needs its own cash and
+        // trade scope while the preceding confirmed receipt waits to publish.
+        if (method.Name == nameof(PlayerStore.BuyItem) && suppliedAye is { } supplied &&
+            BeforeSave() && opening?.InProgress != true && !adapter.Rewards.Pending &&
+            adapter.IsCurrent(supplied.Context))
+        {
+            var purchase = CaptureTrade(store, method);
+            if (purchase?.Client is { } seller && seller.ReferenceKey() == supplied.Client &&
+                TryGetAyeTradeVisit(purchase.Context, seller, out var visit) && visit == supplied.Visit)
+            {
+                trade = scope = purchase;
+                return true;
+            }
+        }
         TradeScope? next = null;
         var admitted = NativeAdmission(() =>
         {
@@ -122,19 +156,35 @@ internal sealed partial class CollectionBusinessRuntime
         var cash = adapter.Cash(context);
         var day = adapter.Day;
         if (!adapter.IsCurrent(context)) return null;
-        return new TradeScope(this, context, client, cash, day,
-            method.Name != nameof(PlayerStore.SellItem), trade);
+        return new TradeScope(this, context, client, cash, day, method, trade);
     }
     internal void EndTrade(TradeScope scope, Exception? error)
     {
+        if (ReferenceEquals(trade, scope) && !adapter.IsCurrent(scope.Context))
+        {
+            trade = scope.Parent;
+            if (trade == null && bound != null && adapter.IsCurrent(bound)) ActivateBoundSession();
+            return;
+        }
         long? ownDelta=null;
         try
         {
-            if (!ReferenceEquals(trade, scope) || !adapter.IsCurrent(scope.Context)) throw new InvalidOperationException("收藏成交原会话或嵌套作用域变化。");
+            if (!ReferenceEquals(trade, scope)) throw new InvalidOperationException("收藏成交嵌套作用域变化。");
             var delta = (long)adapter.Cash(scope.Context) - scope.Cash;
             if (scope.Parent != null) scope.Parent.ChildrenDelta += delta;
             ownDelta=delta-scope.ChildrenDelta;
             var paid = scope.Buy ? -ownDelta.Value : ownDelta.Value;
+            if (scope.Wholesale is { } wholesale)
+            {
+                if (!scope.ObservationFailed) ConfirmAyeWholesale(scope, wholesale, paid, error);
+                return;
+            }
+
+            if (!scope.ObservationFailed && scope.AyeOffer is { } offer)
+                ConfirmAyePurchase(scope, offer, paid, error);
+            if (!scope.ObservationFailed && scope.DoctorOriginal && !scope.Conflict && paid == scope.Amount &&
+                scope.Bought is { } original && IsAcquiredOriginal(original, scope.Item, scope.Id, 1))
+                Enqueue(new Receipt(scope.Context, ReceiptKind.DoctorPurchase, scope.Id, 0, scope.Day, Guid.NewGuid().ToString("N")));
             // A native exception may arrive between the cash and ownership steps.
             // Earlier completed child trades still contribute to the parent's cash accounting.
             if (scope.ObservationFailed || error != null && (!scope.Callback || scope.Conflict || scope.Amount <= 0 ||
@@ -190,11 +240,53 @@ internal sealed partial class CollectionBusinessRuntime
         if (scope == null || !scope.Buy || !ReferenceEquals(scope.Context.Owner, store) || item == null) return;
         try
         {
-            scope.NpcConflict |= scope.Context.Owner.currentClientInstance?.GetClientBlueprint()?.ReferenceKey() != scope.Client?.ReferenceKey();
+            if (scope.Wholesale is { } wholesale)
+            {
+                ObserveWholesaleBought(scope, wholesale, item);
+                return;
+            }
+            var firstCallback = !scope.Callback;
             TradeCallback(scope, item, amount); scope.Bought = item; scope.Tier = IsBox(item) ? CaseUnboxing.TierOf(item) : 0;
+            if (firstCallback && scope.Client is { } doctor && IsDoctor(doctor) &&
+                IsUnownedDoctorStock(item))
+                scope.DoctorOriginal = true;
+            if (firstCallback && scope.DirectPurchase && scope.Client is { } client &&
+                TryGetAyeTradeVisit(scope.Context, client, out var visit))
+            {
+                if (AyeShopStock.TryReadOffer(item, visit, out var slug) && !GeneralHelper.IsItemOwned(item) &&
+                    WorkroomStorage.Contains(item.parentInventory, item))
+                    scope.AyeOffer = (visit, slug);
+            }
+            else
+                scope.NpcConflict |= adapter.Client(scope.Context)?.ReferenceKey() != scope.Client?.ReferenceKey();
         }
         catch (Exception failure) { TradeObservationFailed(scope, "buy-callback", failure); }
     }
+    private void ConfirmAyePurchase(TradeScope scope, (string Visit, string Slug) offer, long paid, Exception? error)
+    {
+        if (error != null && paid == 0) return;
+        // REV16 assigns ownership in OnItemBought before debiting cash. The
+        // finalizer must see both. A full inventory or the player's setting
+        // can leave the acquired original in the negotiation inventory.
+        if (scope.Conflict || scope.NpcConflict || scope.Amount < 0 || scope.Amount > scope.Cash || paid != scope.Amount ||
+            scope.Bought is not { } item || !IsAcquiredOriginal(item, scope.Item, scope.Id, 1))
+            throw new InvalidOperationException("阿夜原生成交的实扣或原物归属未确认。");
+
+        Enqueue(new Receipt(scope.Context, new CollectionShopsState.Purchase
+        {
+            Slug = offer.Slug,
+            Visit = offer.Visit,
+            Receipt = Guid.NewGuid().ToString("N"),
+            Phase = "native",
+            NativeId = scope.Id,
+            Before = scope.Cash,
+            Target = scope.Cash - scope.Amount
+        }));
+    }
+    private static bool IsAcquiredOriginal(GameItem item, UiReference reference, int nativeId, int count) =>
+        item.ReferenceKey() == reference && item.uniqueId == nativeId && item.unitCount == count &&
+        WorkroomStorage.Contains(item.parentInventory, item) && GeneralHelper.IsItemOwned(item);
+
     internal void SoldCallback(StoreClient client, GameItem item, int amount)
     {
         var scope = trade;
@@ -302,7 +394,19 @@ internal sealed partial class CollectionBusinessRuntime
         Drain();
         Present(adapter.Wake);
     }
-    internal void Drain()
+    internal void StorageBatchReleased(long epoch)
+    {
+        if (!adapter.Enabled) return;
+        var pending = receipts.FirstOrDefault(receipt => receipt.Context.Epoch == epoch &&
+            receipt.Kind is ReceiptKind.AyePurchase or ReceiptKind.AyeWholesale);
+        if (pending == null) return;
+
+        try { DrainReceipts(advanceSources: false); }
+        catch (Exception failure) { NativeFailure("storage-batch-receipts", pending, failure); }
+    }
+    internal void Drain() => DrainReceipts(advanceSources: true);
+
+    private void DrainReceipts(bool advanceSources)
     {
         if (draining || executing || publication != null || payment != null || trade != null || scavenging != null ||
             !OwnerCurrent()) return;
@@ -316,7 +420,7 @@ internal sealed partial class CollectionBusinessRuntime
                 {
                     foreach (var receipt in batch) adapter.RequireCurrent(receipt.Context);
                     var ledger = CandidateLedger();
-                    foreach (var receipt in batch) ApplyReceipt(ledger, receipt);
+                    foreach (var receipt in batch) ledger = ApplyReceipt(ledger, receipt);
                     PublishLedger(context, ledger, () =>
                     {
                         foreach (var receipt in batch)
@@ -328,12 +432,18 @@ internal sealed partial class CollectionBusinessRuntime
                 });
                 if (publication != null || outcome != CollectionBusinessOutcome.Committed) return;
             }
-            AdvanceSources();
+            if (advanceSources) AdvanceSources();
         }
         finally { draining = false; }
     }
-    private static void ApplyReceipt(CollectionLedger.Document ledger, Receipt receipt)
+    private static CollectionLedger.Document ApplyReceipt(CollectionLedger.Document ledger, Receipt receipt)
     {
+        if (receipt.Kind == ReceiptKind.AyePurchase) return ApplyAyePurchase(ledger, receipt.AyePurchase!);
+        if (receipt.Kind == ReceiptKind.AyeWholesale) return ApplyAyeWholesale(ledger, receipt.AyeWholesale!);
+        if (receipt.Kind == ReceiptKind.DoctorPurchase)
+            return DoctorAlreadyBought(ReadShops(ledger), ledger) ? ledger :
+                RegisterShopCollection(ledger, CollectionShopRules.DoctorOriginal, "broken", receipt.Source, receipt.Id);
+
         var seed = receipt.Context.Run + ":" + receipt.Context.Slot;
         if (receipt.Kind == ReceiptKind.Box) CollectionProgress.AcquireBox(ledger, receipt.Id, receipt.Tier, receipt.Day, seed);
         else if (receipt.Kind == ReceiptKind.Scavenge)
@@ -344,7 +454,40 @@ internal sealed partial class CollectionBusinessRuntime
         {
             if (receipt.Computer) ledger.Progress.SoldComputers.Add(receipt.Id);
         }
+        return ledger;
     }
+
+    private static CollectionLedger.Document ApplyAyePurchase(CollectionLedger.Document ledger, CollectionShopsState.Purchase purchase)
+    {
+        var shops = CollectionShopsState.Read(ledger.Progress.Data[CollectionShopsState.Key]);
+        if (shops.Visit != purchase.Visit || !AyeOfferAvailable(shops, ledger, purchase.Slug))
+            throw new InvalidOperationException("阿夜成交凭据不匹配原访问货单。");
+
+        if (GalleryCatalog.Find(purchase.Slug) is { Index: < 3 })
+        {
+            GalleryCustody.MarkPurchased(ledger, purchase.Slug);
+            return ledger;
+        }
+        if (purchase.Slug == CollectionShopRules.Hat)
+            ledger = RegisterShopCollection(ledger, CollectionShopRules.Hat, "intact", purchase.Receipt, purchase.NativeId!.Value);
+
+        shops.Purchases.Add(purchase);
+        ledger.Progress.Data[CollectionShopsState.Key] = CollectionShopsState.Write(shops);
+        return ledger;
+    }
+
+    private static CollectionLedger.Document RegisterShopCollection(CollectionLedger.Document ledger, string slug, string condition,
+        string receipt, int nativeId)
+    {
+        var type = CollectionProgress.Type(slug);
+        var source = "shop:" + receipt;
+        ledger = CollectionLedger.Reserve(ledger, type, source, condition);
+        ledger = CollectionLedger.AttachPending(ledger, type, source, nativeId, receipt);
+        ledger = CollectionLedger.Acquire(ledger, type, source, nativeId, receipt);
+        var entry = ledger.Entries.Single(value => value.TypeId == type);
+        return CollectionLedger.TransferExternal(ledger, type, entry.InstanceId);
+    }
+
     internal bool RecordNight(int day, ServerRoomEconomy.DayResult result, IReadOnlyList<ServerRoomEconomy.MachineFact> facts,
         ServerRoomRuntime.NightTicket? original = null)
     {
@@ -362,9 +505,6 @@ internal sealed partial class CollectionBusinessRuntime
                 if (produced.Length == 0) { outcome = CollectionBusinessOutcome.Committed; return; }
                 var ledger = CandidateLedger(); var progress = ledger.Progress; var changed = progress.MiningDays.Add(day);
                 foreach (var machine in produced) changed |= progress.Coins.Add(machine.Coin);
-                if (produced.Select(machine => machine.UniqueId).Distinct().Count() >= 3 &&
-                    produced.Any(machine => facts.Any(fact => fact.UniqueId == machine.UniqueId && fact.Kind == "mining" && fact.Tier == 5)))
-                    changed |= progress.DoctorDays.Add(day);
                 if (changed) PublishLedger(context, ledger);
                 else outcome = CollectionBusinessOutcome.Committed;
             }) == CollectionBusinessOutcome.Committed;

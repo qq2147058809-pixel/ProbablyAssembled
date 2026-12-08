@@ -24,11 +24,14 @@ internal sealed class ModEnvironment
     private readonly ModLog log;
     private readonly Func<bool> entryEnabled;
     private readonly ItemCatalog catalog = new();
+    private readonly SeizureBoxItemDetails seizureBoxDetails = new();
     private readonly ConsoleFontFallback font = new();
     private WorkroomDriver? driver;
     private ModHost? host;
     private GameObject? hostRoot;
     private IModPreferenceGroup? audioPreferences;
+    private const string AmdChannel = AmdPlatformContent.ModId + ":platform_v1";
+    private bool amdSubscribed, gallerySubscribed;
     private bool initialized, cleanupPending, language, perks, driverStarted, hooks, audioLabels, audioAssets, hostReleased, waterLocale;
 #if FORMAL_DIAGNOSTICS
     private CommandData? statusCommand;
@@ -71,6 +74,7 @@ internal sealed class ModEnvironment
     {
         if (!initialized || driver == null) throw new InvalidOperationException("Mod配置尚未完成。");
         if (cleanupPending) throw new InvalidOperationException("旧资源尚未清理；先显式调用禁用完成原清理。");
+        if (!NativeUiHooks.Ready) ValidateWorkroomPatches();
         hostReleased = false;
         host = ModHost.Create(driver, value => hostRoot = value);
         ModRuntime.BindCoroutines(host);
@@ -84,11 +88,13 @@ internal sealed class ModEnvironment
         language = true; LanguageText.SetOwnerEnabled(true);
         perks = true; StartingPerks.Register();
         driverStarted = true; driver.Enable();
+        SubscribeToAddonCatalogs();
         hooks = true;
         ModHook.OnModItemDirectoryInit += Register;
         ModHook.OnNewGameStarted += NewGame;
         ModHook.OnGameLoadedInit += LoadedInit;
         ModHook.OnGameLoadedLate += LoadedLate;
+        seizureBoxDetails.Attach();
 #if FORMAL_DIAGNOSTICS
         diagnostics!.Enable();
         statusCommand = new LambdaCommandData((Func<string>)Status, "pce-r04-status", "只读显示完整内部候选接入状态。");
@@ -115,9 +121,23 @@ internal sealed class ModEnvironment
         // still enabled, then stops its own frame processing.
         var cleanup = new OwnedUiCleanup();
         cleanup.Run("environment.business", BusinessWork.CancelAll);
+        cleanup.Run("environment.seizure-box-details", seizureBoxDetails.Detach);
         cleanup.Run("environment.driver", () =>
         {
             if (driverStarted) { driver!.Release(); driverStarted = false; }
+        });
+        cleanup.Run("environment.gallery-subscription", () =>
+        {
+            if (gallerySubscribed)
+            {
+                ModHelper.OffMessage(manifest.ID, GalleryContent.Channel, RegisterGallery);
+                gallerySubscribed = false;
+            }
+            GalleryContent.Disable();
+        });
+        cleanup.Run("environment.amd-subscription", () =>
+        {
+            if (amdSubscribed) { ModHelper.OffMessage(manifest.ID, AmdChannel, RegisterAmdPlatform); amdSubscribed = false; }
         });
         cleanup.Run("environment.events", () =>
         {
@@ -144,6 +164,7 @@ internal sealed class ModEnvironment
         // Never destroy the root while a view/input owner still needs explicit cleanup.
         if (hostRoot != null) { ModHost.DestroyRoot(hostRoot); hostRoot = null; host = null; }
         driver?.SaveSession.Deactivate();
+        NativeUiHooks.Invalidate();
         if (discardConfiguration && driver != null) { driver.Detach(); driver = null; initialized = false; }
         cleanupPending = false;
     }
@@ -157,6 +178,42 @@ internal sealed class ModEnvironment
         ServerRoomBrowserTheme.RefreshLabels();
     }
 
+    private void SubscribeToAddonCatalogs()
+    {
+        // Prerequisites start first. Mods contains only completed loads at this point.
+        if (ModLoader.IsModEnabled(GalleryContent.ModId))
+        {
+            ModHelper.OnMessage(manifest.ID, GalleryContent.Channel, RegisterGallery);
+            gallerySubscribed = true;
+        }
+        ModHelper.OnMessage(manifest.ID, AmdChannel, RegisterAmdPlatform);
+        amdSubscribed = true;
+    }
+
+    private void RegisterGallery(string sender, object payload)
+    {
+        if (sender != GalleryContent.ModId) return;
+        if (payload is false) GalleryContent.Disable();
+        else if (payload is IReadOnlyDictionary<string, byte[]> files)
+        {
+            var firstCatalog = !GalleryContent.Enabled;
+            GalleryContent.Accept(files);
+            ModHelper.SendMessage(manifest.ID, GalleryContent.Accepted, true);
+            if (firstCatalog) driver?.NpcCommerce.GalleryEnabled();
+        }
+    }
+
+    private void RegisterAmdPlatform(string sender, object payload)
+    {
+        if (sender != AmdPlatformContent.ModId) return;
+        if (payload is false) catalog.DisableAmd();
+        else if (payload is IReadOnlyDictionary<string, byte[]> files)
+        {
+            catalog.StageAmd(files);
+            ModHelper.SendMessage(manifest.ID, "amd_platform_accepted_v1", true);
+            Log("AMD 平台型号已接收。");
+        }
+    }
     private void Register(ModItemDirectory directory) { catalog.Register(directory); Log("正式物品工厂已注册：" + catalog.Count); }
     private void NewGame(string scenario)
     {
@@ -181,7 +238,7 @@ internal sealed class ModEnvironment
 #if FORMAL_DIAGNOSTICS
         diagnostics?.OnLoaded(owner);
 #endif
-        Log("工作间已绑定实际存档会话；原物保管保持。");
+        if (driver.SessionAdmissionFailure == null) Log("工作间已绑定实际存档会话；原物保管保持。");
     }
 #if FORMAL_DIAGNOSTICS
     private string Status()
@@ -228,7 +285,21 @@ internal sealed class ModEnvironment
             public string DisplayName { get; set; }
             internal NativePreferenceGroup(ModConfig config, string section, string displayName)
             { this.config = config; this.section = section; DisplayName = displayName; }
-            public void Save() => config.Save();
+            public void Save()
+            {
+                // The native writer catches I/O errors and reports them synchronously through Unity.
+                var prefix = "[ModConfig] " + config.ModId + ": could not write " + config.FilePath + ": ";
+                string? failure = null;
+                void Observe(string message, string stack, LogType type)
+                {
+                    if (type == LogType.Error && message.StartsWith(prefix, StringComparison.Ordinal))
+                        failure = message;
+                }
+                Application.logMessageReceived += Observe;
+                try { config.Save(); }
+                finally { Application.logMessageReceived -= Observe; }
+                if (failure != null) throw new IOException(failure);
+            }
             public IModPreference<T> CreateEntry<T>(string key, T defaultValue, string displayName, string description = "")
             {
                 var result = new NativePreference<T>(displayName, description);
@@ -257,6 +328,13 @@ internal sealed class ModEnvironment
             internal NativePreference(string label, string description)
             { DisplayName = label; Description = description; }
             internal void Bind(ConfigEntry<T> value) { entry = value; }
-            public T Value { get => entry.Value; set => entry.Set(value); }
+            // Same validation and OnChanged notification as the native settings window.
+            // ConfigEntry.Set also writes the entire file, before our group's observed Save.
+            private static readonly Func<ConfigEntry<T>, T, bool> ApplyValue =
+                (Func<ConfigEntry<T>, T, bool>)(AccessTools.DeclaredMethod(typeof(ConfigEntry<T>), "ApplyValue", new[] { typeof(T) })
+                    ?? throw new MissingMethodException(typeof(ConfigEntry<T>).FullName, "ApplyValue"))
+                    .CreateDelegate(typeof(Func<ConfigEntry<T>, T, bool>));
+            public T Value { get => entry.Value; set => ApplyValue(entry, value); }
+            public event Action<T> Changed { add => entry.OnChanged += value; remove => entry.OnChanged -= value; }
         }
 }

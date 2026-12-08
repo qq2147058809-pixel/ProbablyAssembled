@@ -62,18 +62,27 @@ internal sealed partial class ServerRoomView
         if (hardcorePage == HardcorePage.Network) networkCoin = route.Parameter;
         if (hardcorePage == HardcorePage.Guide) guidePage = route.Parameter;
         if (hardcorePage == HardcorePage.Trade) { selectedPage = 2; selectedCoin = route.Parameter; RestoreTradeInput(); }
-        notice = ""; noticeIsError = false; renderedRevision = "";
+        notice = ""; noticeIsError = false; renderedRevision = null;
         RefreshContent(); SyncInteraction();
     }
 
     private int ProductionPageNumber => mode != PanelMode.Production ? -1 :
         browserNavigation.Current.Kind == ServerRoomBrowserNavigation.Page.Blueprints ? 5 : browserNavigation.Site;
 
-    private void SelectBrowserSite(int site) => ApplyBrowserRoute(browserNavigation.SelectSite(site));
+    private void SelectBrowserSite(int site)
+    {
+        if (browserMinimized && site == browserNavigation.Site && browserNavigation.OpenedSites.Contains(site))
+        {
+            browserMinimized = false;
+            RefreshContent(); SyncInteraction();
+            return;
+        }
+        ApplyBrowserRoute(browserNavigation.SelectSite(site));
+    }
 
     private void MinimizeBrowser()
     {
-        CancelConfirmation(); SaveTradeInput(); ClearFocus(); CloseBrowserMenus(); HideChartMarkerTip(); browserMinimized = true;
+        SaveTradeInput(); ClearFocus(); CloseBrowserMenus(); HideChartMarkerTip(); browserMinimized = true;
         RefreshContent(); SyncInteraction();
     }
 
@@ -110,7 +119,7 @@ internal sealed partial class ServerRoomView
         Bind(browserForward, "", browserNavigation.CanGoForward, () => ApplyBrowserRoute(browserNavigation.Forward()));
         Bind(browserRefresh, "", true, () =>
         {
-            ClearFocus(); CloseBrowserMenus(); renderedRevision = "";
+            ClearFocus(); CloseBrowserMenus(); renderedRevision = null;
             notice = Web("refreshed"); noticeIsError = false; RefreshContent(); SyncInteraction();
         });
         Bind(browserHome, "", true, () => SetPage(0));
@@ -123,6 +132,13 @@ internal sealed partial class ServerRoomView
         StyleWidget(browserBack); StyleWidget(browserForward); StyleWidget(browserRefresh); StyleWidget(browserHome);
         StyleWidget(browserMinimize, BrowserTone.Tabs);
         StyleWidget(taskbarExit, BrowserTone.Taskbar, BrowserTone.TaskInk);
+        browserFrame.SetActive(!browserMinimized); browserDesktop.SetActive(browserMinimized);
+        if (browserMinimized)
+        {
+            var day = Today();
+            taskbarDay.text = Web("day", day < 0 ? "—" : day.ToString());
+            return;
+        }
         var managementPages = new[] { 0, 1, 3 };
         var linkNames = new[] { Web("overview"), Web("mining"), Web("operation") };
         for (var i = 0; i < managementLinks.Count; i++)
@@ -133,7 +149,6 @@ internal sealed partial class ServerRoomView
                 mode == PanelMode.Computer && hardcorePage == HardcorePage.None && selectedPage == page ? WebBlue : WebMuted);
         }
         tabs.SetActive(true);
-        browserFrame.SetActive(!browserMinimized); browserDesktop.SetActive(browserMinimized);
         browserSidebar.SetActive(mode == PanelMode.Computer && selectedPage != 2 && site == 0);
         browserCatalog.SetActive(mode == PanelMode.Catalog);
         SetProductionBrowserPage(ProductionPageNumber);
@@ -275,10 +290,10 @@ internal sealed partial class ServerRoomView
         }
         else walletValues[4].text = H("no_sellable");
         walletValues[5].text = PriceNumber(wallet.ResidueCoin);
-        RefreshBrowserTradeAmount();
+        RefreshBrowserTradeAmount(browserTradeBuy ? null : maximum);
     }
 
-    private void RefreshBrowserTradeAmount()
+    private void RefreshBrowserTradeAmount(long? displayedMaximum = null)
     {
         if (!UiElements.Alive(tradeAmount) || !UiElements.Alive(quantity)) return;
         tradeAmount.gameObject.SetActive(true);
@@ -292,8 +307,8 @@ internal sealed partial class ServerRoomView
         Bind(tradeConfirm, M3(browserTradeBuy ? "buy" : "sell"), ready, () => PreviewTrade(browserTradeBuy, false));
         StyleWidget(tradeConfirm, WebBlue, BrowserTone.OnAccent);
         var id = ServerRoomState.CoinIds[selectedCoin];
-        long maximum = 0;
-        if (ready && !owner.ServerRoom.TryMaximumTrade(id, browserTradeBuy, out maximum)) { SuspendRead(); return; }
+        var maximum = displayedMaximum.GetValueOrDefault();
+        if (ready && !displayedMaximum.HasValue && !owner.ServerRoom.TryMaximumTrade(id, browserTradeBuy, out maximum)) { SuspendRead(); return; }
         var capacity = ready ? Quantity(maximum) : "—";
         tradeCash.text = browserTradeBuy ? Web("funds_buy", Cash(), capacity) : Web("funds_sell", Cash(), capacity);
         Bind(tradeAll, M3("sell_all", Quantity(maximum)), ready && !browserTradeBuy && maximum > 0, () =>
@@ -309,6 +324,7 @@ internal sealed partial class ServerRoomView
         if (!ReadTradeInput(out var units, out var inputError))
         {
             tradeAmount.text = H("invalid_quantity") + "\n" + inputError;
+            appliedInteraction = null;
             tradeConfirm.Allowed = false;
             StyleWidget(tradeConfirm, WebBlue, BrowserTone.OnAccent);
             tradingHint.text = H("trade_hint");
@@ -317,10 +333,20 @@ internal sealed partial class ServerRoomView
         if (units > maximum)
         {
             tradeAmount.text = H(browserTradeBuy ? "buy_limit" : "sell_limit", Quantity(maximum));
+            appliedInteraction = null;
             tradeConfirm.Allowed = false; StyleWidget(tradeConfirm, WebBlue, BrowserTone.OnAccent);
             tradingHint.text = H("trade_hint"); return;
         }
         if (!owner.ServerRoom.TryTradeQuote(id, units, browserTradeBuy, out var quote)) { SuspendRead(); return; }
+        if (quote.CashDelta == 0)
+        {
+            tradeAmount.text = LanguageText.Get("serverroom.trade.minimum_proceeds");
+            appliedInteraction = null;
+            tradeConfirm.Allowed = false;
+            StyleWidget(tradeConfirm, WebBlue, BrowserTone.OnAccent);
+            tradingHint.text = H("trade_hint");
+            return;
+        }
         // Read the authoritative quote; this is presentation of its average depth impact,
         // not a second price/fee implementation. Effective collection benefits are in FeeRate.
         var slippage = ServerRoomDisplay.Slippage(quote.Value, quote.Quantity, quote.Price);
@@ -347,8 +373,8 @@ internal sealed partial class ServerRoomView
 
     // Collection effects have their own revision. Invalidate the existing visible-view
     // refresh on the game-thread event; no new polling or frame callback is introduced.
-    private void InvalidateBrowserBenefits() => renderedRevision = "";
-    private void InvalidateBrowserOrders() => renderedRevision = "";
+    private void InvalidateBrowserBenefits() => renderedRevision = null;
+    private void InvalidateBrowserOrders() => renderedRevision = null;
 
     private void RefreshBrowserChartDecor(ServerRoomState.Document current)
     {
@@ -555,7 +581,8 @@ internal sealed partial class ServerRoomView
             Bind(orderActions[i], Web(selected ? "reservation_edit_selected" : "reservation_edit"), editable,
                 () => { selectedOrderId = selected ? "" : order.Id; RefreshContent(); SyncInteraction(); });
             StyleWidget(orderActions[i], selected ? BrowserTone.CatalogSelected : WebSelected, WebBrown);
-            reservationDetails[i].text = Web(order.Placed ? "reservation_arrived" : "reservation_due", order.DueDay);
+            reservationDetails[i].text = ServerOrderCatalog.WithdrawnVariant(order.Kind) != null ?
+                LanguageText.Get("workroom.component.unavailable") : Web(order.Placed ? "reservation_arrived" : "reservation_due", order.DueDay);
             Bind(cancelActions[i], M2("order_cancel_short"), editable, () => Execute(() =>
             {
                 if (!owner.ServerOrders.Cancel(token, order.Id)) throw new InvalidOperationException(M2("order_unavailable"));
@@ -570,6 +597,9 @@ internal sealed partial class ServerRoomView
     }
 
     internal static string OrderProductName(string kind, int tier) =>
+        ServerOrderCatalog.WithdrawnVariant(kind) is { } held ?
+            kind.Substring(held.Owner.Tag == ComponentCatalog.CpuTag ? ComponentCatalog.AmdCpuPrefix.Length :
+                ComponentCatalog.AmdBoardPrefix.Length).Replace('_', ' ').ToUpperInvariant() :
         ServerOrderCatalog.IsEquipment(kind) ? EquipmentName(kind) :
         ServerOrderCatalog.IsComponent(kind) ? ComponentItemText.Name(ComponentCatalog.Find(ServerOrderCatalog.Identifier(kind, tier))!) :
         MachineName(ServerRoomMachine.DefinitionFor(kind, tier));
@@ -589,11 +619,11 @@ internal sealed partial class ServerRoomView
     {
         owner.CollectionEffects.BenefitsChanged -= InvalidateBrowserBenefits;
         owner.ServerOrders.Changed -= InvalidateBrowserOrders;
-        productionCards.Clear(); productionQuantities.Clear(); materialBasketQuantities.Clear(); dieBasketQuantities.Clear();
+        productionCards.Clear(); productionQuantities.Clear(); materialBasketQuantities.Clear(); dieBasketQuantities.Clear(); earlyCpuQuantities.Clear();
         productionBrowser = null;
         productionTerms = productionStatus = productionFeedback = productionPageCount = null;
-        productionPrevious = productionNext = productionSubmitOrder = null;
-        productionPrintPage = productionSite = 0;
+        productionPrevious = productionNext = productionSubmitOrder = pendingPrevious = pendingNext = null;
+        productionPrintPage = productionSite = pendingPage = 0;
         ReleaseBrowserThemeReferences();
         ReleaseHardcoreReferences();
         ReleaseCoinArtworkReferences();

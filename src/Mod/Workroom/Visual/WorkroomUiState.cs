@@ -21,7 +21,8 @@ internal sealed partial class WorkroomUiState
     internal int PickerNeutralFrames, PickerInputFrame = -1, PickerEscapeFrame = -1;
     internal int AutoFillNeutralFrames, AutoFillInputFrame = -1;
     internal string? PreviewSlot;
-    internal long InteractionVersion;
+    internal long InteractionVersion, SlotLayoutVersion;
+    internal WorkroomAssemblyWindow? DraggedWindow;
     internal GameObject? FocusedRoot;
     internal WorkroomAssemblySlotUi? ClickedSlot;
     internal string? ClickedId;
@@ -44,7 +45,8 @@ internal sealed partial class WorkroomUiState
     internal void EndView()
     {
         Context = null; ActiveStorage = null; ActivePicker = null; ActiveAutoFill = null;
-        Pickers.Clear(); PreviewSlot = null; FocusedRoot = null; InteractionVersion++;
+        Pickers.Clear(); DraggedWindow = null; PreviewSlot = null; FocusedRoot = null;
+        InteractionVersion++; SlotLayoutVersion++;
         ClickedSlot = null; ClickedId = null; PressTracked = PressMoved = false; PressFrame = -1;
         PickerPointerOwned = AutoFillPointerOwned = false;
         PickerNeutralFrames = AutoFillNeutralFrames = 0;

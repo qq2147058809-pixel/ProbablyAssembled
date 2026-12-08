@@ -10,10 +10,14 @@ internal static class CaseEconomy
 {
     // Native sale entry points must stop before quoting a partially refreshed case.
     // Only derived purchase permissions are revoked; identity, contents and cash stay untouched.
-    internal static bool TryEvaluateForSale(GameItem item)
+    internal readonly record struct EvaluatedCase(string? Label, IReadOnlyList<PartRecord> Parts);
+
+    internal static bool TryEvaluateForSale(GameItem item) => TryReadSaleCase(item, out _);
+    internal static bool TryReadSaleCase(GameItem item, out EvaluatedCase? evaluated)
     {
+        evaluated = null;
         if (!ComputerCase.IsCase(item)) return true;
-        try { CaseEconomy.EvaluateCase(item); return true; }
+        try { evaluated = EvaluateCore(item); return true; }
         catch (Exception error)
         {
             item.DisableTag(AssemblerClients.PurchaseTag, false);
@@ -57,7 +61,7 @@ internal static class CaseEconomy
     {
         if (ComputerCase.IsCase(caseItem)) EvaluateCore(caseItem, known);
     }
-    private static void EvaluateCore(GameItem caseItem, WorkroomMachineFacts.Facts? known = null)
+    internal static EvaluatedCase EvaluateCore(GameItem caseItem, WorkroomMachineFacts.Facts? known = null)
     {
 #if FORMAL_DIAGNOSTICS
         var diagnosticStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -81,8 +85,9 @@ internal static class CaseEconomy
                         throw new InvalidOperationException("制造空箱残值无效。");
                 }
                 caseItem.SetValue(brokenValue);
-                AssemblerTrading.RefreshCaseLowerForWorkroom(caseItem, null, new List<PartRecord>());
-                return;
+                var empty = Array.Empty<PartRecord>();
+                AssemblerTrading.RefreshCaseLowerForWorkroom(caseItem, null, empty);
+                return new EvaluatedCase(null, empty);
             }
 
             var caseType = FindType(ComponentCatalog.CaseTag);
@@ -102,6 +107,7 @@ internal static class CaseEconomy
                 parts.Select(part => new MachinePartFacts(WorkroomMachineAssembly.KindForTag(part.TypeTag), part.Tier, part.Broken)));
             ComponentNative.SetTradeProperties(caseItem, eligibility.HighEnd, eligibility.HighContraband);
             AssemblerTrading.RefreshCaseLowerForWorkroom(caseItem, label, parts);
+            return new EvaluatedCase(label, parts);
 #if FORMAL_DIAGNOSTICS
         }
         finally

@@ -9,6 +9,7 @@ internal sealed class MachineSlotFacts
 {
     internal readonly string Kind;
     internal readonly int Index;
+    internal bool WrongPlatform { get; init; }
     internal readonly bool Matches;
     internal MachineSlotFacts(string kind, int index, bool matches) { Kind = kind; Index = index; Matches = matches; }
 }
@@ -48,6 +49,7 @@ internal static class MachineAssembly
             return new(mode, input.HasMachine || input.FixedContents > 0 || input.Sealed ? "" : "wrong_slot", !input.HasMachine);
         }
         if (!input.Bare || input.Staged.Count == 0) return new(mode, "wrong_slot");
+        if (input.Staged.Any(part => part.WrongPlatform)) return new(mode, "platform_mismatch");
         var slots = new HashSet<string>(StringComparer.Ordinal);
         foreach (var part in input.Staged)
             if (!part.Matches || part.Index < 0 || part.Index >= MachineLayout.Count(input.Family, part.Kind, input.Tier) ||

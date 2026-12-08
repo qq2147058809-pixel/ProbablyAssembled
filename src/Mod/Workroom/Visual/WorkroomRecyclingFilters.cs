@@ -14,9 +14,12 @@ namespace PCExpansion;
 internal sealed class RecyclingFilter
 {
     internal int Category, Type, Tier, Condition = 2;
-    internal bool Unrepairable, AvailableOnly = true;
+    internal bool Unrepairable = true, AvailableOnly = true;
     internal void Reset()
-    { Category = Type = Tier = 0; Condition = 2; Unrepairable = false; AvailableOnly = true; }
+    { Category = Type = Tier = 0; Condition = 2; Unrepairable = true; AvailableOnly = true; }
+
+    internal static bool MatchesRepairability(WorkroomItemCodec.Snapshot item, bool unrepairable) =>
+        unrepairable ? ItemSnapshotFacts.PermanentlyUnrepairable(item) : ItemSnapshotFacts.Repairable(item);
 
     internal bool Matches(WorkroomItemCodec.Snapshot item, string query, string details)
     {
@@ -25,7 +28,7 @@ internal sealed class RecyclingFilter
         if (Tier > 0 && (item.Nodes.Count > 0 ? WorkroomComponentAssembly.Configuration(item) : ComponentCatalog.Find(item.Identifier)?.Tier ?? 0) != Tier) return false;
         var intact = WorkroomComponentAssembly.Intact(item);
         if (Condition == 1 && !intact || Condition == 2 && intact) return false;
-        if (!BatchRecyclingAdapter.Eligible(item) || Unrepairable && !ItemSnapshotFacts.PermanentlyUnrepairable(item)) return false;
+        if (!BatchRecyclingAdapter.Eligible(item) || !MatchesRepairability(item, Unrepairable)) return false;
         return query.Length == 0 || item.DisplayName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
             item.Identifier.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 || details.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
     }
@@ -111,15 +114,17 @@ internal sealed partial class WorkroomRecyclingUi
     private IEnumerable<PlacementCandidate> FilteredCandidates() => candidates.Where(c =>
         filter.Matches(c.Item, query, query.Length == 0 ? "" : WorkroomPickerUi.Details(c)) &&
         (!filter.AvailableOnly || owner.Placement.Reason(WorkroomComponentAssembly.Disassembly, c).Length == 0));
-    private Group[] AvailableGroups()
+    private static Group[] AvailableGroups(IEnumerable<PlacementCandidate> filtered)
     {
         var result = new List<Group>();
-        foreach (var candidate in FilteredCandidates())
+        var buckets = new Dictionary<(PlacementSource, string, long, string, bool), List<Group>>();
+        foreach (var candidate in filtered)
         {
-            var group = result.FirstOrDefault(g => g.Candidates[0].Origin == candidate.Origin &&
-                g.Candidates[0].Inventory == candidate.Inventory && g.Candidates[0].Item.Value == candidate.Item.Value &&
-                g.Candidates[0].Item.DisplayName == candidate.Item.DisplayName && ItemSnapshotFacts.SameRecyclingSpec(g.Candidates[0].Item, candidate.Item));
-            if (group == null) { group = new Group(); result.Add(group); }
+            var item = candidate.Item;
+            var key = (candidate.Origin, candidate.Inventory, item.Value, item.DisplayName, item.Broken);
+            if (!buckets.TryGetValue(key, out var matches)) buckets.Add(key, matches = new List<Group>());
+            var group = matches.FirstOrDefault(g => ItemSnapshotFacts.SameRecyclingSpec(g.Candidates[0].Item, item));
+            if (group == null) { group = new Group(); matches.Add(group); result.Add(group); }
             group.Candidates.Add(candidate);
         }
         return result.ToArray();

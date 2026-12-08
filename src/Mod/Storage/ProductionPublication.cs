@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Newtonsoft.Json.Linq;
 
 namespace PCExpansion;
@@ -15,6 +14,16 @@ internal sealed partial class WorkroomStorage
 internal sealed partial class WorkroomStorageState
 {
     internal const string ProductionKey = "Production";
+
+    // Refresh installs its new projection before dispatching Changed. An exception
+    // while building that projection is an internal contract failure and must escape.
+    internal AggregateException? RefreshProductionNotification()
+    {
+        var before = projection;
+        try { RefreshExternalPublication(); }
+        catch (AggregateException notification) when (!ReferenceEquals(before, projection)) { return notification; }
+        return null;
+    }
     // Identity only: the published Extra tree is immutable. Consumers still get
     // a detached editable ledger from ReadProduction when this stamp changes.
     internal object? ProductionStamp
@@ -41,9 +50,15 @@ internal sealed partial class WorkroomStorageState
     {
         ValidatePersisted();
         if (Epoch != epoch || Revision != revision) throw new InvalidOperationException("生产账本已变化。");
-        var plan = NewPlan(items.ToList(), CollectionBindingsChanged(items) ? CollectionStateCodec.Rebind(Collection, items) : null);
-        plan.Extra = (JObject)document.Extra.DeepClone();
-        plan.Extra[ProductionKey] = production.DeepClone();
+        var plan = NewPlan(items, CollectionBindingsChanged(items) ? CollectionStateCodec.Rebind(Collection, items) : null);
+        var extra = new JObject();
+        foreach (var property in document.Extra.Properties())
+        {
+            var value = property.Name == ProductionKey ? production : property.Value;
+            extra.Add(property.Name, value.DeepClone());
+        }
+        if (extra[ProductionKey] == null) extra.Add(ProductionKey, production.DeepClone());
+        plan.Extra = extra;
         return BoundWriter.PrepareExternalPublication(plan, epoch, backendRevision, storage);
     }
 }

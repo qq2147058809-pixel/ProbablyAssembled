@@ -48,8 +48,15 @@ internal sealed partial class ServerRoomView
     private readonly string[] tradeInputs = { "0.1", "0.1", "0.1", "0.1", "0.1" };
     private readonly long?[] exactTradeInputs = new long?[5];
     private ServerRoomPolicyDraft policyDraft;
-    private bool HardcoreAlive => UiElements.Alive(hardcoreRoot) && UiElements.Alive(policyRows) &&
-        minimumInputs.Count == 5 && minimumInputs.All(input => UiElements.Alive(input));
+    private bool HardcoreAlive
+    {
+        get
+        {
+            if (!UiElements.Alive(hardcoreRoot) || !UiElements.Alive(policyRows) || minimumInputs.Count != 5) return false;
+            foreach (var input in minimumInputs) if (!UiElements.Alive(input)) return false;
+            return true;
+        }
+    }
 
     private static ServerRoomPolicyDraft ReadPolicyDraft(ServerRoomState.AutoSalePolicy policy) =>
         new(policy.Kind, policy.Percent, policy.CoinOrder, policy.MinimumNetPrices);
@@ -71,9 +78,15 @@ internal sealed partial class ServerRoomView
         var machine = forecast?.Plan.Machines.FirstOrDefault(m => m.RecordId == id);
         return machine == null ? M3("stopped") : ReasonName(machine.Reason);
     }
-    private bool AnyBrowserInputFocused() => UiElements.Alive(quantity) && quantity.isFocused ||
-        minimumInputs.Any(input => UiElements.Alive(input) && input.isFocused) ||
-        productionCards.Any(card => card.Quantity.isFocused);
+    private bool AnyBrowserInputFocused()
+    {
+        if (UiElements.Alive(quantity) && quantity.isFocused) return true;
+        foreach (var input in minimumInputs)
+            if (UiElements.Alive(input) && input.isFocused) return true;
+        foreach (var card in productionCards)
+            if (card.Quantity.isFocused) return true;
+        return false;
+    }
     private void ClearHardcoreFocus()
     {
         foreach (var input in minimumInputs)
@@ -448,8 +461,13 @@ internal sealed partial class ServerRoomView
             for (var index = 0; index < fact.Cards.Count; index++)
             {
                 var card = fact.Cards[index]; var capability = selected.Cards[index];
-                rows.Add(Data(H("ui_card_detail"), new[] { H("ui_card"), H("ui_tier"), H("ui_vram_actual"), H("ui_hash"), H("ui_status") },
-                    (index + 1).ToString(), "T" + card.Tier, card.VramGb + " GB", Number(capability.Hash), capability.Reason.Length == 0 ? H("card_eligible") : ReasonName(capability.Reason)));
+                var coprocessor = card.Identifier == ServerRoomMiningModel.ArrayCoprocessor;
+                var status = capability.Reason.Length > 0 ? ReasonName(capability.Reason) :
+                    coprocessor ? LanguageText.Get("serverroom.item.array_coprocessor_bonus") : H("card_eligible");
+                var slot = card.SlotIndex + 1;
+                rows.Add(Data(H("ui_card_detail"), new[] { H("ui_card"), H("ui_tier"), H("ui_vram_actual"), H("ui_nominal_hash"), H("ui_status") },
+                    coprocessor ? slot + " · " + HardwareItemDefinitions.CoprocessorName() : slot.ToString(),
+                    coprocessor ? "—" : "T" + card.Tier, card.VramGb + " GB", Number(capability.Hash), status));
             }
             ShowCards(rows, H("algorithm_disclaimer")); return;
         }
@@ -499,7 +517,7 @@ internal sealed partial class ServerRoomView
         }
         return 0;
     }
-    private static int VramMinimum(int coin) => coin == 2 ? 16 : coin == 1 || coin == 3 ? 8 : 4;
+    private static int VramMinimum(int coin) => ServerRoomMiningModel.MinimumVram(coin);
     private void RefreshHardcoreNetwork(ServerRoomState.Document current)
     {
         for (var i = 0; i < 5; i++)
@@ -592,7 +610,7 @@ internal sealed partial class ServerRoomView
         if (policy.Kind == 0) return terms;
         if (policy.Kind == 2) terms += "\n" + H("percent", policy.Percent);
         return terms + "\n" + H("ui_sale_order") + "：" + string.Join(" → ", policy.CoinOrder.Select(i => CoinName(ServerRoomState.CoinIds[i]))) +
-            "\n" + H("ui_minimum_net") + "：\n" + string.Join(" / ", Enumerable.Range(0, 5).Select(i => CoinName(ServerRoomState.CoinIds[i]) + " ≥" + PriceNumber(policy.MinimumNetPrices[i]) + "C")) +
+            "\n" + H("ui_minimum_net") + "：\n" + string.Join(" / ", Enumerable.Range(0, 5).Select(i => CoinName(ServerRoomState.CoinIds[i]) + " ≥" + ServerRoomPolicyDraft.FormatMinimum(policy.MinimumNetPrices[i]) + "C")) +
             "\n" + H("policy_sale_rules");
     }
     private void RefreshPolicyDraftStrip()
@@ -617,11 +635,6 @@ internal sealed partial class ServerRoomView
     {
         policyDraft.Move(row, delta); RepaintHardcore();
     }
-    private void SyncHardcoreInputs(bool ready)
-    {
-        foreach (var input in minimumInputs) input.interactable = ready && mode == PanelMode.Computer && hardcorePage == HardcorePage.AutoSale && policyDraft?.Kind != 0;
-    }
-
     private void RefreshHardcoreLedger(ServerRoomState.Document current)
     {
         var windows = new[] { "ledger_total", "ledger_today", "ledger_week", "ledger_month", "ledger_day" };
@@ -725,6 +738,7 @@ internal sealed partial class ServerRoomView
             {
                 if (units > (buy ? buyMax : sellMax)) { rows.Add(Info(buy ? M3("buy") : M3("sell"), H(buy ? "buy_limit" : "sell_limit", Quantity(buy ? buyMax : sellMax)), BrowserTone.Error)); continue; }
                 if (!owner.ServerRoom.TryTradeQuote(wallet.Id, units, buy, out var quote)) { SuspendRead(); return; }
+                if (quote.CashDelta == 0) { rows.Add(Info(M3("sell"), LanguageText.Get("serverroom.trade.minimum_proceeds"), BrowserTone.Error)); continue; }
                 rows.Add(Data(buy ? M3("buy") : M3("sell"), new[] { H("ui_quantity"), H("ui_average"), H("ui_slippage"), H("ui_fee_rate"), H("ui_trading_fees"), H(buy ? "ui_cash_payment" : "ui_cash_receipt") },
                     Quantity(units), PriceNumber(quote.Value / quote.Quantity), Number(ServerRoomDisplay.Slippage(quote.Value, quote.Quantity, quote.Price)) + "%",
                     Number(quote.FeeRate * 100m) + "%", PriceNumber(quote.Fee), PriceNumber(Math.Abs(quote.CashDelta))));
@@ -752,14 +766,20 @@ internal sealed partial class ServerRoomView
     private void RefreshHardcoreHardware()
     {
         var rows = new List<ReportEntry> { Info(H("ui_sample_scope"), H("hardware_explain")) };
+        var graphics = ComponentCatalog.All.Single(type => type.Tag == ComponentCatalog.GpuTag);
         for (var tier = 1; tier <= 5; tier++)
+        foreach (var model in ComponentCatalog.ModelsFor(graphics, tier))
         {
-            var family = WorkroomComponentTemplates.All.Single(template => template.Key == "gpu");
-            var vram = WorkroomComponentTemplates.DefaultPart(family, "memory", tier).CapacityGB * family.DefaultCount("memory", tier);
-            var cards = new[] { new ServerRoomMiningModel.Card { Tier = tier, VramGb = vram, Intact = true } };
+            var profile = model.Gpu;
+            var vram = profile.StandardMemoryGB;
+            var cards = new[] { new ServerRoomMiningModel.Card
+                { Tier = tier, VramGb = vram, Intact = true, Identifier = model.IntactId, OrdinaryProfile = profile } };
             var capacities = new[] { 0, 1, 2 }.Select(c => ServerRoomMiningModel.Evaluate(tier, cards, c, 1, 100)).ToArray();
-            rows.Add(Data("T" + tier, new[] { H("ui_vram_actual"), AlgorithmName(0), AlgorithmName(1), AlgorithmName(2) },
-                vram + " GB", capacities[0].CanRun ? Number(capacities[0].EffectiveHash) : "—", capacities[1].CanRun ? Number(capacities[1].EffectiveHash) : "—", capacities[2].CanRun ? Number(capacities[2].EffectiveHash) : "—"));
+            rows.Add(Data(ComponentItemText.Name(ComponentCatalog.Find(model.IntactId)),
+                new[] { H("ui_vram_actual"), AlgorithmName(0), AlgorithmName(1), AlgorithmName(2) },
+                vram + " GB", capacities[0].CanRun ? Number(capacities[0].NominalHash) : "—",
+                capacities[1].CanRun ? Number(capacities[1].NominalHash) : "—",
+                capacities[2].CanRun ? Number(capacities[2].NominalHash) : "—"));
         }
         ShowCards(rows, H("hardware_disclaimer"));
     }

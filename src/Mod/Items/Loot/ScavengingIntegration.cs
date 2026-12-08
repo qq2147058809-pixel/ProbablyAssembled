@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 namespace PCExpansion;
 
@@ -13,6 +14,7 @@ internal static class ScavengingIntegration
     private const float JunkWeightReduction = 0.10f;
     private enum LootAdmission { Blocked, NativeOnly, Registered }
     private static bool lootPoolRegistered;
+    private static bool catalogWithdrawn;
     private static bool registrationInProgress;
     private static bool journalWriteAttempted;
     private static bool initialReplayFaulted;
@@ -23,8 +25,45 @@ internal static class ScavengingIntegration
     private static int scavengingRolls;
     private static int computerRolls;
 #endif
+    // The native registry journal outlives factory-directory changes in the same session.
+    // A published pool must switch its rows and weights with the active model catalog.
+    internal static void CatalogChanged()
+    {
+        if (!lootPoolRegistered) return;
+        lootPoolRegistered = false;
+        RegisterBrokenComputerLoot();
+    }
+    internal static void CatalogReleased()
+    {
+        if (!journalWriteAttempted) return;
+        catalogWithdrawn = true;
+        lootPoolRegistered = false;
+        // The public API retains table shells. Remove our selectable rows and group link.
+        foreach (var row in LootRegistry.GetTableEntries(BrokenComputerTableId))
+            if (row.sourceModId == ModId) LootRegistry.RemoveEntry(ModId, BrokenComputerTableId, row.id);
+        var reducedWeight = originalJunkTableWeight - originalJunkTableWeight * JunkWeightReduction;
+        foreach (var row in LootRegistry.GetGroupEntries(DumpingGroundGroupId))
+        {
+            if (row.id == BrokenComputerTableId && row.sourceModId == ModId)
+                LootRegistry.RemoveGroupEntry(ModId, DumpingGroundGroupId, BrokenComputerTableId);
+            if (row.id == JunkTableId && row.modifiedByModId == ModId && row.weight == reducedWeight)
+                LootRegistry.SetGroupWeight(ModId, DumpingGroundGroupId, JunkTableId, originalJunkTableWeight);
+        }
+        NativeLootRegistry.Rebuild();
+        journalWriteAttempted = initialReplayFaulted = false;
+        originalJunkTableWeight = float.NaN;
+    }
+
+    internal static void CatalogRegistered()
+    {
+        if (!catalogWithdrawn) return;
+        catalogWithdrawn = false;
+        RegisterBrokenComputerLoot();
+    }
+
     private static LootAdmission RegisterBrokenComputerLoot()
     {
+        if (catalogWithdrawn) return LootAdmission.NativeOnly;
         if (registrationInProgress) return LootAdmission.Blocked;
         if (lootPoolRegistered) return LootAdmission.Registered;
 
@@ -54,107 +93,67 @@ internal static class ScavengingIntegration
             }
 
             stage = "读取原版垃圾表权重";
-            if (float.IsNaN(originalJunkTableWeight))
-            {
-                var baselineJunkWeight = float.NaN;
-                foreach (var entry in initialGroup)
-                {
-                    if (entry != null && Core.Clean(entry.id) == JunkTableId)
-                    {
-                        baselineJunkWeight = entry.weight;
-                        break;
-                    }
-                }
-
-                if (!float.IsFinite(baselineJunkWeight) || baselineJunkWeight <= 0)
-                    throw new InvalidOperationException("原版垃圾表 junkTable 不存在或权重无效。");
-                originalJunkTableWeight = baselineJunkWeight;
-            }
-
-            var computerGroupWeight = originalJunkTableWeight * JunkWeightReduction;
-            var reducedJunkWeight = originalJunkTableWeight - computerGroupWeight;
+            var junk = initialGroup.Find(row => row?.id == JunkTableId);
+            if (junk == null || !float.IsFinite(junk.weight) || junk.weight < 0 ||
+                float.IsNaN(originalJunkTableWeight) && junk.weight == 0)
+                throw new InvalidOperationException("原版垃圾表 junkTable 不存在或权重无效。");
+            if (float.IsNaN(originalJunkTableWeight)) originalJunkTableWeight = junk.weight;
+            var link = initialGroup.Find(row => row?.id == BrokenComputerTableId);
+            var computerGroupWeight = link?.weight ?? originalJunkTableWeight * JunkWeightReduction;
+            var reduceJunk = link == null && junk.weight == originalJunkTableWeight;
+            var reducedJunkWeight = reduceJunk ? originalJunkTableWeight - computerGroupWeight : junk.weight;
 
             var entries = new System.Collections.Generic.List<LootEntry>();
-            var expectedIds = new HashSet<string>(StringComparer.Ordinal);
+            var expectedWeights = new Dictionary<string, float>(StringComparer.Ordinal);
             foreach (var item in ComponentCatalog.AllItems())
             {
                 if (!item.Broken || (item.Owner.IsCase ? item.Tier != 1 : item.Tier > 2)) continue;
 
                 // 损坏机箱只进 T1；T1 配件比 T2 常见，降低高阶掉落权重。
                 var weight = item.Owner.IsCase ? 0.2f : item.Tier == 1 ? 1f : 0.5f;
+                var models = ComponentCatalog.ModelsFor(item.Owner, item.Tier);
+                weight *= (float)item.Model.SupplyWeight / models.Sum(model => model.SupplyWeight);
                 entries.Add(new LootEntry(item.Id, weight, ModId));
-                expectedIds.Add(item.Id);
+                if (!expectedWeights.TryAdd(item.Id, weight)) throw new InvalidOperationException("电脑拾荒目录含重复物品：" + item.Id);
             }
 
-            if (expectedIds.Count == 0)
+            if (expectedWeights.Count == 0)
                 throw new InvalidOperationException("破损电脑目录没有可登记的拾荒条目。");
-            stage = "注册自定义物品表";
-            // The native journal persists across vanilla reloads. Register only
-            // creates a missing table; repeated registrations do not replace it.
-            // Seed it first, then refill it so every journal replay ends complete.
-            // A throwing registration may already have appended to the journal.
-            journalWriteAttempted = true;
-            LootRegistry.RegisterTable(ModId, BrokenComputerTableId, (IEnumerable<LootEntry>)entries);
-            LootRegistry.ClearTable(ModId, BrokenComputerTableId);
-            foreach (var entry in entries)
-                LootRegistry.AddEntry(ModId, BrokenComputerTableId, entry.id, entry.weight);
-            // Make retries idempotent if vanilla loading completed in stages.
-            stage = "注册拾荒组引用";
-            LootRegistry.SetGroupWeight(ModId, DumpingGroundGroupId, JunkTableId, reducedJunkWeight);
-            LootRegistry.RemoveGroupEntry(ModId, DumpingGroundGroupId, BrokenComputerTableId);
-            LootRegistry.AddGroupEntry(ModId, DumpingGroundGroupId, BrokenComputerTableId, computerGroupWeight);
-            stage = "重建有效拾荒表";
-            NativeLootRegistry.Rebuild();
-            var tables = NativeLootRegistry.Tables;
-            var groups = NativeLootRegistry.Groups;
-            stage = "校验有效电脑物品表";
-            if (!tables.TryGetValue(BrokenComputerTableId, out var registeredParts) || registeredParts == null)
-                throw new InvalidOperationException("电脑拾荒表不存在；预期物品数=" + expectedIds.Count + "。");
-            if (registeredParts.Count != expectedIds.Count)
-                throw new InvalidOperationException("电脑拾荒表条目数不符；预期=" + expectedIds.Count + "，实际=" + registeredParts.Count + "。");
-#if FORMAL_DIAGNOSTICS
-            var registeredCount = registeredParts.Count;
-#endif
-            foreach (var entry in registeredParts)
-                if (entry == null || !expectedIds.Remove(Core.Clean(entry.id)))
-                    throw new InvalidOperationException("电脑拾荒表含有缺失或重复的物品 ID：" + Core.Clean(entry?.id));
-            if (expectedIds.Count != 0)
-                throw new InvalidOperationException("电脑拾荒表缺少预期物品，剩余数量=" + expectedIds.Count + "。");
-            if (!groups.TryGetValue(DumpingGroundGroupId, out var group) || group == null)
-                throw new InvalidOperationException("原版拾荒组尚未加载。");
-            var totalWeight = 0.0;
-            var computerWeight = 0.0;
-            var junkWeight = 0.0;
-            var computerGroupEntries = 0;
-            var junkGroupEntries = 0;
-            foreach (var entry in group)
+            if (journalWriteAttempted && RegistrationProblem(expectedWeights, reducedJunkWeight, computerGroupWeight, out _) == null)
             {
-                if (entry == null || entry.weight <= 0) continue;
-                totalWeight += entry.weight;
-                var entryId = Core.Clean(entry.id);
-                if (entryId == JunkTableId)
+                lootPoolRegistered = true;
+                return LootAdmission.Registered;
+            }
+            stage = "注册自定义物品表";
+            journalWriteAttempted = true;
+            var preserved = new HashSet<string>(StringComparer.Ordinal);
+            if (LootRegistry.HasTable(BrokenComputerTableId))
+            {
+                foreach (var row in LootRegistry.GetTableEntries(BrokenComputerTableId))
                 {
-                    junkWeight += entry.weight;
-                    junkGroupEntries++;
-                }
-                if (entryId == BrokenComputerTableId)
-                {
-                    computerWeight += entry.weight;
-                    computerGroupEntries++;
+                    if (row.sourceModId != ModId || expectedWeights.ContainsKey(row.id) &&
+                        !string.IsNullOrEmpty(row.modifiedByModId) && row.modifiedByModId != ModId)
+                        preserved.Add(row.id);
+                    else LootRegistry.RemoveEntry(ModId, BrokenComputerTableId, row.id);
                 }
             }
-            if (computerWeight <= 0 || computerGroupEntries != 1)
-                throw new InvalidOperationException("电脑拾荒表未唯一进入原版有效拾荒组（命中条目=" + computerGroupEntries + "）。");
-            if (junkGroupEntries != 1 || Math.Abs(junkWeight - reducedJunkWeight) > Math.Max(0.001f, originalJunkTableWeight * 0.001f))
-                throw new InvalidOperationException("原版垃圾表权重调整校验失败（预期=" + reducedJunkWeight + "，实际=" + junkWeight + "，命中条目=" + junkGroupEntries + "）。");
-            if (Math.Abs(computerWeight - computerGroupWeight) > Math.Max(0.001f, originalJunkTableWeight * 0.001f))
-                throw new InvalidOperationException("电脑物品权重与垃圾表腾出权重不一致（预期=" + computerGroupWeight + "，实际=" + computerWeight + "）。");
-            if (totalWeight <= 0) throw new InvalidOperationException("原版拾荒组权重无效。");
+            else LootRegistry.RegisterTable(ModId, BrokenComputerTableId, (IEnumerable<LootEntry>)entries);
+            // Explicit adds also survive replay if vanilla supplies a table with the same name later.
+            foreach (var entry in entries)
+                if (!preserved.Contains(entry.id)) LootRegistry.AddEntry(ModId, BrokenComputerTableId, entry.id, entry.weight);
+            stage = "注册拾荒组引用";
+            if (reduceJunk) LootRegistry.SetGroupWeight(ModId, DumpingGroundGroupId, JunkTableId, reducedJunkWeight);
+            if (link == null) LootRegistry.AddGroupEntry(ModId, DumpingGroundGroupId, BrokenComputerTableId, computerGroupWeight);
+            stage = "重建有效拾荒表";
+            NativeLootRegistry.Rebuild();
+            stage = "校验有效拾荒表和拾荒组";
+            var problem = RegistrationProblem(expectedWeights, reducedJunkWeight, computerGroupWeight, out var totalWeight);
+            if (problem != null) throw new InvalidOperationException(problem);
             lootPoolRegistered = true;
 #if FORMAL_DIAGNOSTICS
-            Core.Debug("[深空装机] 已接入原版拾荒池：" + registeredCount +
+            Core.Debug("[深空装机] 已接入原版拾荒池：" + entries.Count +
                           " 种破损电脑物品（T1/T2 配件、仅 T1 机箱），有效电脑池抽中概率=" +
-                          (computerWeight / totalWeight * 100).ToString("F1") + "%；垃圾表权重已降低 10%，腾出权重全部转入电脑物品表。");
+                          (computerGroupWeight / totalWeight * 100).ToString("F1") + "%；垃圾表权重已降低 10%，腾出权重全部转入电脑物品表。");
 #endif
             return LootAdmission.Registered;
         }
@@ -170,6 +169,45 @@ internal static class ScavengingIntegration
             return nativeOnly ? LootAdmission.NativeOnly : LootAdmission.Blocked;
         }
         finally { registrationInProgress = false; }
+    }
+
+    private static string? RegistrationProblem(Dictionary<string, float> expected, float junkWeight, float computerWeight, out double totalWeight)
+    {
+        totalWeight = 0;
+        var found = 0;
+        if (NativeLootRegistry.Tables.TryGetValue(BrokenComputerTableId, out var parts))
+            foreach (var row in parts)
+            {
+                if (row == null) return "电脑拾荒表含空条目。";
+                if (expected.TryGetValue(row.id, out var weight))
+                {
+                    if (row.sourceModId == ModId && string.IsNullOrEmpty(row.modifiedByModId) && row.weight != weight)
+                        return "电脑拾荒表物品或权重不符：" + row.id;
+                    found++;
+                }
+                else if (row.sourceModId == ModId) return "电脑拾荒表仍包含已撤回的物品：" + row.id;
+            }
+        if (found != expected.Count) return "电脑拾荒表条目数不符；预期=" + expected.Count + "，实际=" + found + "。";
+        if (!NativeLootRegistry.Groups.TryGetValue(DumpingGroundGroupId, out var group) || group == null)
+            return "原版拾荒组尚未加载。";
+        var junk = 0;
+        var computer = 0;
+        foreach (var entry in group)
+        {
+            if (entry == null) continue;
+            if (entry.id == JunkTableId)
+            {
+                if (entry.weight != junkWeight) return "原版垃圾表权重调整校验失败。";
+                junk++;
+            }
+            if (entry.id == BrokenComputerTableId)
+            {
+                if (entry.weight != computerWeight) return "电脑物品权重与垃圾表腾出权重不一致。";
+                computer++;
+            }
+            if (entry.weight > 0) totalWeight += entry.weight;
+        }
+        return junk == 1 && computer == 1 && totalWeight > 0 ? null : "原版拾荒组缺少唯一的垃圾表或电脑表引用。";
     }
 
     private static bool HasCompleteNativePool(List<LootEntry> group, Dictionary<string, List<LootEntry>> tables)
@@ -264,6 +302,27 @@ internal static class ScavengingIntegration
     }
 
 #endif
+
+    [HarmonyPatch(typeof(ModHook), "FireOnLootRolled", new[] { typeof(LootRollContext) })]
+    internal static class MerchantJunkRollPatch
+    {
+        private static readonly string[] materials = ComponentRepair.GetRepairMaterialIds();
+        private static readonly Func<int, int, int> draw = UnityEngine.Random.Range;
+
+        private static void Prefix(LootRollContext __0) => Apply(__0, draw);
+
+        internal static void Apply(LootRollContext roll, Func<int, int, int> range)
+        {
+            if (!lootPoolRegistered || roll.groupId != DumpingGroundGroupId || roll.tableId != JunkTableId) return;
+            var store = NativeGameAccess.ExistingStore;
+            if (store == null || !StartingMerchant.IsSelected(store)) return;
+
+            // The native group already applied the event multiplier to the remaining 0.90 J.
+            // One ticket per material diverts 1/18 of that source, i.e. 0.05 J before scaling.
+            var ticket = range(0, 18 * materials.Length);
+            if (ticket < materials.Length) roll.itemId = materials[ticket];
+        }
+    }
 
     [HarmonyPatch(typeof(ItemSpawner), nameof(ItemSpawner.SpawnFromTableGroup), new[] { typeof(System.String) })]
     internal static class ScavengingSpawnPatch

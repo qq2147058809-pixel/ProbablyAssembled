@@ -10,7 +10,7 @@ internal static class ProductionSupplyRules
     internal const int BasketOpeningDay = 55;
     internal const int BasketLeadDays = 2;
     internal const int MaximumPendingBaskets = 3;
-    internal const int CurrentVersion = 3;
+    internal const int CurrentVersion = 4;
 
     internal sealed class Document
     {
@@ -28,19 +28,40 @@ internal static class ProductionSupplyRules
         public string Id = "", ItemId = "", VisitId = "", BasketId = "";
         public int Quantity, UnitPrice, OrderDay, DueDay, ArrivedDay = -1, Purchased;
         public bool CompanyOrder, LooseStock, Posted;
-        public Dictionary<int, int> Receipts = new();
+        public Dictionary<int, Payment> Receipts = new();
+    }
+    internal sealed class Payment
+    {
+        public int Quantity;
+        public int? Cost; // Quantity-only receipts from versions 1–3 retain an unknown cost.
+        public string WholesaleId = "";
+        public int? WholesaleTotal; // Native cash debit for this transaction, shared across its rows.
     }
     internal static Document New(string run, int slot) => new() { Run = run, Slot = slot };
+    internal static bool EarlyMix(Order order) => order.BasketId.Length != 0 && order.OrderDay < BasketOpeningDay;
+    internal static bool CompanyBatch(Order order) => order.BasketId.Length != 0 && !EarlyMix(order);
+
     internal static Order? Active(Document value, ProductionSupplyChannel channel) =>
-        value.Orders.SingleOrDefault(order => order.BasketId.Length == 0 && ProductionCatalog.Supply(order.ItemId).Channel == channel);
+        ForCompany(value, channel).FirstOrDefault(order => !CompanyBatch(order));
 
     private static int LegacyBasketMaximum(ProductionSupply supply) =>
-        supply.ItemId == ProductionCatalog.UnliddedCpu(5) ? 2 : supply.MaximumQuantity;
+        supply.Cpu?.Tier == 5 ? 2 : supply.MaximumQuantity;
 
     internal static int BasketMaximum(ProductionSupply supply) => (LegacyBasketMaximum(supply) + 1) / 2;
 
+    internal static int Remaining(ProductionSupply supply, IReadOnlyDictionary<string, int> selected, bool company)
+    {
+        var limit = company ? BasketMaximum(supply) : supply.MaximumQuantity;
+        if (!ComponentCatalog.AmdEnabled || supply.Cpu is not { } cpu) return limit;
+        var others = selected.Where(pair => pair.Key != supply.ItemId && ProductionCatalog.CpuForDie(pair.Key)?.Tier == cpu.Tier);
+        return Math.Max(0, limit - others.Sum(pair => pair.Value));
+    }
+
     internal static IEnumerable<Order> ForCompany(Document value, ProductionSupplyChannel channel) =>
-        value.Orders.Where(order => ProductionCatalog.Supply(order.ItemId).Channel == channel);
+        SavedCompanyOrders(value, channel).Where(order => ProductionCatalog.SupplyAvailable(order.ItemId));
+
+    internal static IEnumerable<Order> SavedCompanyOrders(Document value, ProductionSupplyChannel channel) =>
+        value.Orders.Where(order => ProductionCatalog.SavedSupplyLimits(order.ItemId)?.Channel == channel);
 
     internal static bool LegacySupply(ProductionSupply supply) => supply.ItemId != "scrap_metal";
 
@@ -58,8 +79,9 @@ internal static class ProductionSupplyRules
             var supply = ProductionCatalog.Supplies.FirstOrDefault(item => item.ItemId == pair.Key);
             if (supply == null || supply.Channel != channel || pair.Value < 1 || pair.Value > BasketMaximum(supply)) return "quantity";
         }
+        if (quantities.Any(pair => pair.Value > Remaining(ProductionCatalog.Supply(pair.Key), quantities, true))) return "quantity";
         if (day < NextBasketDay(value, channel)) return "cooldown";
-        var pending = ForCompany(value, channel).Where(order => order.BasketId.Length != 0).Select(order => order.BasketId).Distinct().Count();
+        var pending = SavedCompanyOrders(value, channel).Where(CompanyBatch).Select(order => order.BasketId).Distinct().Count();
         return pending >= MaximumPendingBaskets ? "pending" : "";
     }
 
@@ -88,8 +110,38 @@ internal static class ProductionSupplyRules
         var supply = ProductionCatalog.Supplies.FirstOrDefault(item => item.ItemId == itemId);
         if (supply == null || !LegacySupply(supply) || quantity < 1 || quantity > supply.MaximumQuantity) return "quantity";
         if (day >= BasketOpeningDay || day < AvailableDay(value, supply)) return "cooldown";
-        return Active(value, supply.Channel) != null ? "pending" : "";
+        return SavedCompanyOrders(value, supply.Channel).Any(order => !CompanyBatch(order)) ? "pending" : "";
     }
+    internal static string CanPlaceCpuOrder(Document value, IReadOnlyDictionary<string, int> quantities, int day)
+    {
+        if (!ComponentCatalog.AmdEnabled || quantities.Count == 0) return "quantity";
+        var tier = ProductionCatalog.CpuForDie(quantities.First().Key)?.Tier;
+        if (tier == null) return "quantity";
+        foreach (var pair in quantities)
+        {
+            if (ProductionCatalog.CpuForDie(pair.Key)?.Tier != tier) return "quantity";
+            var refusal = CanOrder(value, pair.Key, pair.Value, day);
+            if (refusal.Length != 0) return refusal;
+        }
+        return quantities.Values.Sum() <= ProductionCatalog.Supply(quantities.First().Key).MaximumQuantity ? "" : "quantity";
+    }
+
+    internal static Document PlaceCpuOrder(Document value, IReadOnlyDictionary<string, int> quantities, int day, string group)
+    {
+        if (!Guid.TryParseExact(group, "N", out _) || value.Orders.Any(order => order.BasketId == group) ||
+            CanPlaceCpuOrder(value, quantities, day).Length != 0) throw new InvalidOperationException("同档无盖 CPU 预约超出可订范围。");
+        var next = Copy(value);
+        foreach (var pair in quantities)
+        {
+            var order = CreateOrder(ProductionCatalog.Supply(pair.Key), pair.Value, day, ProductionCatalog.AccessDay(2),
+                Guid.NewGuid().ToString("N"), group);
+            order.CompanyOrder = false;
+            next.Orders.Add(order);
+        }
+        next.LastDieOrderDay = day;
+        return Finish(next);
+    }
+
     internal static Document Place(Document value, string itemId, int quantity, int day, string id)
     {
         if (CanOrder(value, itemId, quantity, day).Length != 0) throw new InvalidOperationException("供应订单不符合当前预约条件。");
@@ -124,16 +176,40 @@ internal static class ProductionSupplyRules
     }
     internal static Document MarkPosted(Document value, string id)
     { var next = Copy(value); Find(next, id).Posted = true; return Finish(next); }
-    internal static Document Purchase(Document value, string id, string visit, int nativeId, int quantity)
+    internal static Document Purchase(Document value, string id, string visit, int nativeId, int quantity, int cost) =>
+        PurchaseBatch(value, new[] { (id, visit, nativeId, quantity, cost) }, "", null);
+
+    internal static Document PurchaseBatch(Document value,
+        IEnumerable<(string Order, string Visit, int NativeId, int Quantity, int Cost)> receipts, string transaction, int? total)
     {
-        var next = Copy(value); var order = Find(next, id);
-        if (order.VisitId != visit || order.ArrivedDay < 0 || quantity < 1) throw new InvalidOperationException("供应成交凭据无效。");
-        if (order.Receipts.TryGetValue(nativeId, out var previous))
-        { if (previous != quantity) throw new InvalidOperationException("同一供应成交数量变化。"); return value; }
-        if (!order.LooseStock && quantity != order.Quantity - order.Purchased)
-            throw new InvalidOperationException("供应封箱须按整箱成交。");
-        if (order.Purchased + quantity > order.Quantity) throw new InvalidOperationException("供应成交超出原订单数量。");
-        order.Receipts.Add(nativeId, quantity); order.Purchased += quantity; return Finish(next);
+        var next = value;
+        foreach (var receipt in receipts)
+        {
+            var order = Find(next, receipt.Order);
+            if (order.VisitId != receipt.Visit || order.ArrivedDay < 0 || receipt.Quantity < 1 || receipt.Cost < 0)
+                throw new InvalidOperationException("供应成交凭据无效。");
+            if (order.Receipts.TryGetValue(receipt.NativeId, out var previous))
+            {
+                if (previous.Quantity != receipt.Quantity || previous.Cost.HasValue && (previous.Cost != receipt.Cost ||
+                    previous.WholesaleId != transaction || previous.WholesaleTotal != total))
+                    throw new InvalidOperationException("同一原件的供应成交凭据变化。");
+                continue;
+            }
+            if (!order.LooseStock && receipt.Quantity != order.Quantity - order.Purchased)
+                throw new InvalidOperationException("供应封箱须按整箱成交。");
+            if (receipt.Quantity > order.Quantity - order.Purchased) throw new InvalidOperationException("供应成交超出原订单数量。");
+            if (ReferenceEquals(next, value))
+            {
+                next = Copy(value);
+                order = Find(next, receipt.Order);
+            }
+            order.Receipts.Add(receipt.NativeId, new Payment { Quantity = receipt.Quantity, Cost = receipt.Cost,
+                WholesaleId = transaction, WholesaleTotal = total });
+            order.Purchased += receipt.Quantity;
+            next.Revision = checked(next.Revision + 1);
+        }
+        if (!ReferenceEquals(next, value)) Validate(next);
+        return next;
     }
     internal static Document Redispatch(Document value, string id)
     {
@@ -167,7 +243,7 @@ internal static class ProductionSupplyRules
     internal static void Validate(Document value)
     {
         if (value.Version != CurrentVersion || string.IsNullOrWhiteSpace(value.Run) || value.Slot < 0 || value.Revision < 0 ||
-            value.Orders == null || value.Orders.Count > 2 + MaximumPendingBaskets * ProductionCatalog.Supplies.Count ||
+            value.Orders == null || value.Orders.Count > 2 + MaximumPendingBaskets * ProductionCatalog.SavedSupplyCount ||
             value.MaterialNextDay == null || value.LastDieOrderDay < -4 ||
             !ValidCompanyOrderDay(value.MaterialLastOrderDay) || !ValidCompanyOrderDay(value.DieLastOrderDay))
             throw new InvalidOperationException("供应存档封套无效。");
@@ -176,14 +252,18 @@ internal static class ProductionSupplyRules
             if (!ProductionCatalog.Supplies.Any(item => item.ItemId == pair.Key && LegacySupply(item) &&
                 item.Channel == ProductionSupplyChannel.Materials) || pair.Value < 0)
                 throw new InvalidOperationException("材料预约日期无效。");
+        var nativeIds = new HashSet<int>();
+        var transactions = new Dictionary<string, (string Visit, int Total)>(StringComparer.Ordinal);
         foreach (var order in value.Orders)
         {
-            var supply = ProductionCatalog.Supplies.FirstOrDefault(item => item.ItemId == order.ItemId);
-            var legacy = order.BasketId.Length == 0;
+            var supply = ProductionCatalog.SavedSupplyLimits(order.ItemId);
+            var mixed = EarlyMix(order);
+            var legacy = order.BasketId.Length == 0 || mixed;
             if (supply == null || !Guid.TryParseExact(order.Id, "N", out _) || !ids.Add(order.Id) ||
                 order.Quantity < 1 || order.UnitPrice <= 0 || order.OrderDay > int.MaxValue - BasketLeadDays ||
                 (legacy
-                    ? order.CompanyOrder || !LegacySupply(supply) || !channels.Add(supply.Channel) || order.Quantity > supply.MaximumQuantity ||
+                    ? order.CompanyOrder || !LegacySupply(supply) || (!mixed && !channels.Add(supply.Channel)) ||
+                      mixed && (supply.Cpu == null || !Guid.TryParseExact(order.BasketId, "N", out _) || order.OrderDay > value.LastDieOrderDay) || order.Quantity > supply.MaximumQuantity ||
                       order.OrderDay < ProductionCatalog.AccessDay(supply.OpeningDay) ||
                       order.DueDay != order.OrderDay + 2 && order.DueDay != order.OrderDay + ProductionCatalog.AccessDay(2)
                     : !Guid.TryParseExact(order.BasketId, "N", out _) ||
@@ -197,21 +277,51 @@ internal static class ProductionSupplyRules
                 order.LooseStock && (order.CompanyOrder || supply.Channel != ProductionSupplyChannel.Dies || !order.Posted) ||
                 order.CompanyOrder && order.Purchased != 0 && order.Purchased != order.Quantity ||
                 order.Receipts == null || (order.CompanyOrder || supply.Channel == ProductionSupplyChannel.Materials) && order.Receipts.Count > 1 ||
-                order.Receipts.Any(pair => pair.Key <= 0 || pair.Value < 1) || order.Receipts.Values.Sum() != order.Purchased)
+                order.Receipts.Values.Sum(payment => (long)payment.Quantity) != order.Purchased)
                 throw new InvalidOperationException("供应货单身份、数量、日期或成交记录无效。");
+            foreach (var pair in order.Receipts)
+            {
+                var payment = pair.Value;
+                if (pair.Key <= 0 || !nativeIds.Add(pair.Key) || payment.Quantity < 1 || payment.Cost < 0 ||
+                    (payment.WholesaleId.Length == 0 ? payment.WholesaleTotal.HasValue : !payment.Cost.HasValue ||
+                        !Guid.TryParseExact(payment.WholesaleId, "N", out _) || payment.WholesaleTotal is null or < 0))
+                    throw new InvalidOperationException("供应成交原物或金额无效。");
+                if (payment.WholesaleTotal is int total)
+                {
+                    var facts = (order.VisitId, total);
+                    if (transactions.TryGetValue(payment.WholesaleId, out var prior) && prior != facts)
+                        throw new InvalidOperationException("供应批发凭据的来访或实扣总额不一致。");
+                    transactions[payment.WholesaleId] = facts;
+                }
+            }
         }
         var baskets = value.Orders.Where(order => order.BasketId.Length != 0).GroupBy(order => order.BasketId);
         foreach (var basket in baskets)
         {
             var first = basket.First();
+            if (EarlyMix(first))
+            {
+                var supply = ProductionCatalog.SavedSupplyLimits(first.ItemId)!;
+                if (!channels.Add(ProductionSupplyChannel.Dies) || supply.Cpu == null ||
+                    basket.Any(row => ProductionCatalog.SavedSupplyLimits(row.ItemId)!.Cpu?.Tier != supply.Cpu.Tier) ||
+                    basket.Sum(row => row.Quantity) > supply.MaximumQuantity)
+                    throw new InvalidOperationException("无盖 CPU 预约的档位或合计数量无效。");
+            }
+            else if (first.CompanyOrder)
+            {
+                var cpuRows = basket.Where(row => ProductionCatalog.SavedSupplyLimits(row.ItemId)!.Cpu != null);
+                if (cpuRows.GroupBy(row => ProductionCatalog.SavedSupplyLimits(row.ItemId)!.Cpu!.Tier)
+                    .Any(tier => tier.Sum(row => row.Quantity) > BasketMaximum(ProductionCatalog.SavedSupplyLimits(tier.First().ItemId)!)))
+                    throw new InvalidOperationException("公司 CPU 购物篮超过同档限额。");
+            }
             if (basket.Any(order => order.OrderDay != first.OrderDay || order.CompanyOrder != first.CompanyOrder ||
-                    first.CompanyOrder && ProductionCatalog.Supply(order.ItemId).Channel != ProductionCatalog.Supply(first.ItemId).Channel) ||
+                    first.CompanyOrder && ProductionCatalog.SavedSupplyLimits(order.ItemId)!.Channel != ProductionCatalog.SavedSupplyLimits(first.ItemId)!.Channel) ||
                 basket.Select(order => order.ItemId).Distinct().Count() != basket.Count())
                 throw new InvalidOperationException("供应订单批次日期或货单身份无效。");
         }
         foreach (var channel in new[] { ProductionSupplyChannel.Materials, ProductionSupplyChannel.Dies })
         {
-            var batches = ForCompany(value, channel).Where(order => order.BasketId.Length != 0).GroupBy(order => order.BasketId).ToArray();
+            var batches = SavedCompanyOrders(value, channel).Where(CompanyBatch).GroupBy(order => order.BasketId).ToArray();
             if (batches.Length > MaximumPendingBaskets || batches.Select(batch => batch.First().OrderDay).Distinct().Count() != batches.Length)
                 throw new InvalidOperationException("公司待结订单数量或日期无效。");
         }

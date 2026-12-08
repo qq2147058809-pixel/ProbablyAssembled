@@ -59,7 +59,8 @@ internal static partial class WorkroomComponentAssembly
         // Untouched whole items have no explicit composition until first split.
         if (item.Nodes[0].Composition == null && item.Nodes[0].Machine == null &&
             WorkroomComponentTemplates.TryWhole(item.Identifier, out var family, out var tier, out _))
-            capacity = family.Kinds.Sum((string kind) => (long)family.DefaultCount(kind, tier) * WorkroomComponentTemplates.DefaultPart(family, kind, tier).CapacityGB);
+            capacity = ComponentCatalog.Find(item.Identifier)!.Model.Gpu?.StandardMemoryGB ??
+                family.Kinds.Sum(kind => (long)family.DefaultCount(kind, tier) * WorkroomComponentTemplates.DefaultPart(family, kind, tier).CapacityGB);
         return capacity;
     }
     internal static void FillSlot(List<WorkroomStorageState.Record> next, Dictionary<string, WorkroomStorageState.Record> staged,

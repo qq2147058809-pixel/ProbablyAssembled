@@ -102,7 +102,7 @@ internal static class ProductionContractRules
     {
         ValidateSpec(spec);
         if (quantity < 1 || quantity > Quantity(spec, 2) || jitter is < -1 or > 1) throw new ArgumentOutOfRangeException(nameof(quantity));
-        var demand = Demand(spec, quantity, inventory, day);
+        var demand = DemandForSupply(spec, quantity, inventory, day, supply.Incoming);
         var timing = ProductionContractSchedule.Plan(demand, inventory, supply, day,spec.Kind==ProductionContractKind.Computer?16:17);
         if (timing == null) return null;
         var delay = Math.Max(4, Math.Max(timing.WorkDays + 2 + jitter, timing.EarliestDays + 1));
@@ -143,22 +143,33 @@ internal static class ProductionContractRules
         var item=ComponentCatalog.Find(recipeId);
         return item!=null&&Matches(spec,new ProductionContractItemFacts { Family=Family(item.Owner.Stem),Tier=item.Tier,
             RamGB=item.Owner.Stem=="component_ram"?Ram(item.Tier):0,StorageGB=item.Owner.Stem=="component_hdd"?Storage(item.Tier):0,
-            VramGB=item.Owner.Stem=="component_gpu"?Vram(item.Tier):0 });
+            VramGB=item.Model.Gpu?.StandardMemoryGB??0 });
     }
     internal static Dictionary<string,int> WholeParts(ProductionContractSpec spec)
     {
-        if (spec.Family is "case" or "cpu" or "motherboard") return new(StringComparer.Ordinal) { [WholeId(spec.Family, spec.Tier)] = 1 };
+        if (spec.Family == "cpu")
+        {
+            var cpu = ComponentCatalog.Find(WholeId("cpu", spec.Tier))!;
+            var cheapest = ComponentCatalog.ModelsFor(cpu.Owner, cpu.Tier)
+                .OrderBy(model => ProductionCatalog.Find(model.IntactId).PerfectValue).First();
+            return new(StringComparer.Ordinal) { [cheapest.IntactId] = 1 };
+        }
+        if (spec.Family is "case" or "motherboard") return new(StringComparer.Ordinal) { [WholeId(spec.Family, spec.Tier)] = 1 };
+        if (spec.Family == "gpu") return ProductionContractConfiguration.MinimumGraphicsParts(spec.Tier, spec.MinimumVramGB);
         var family = ComponentRecipes.Family(spec.Family); var result = new Dictionary<string,int>(StringComparer.Ordinal);
         foreach (var kind in family.Kinds)
         {
             var part = ComponentRecipes.DefaultPart(family, kind, spec.Tier); var count = family.DefaultCount(kind, spec.Tier);
-            if (spec.Family == "gpu" && kind == "memory") count = Math.Max(1, (spec.MinimumVramGB + part.CapacityGB - 1) / part.CapacityGB);
             if (count > family.MaxCount(kind)) throw new InvalidOperationException("Contract capacity cannot fit component slots.");
             result[part.Identifier] = count;
         }
         return result;
     }
-    internal static ProductionContractDemand Demand(ProductionContractSpec spec, int quantity, ProductionContractInventory inventory, int day = int.MaxValue)
+    internal static ProductionContractDemand Demand(ProductionContractSpec spec, int quantity, ProductionContractInventory inventory, int day = int.MaxValue) =>
+        DemandForSupply(spec, quantity, inventory, day, Array.Empty<ProductionContractSupplyOrder>());
+
+    private static ProductionContractDemand DemandForSupply(ProductionContractSpec spec, int quantity, ProductionContractInventory inventory,
+        int day, IReadOnlyList<ProductionContractSupplyOrder> incoming)
     {
         var demand = new ProductionContractDemand(); var available = inventory.Items.Where(x => x.Eligible && x.Intact && x.Complete).ToList();
         var finished = available.Where(x => Matches(spec, x)).Take(quantity).ToArray();
@@ -172,10 +183,19 @@ internal static class ProductionContractRules
             foreach (var part in exactParts??WholeParts(component)) Add(demand.GoodParts, part.Key, part.Value * (count - held.Length));
         }
         if (spec.Kind == ProductionContractKind.Part) Add(demand.GoodParts, spec.RecipeId, needed);
-        else if (spec.Kind == ProductionContractKind.Whole) Whole(spec, needed);
-        else foreach (var component in ProductionContractConfiguration.Minimum(spec,day).Components.OrderByDescending(x=>x.Spec.MinimumStorageGB).ThenByDescending(x=>x.Spec.MinimumRamGB))
+        else if (spec.Kind == ProductionContractKind.Whole)
         {
-            Whole(component.Spec,component.Count*needed,component.Parts);
+            if (ComponentCatalog.AmdEnabled && spec.Family == "cpu")
+                ProductionContractPlatforms.Loose(spec.Tier, needed, day, inventory.Materials, incoming, demand.GoodParts);
+            else Whole(spec, needed);
+        }
+        else if (needed != 0)
+        {
+            var components = ProductionContractConfiguration.Minimum(spec, day).Components;
+            if (ComponentCatalog.AmdEnabled)
+                ProductionContractPlatforms.Computers(components, needed, day, available, inventory.Materials, incoming, demand.GoodParts);
+            else foreach (var component in components.OrderByDescending(x => x.Spec.MinimumStorageGB).ThenByDescending(x => x.Spec.MinimumRamGB))
+                Whole(component.Spec, component.Count * needed, component.Parts);
         }
         foreach (var entry in demand.GoodParts.ToArray())
         {
@@ -224,7 +244,8 @@ internal static class ProductionContractRules
         if (offer.Quantity < 1 || offer.Quantity > frozenMaximum || offer.OfferDay < 0 || offer.DueDay < offer.OfferDay + 4 || offer.DueDay > offer.OfferDay + 18 ||
             offer.UnitPrice < 1 || offer.Bonus != Bonus(offer.Spec.Kind,offer.Quantity,offer.UnitPrice) || offer.WorkDays < 0 || offer.EarliestDays < 0 ||
             offer.AvailableCount < 0 || offer.AvailableCount > offer.Quantity || offer.Inputs.Any(x => !ProductionCatalog.TryFind(x.Key,out _) || x.Value < 1) ||
-            offer.RequiredOrders.Any(x => !ProductionCatalog.Supplies.Any(s => s.ItemId == x.ItemId) || x.Quantity < 1 || x.ArrivalDay < x.OrderDay || !x.Existing && x.ArrivalDay != x.OrderDay + 2))
+            offer.RequiredOrders.Any(x => !ProductionCatalog.Supplies.Any(s => s.ItemId == x.ItemId) || x.Quantity < 1 || x.ArrivalDay < x.OrderDay || !x.Existing && (long)x.ArrivalDay - x.OrderDay != ProductionSupplyRules.BasketLeadDays &&
+                (x.OrderDay >= ProductionSupplyRules.BasketOpeningDay || (long)x.ArrivalDay - x.OrderDay != ProductionCatalog.AccessDay(2))))
             throw new InvalidOperationException("Invalid frozen procurement offer.");
     }
     private static ProductionContractSpec Copy(ProductionContractSpec s) => new() { Kind=s.Kind,Family=s.Family,RecipeId=s.RecipeId,Template=s.Template,Tier=s.Tier,CpuTier=s.CpuTier,GpuTier=s.GpuTier,

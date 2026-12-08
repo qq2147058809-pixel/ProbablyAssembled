@@ -1,5 +1,6 @@
 #nullable disable
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 
@@ -121,13 +122,17 @@ internal static class WorkroomNativeContext
         return new Rect(0, 0, Screen.width, Screen.height);
     }
 
+    internal static List<Canvas> RegisteredLetterboxCanvases()
+    {
+        var manager = LetterboxManager.Instance;
+        return OwnedUiCleanup.IsAlive(manager) ? manager.Native().convertedCanvases : null;
+    }
+
     internal static void ForgetLetterboxCanvases(Canvas key, Canvas room, Canvas black)
     {
         // Reclaim only our registrations. Repeated native conversion must not grow its list.
         if (ReferenceEquals(key, null) && ReferenceEquals(room, null) && ReferenceEquals(black, null)) return;
-        var manager = LetterboxManager.Instance;
-        if (!OwnedUiCleanup.IsAlive(manager)) return;
-        var canvases = manager.Native().convertedCanvases;
+        var canvases = RegisteredLetterboxCanvases();
         if (canvases == null) return;
         var keyPointer = ReferenceEquals(key, null) ? UiReference.Zero : key.ReferenceKey();
         var roomPointer = ReferenceEquals(room, null) ? UiReference.Zero : room.ReferenceKey();
@@ -140,6 +145,32 @@ internal static class WorkroomNativeContext
             if (pointer == keyPointer || pointer == roomPointer || pointer == blackPointer) canvases.RemoveAt(i);
         }
     }
+}
 
+// Owned by one driver. Only the native conversion callback supplies a batch.
+internal sealed class LetterboxCanvasBatch
+{
+    private readonly HashSet<UiReference> owned = new();
+    private readonly Predicate<Canvas> isOwned;
 
+    internal LetterboxCanvasBatch() => isOwned = canvas => owned.Contains(canvas.ReferenceKey());
+
+    internal static void CollectOrForget(LetterboxCanvasBatch batch, Canvas first, Canvas second = null, Canvas third = null)
+    {
+        if (batch == null)
+        {
+            WorkroomNativeContext.ForgetLetterboxCanvases(first, second, third);
+            return;
+        }
+        if (!ReferenceEquals(first, null)) batch.owned.Add(first.ReferenceKey());
+        if (!ReferenceEquals(second, null)) batch.owned.Add(second.ReferenceKey());
+        if (!ReferenceEquals(third, null)) batch.owned.Add(third.ReferenceKey());
+    }
+
+    internal void Flush()
+    {
+        if (owned.Count != 0) WorkroomNativeContext.RegisteredLetterboxCanvases()?.RemoveAll(isOwned);
+    }
+
+    internal void Clear() => owned.Clear();
 }

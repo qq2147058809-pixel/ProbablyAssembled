@@ -157,7 +157,7 @@ internal sealed partial class WorkroomDriver
 #if FORMAL_DIAGNOSTICS
         cleanup.Run("driver.diagnostics", () => Diagnostics?.Workroom.CancelQueued());
 #endif
-        cleanup.Run("driver.ui", ResetScene);
+        // SessionLeaving already ran ResetScene. Failed owners stay reachable for the next explicit Release.
         cleanup.Run("driver.repair", RetireRepairRuntime);
         cleanup.Run("driver.business", BusinessRuntime.ChangingSession);
         cleanup.Run("driver.notices", OperationNotices.Release);
@@ -309,6 +309,7 @@ internal sealed partial class WorkroomDriver
 #endif
         Placement.ResetPreviews();
         CollectionRoom.ResetPreviews();
+        collectionView?.Invalidate();
         RetireRepairRuntime(); StartRepairRuntime(); BusinessRuntime.Wake();
     }
     private void SceneUnloaded(Scene scene)
@@ -464,15 +465,9 @@ internal sealed partial class WorkroomDriver
             runtime.WorldSourceBlocked;
     }
 #endif
-    public bool CollectionShopOpen => CollectionBusiness.ShopOpen;
     internal void RegisterForeignTransfer(Func<bool> pending, bool story = false) =>
         (story ? storyTransfers : foreignTransfers).Add(pending ?? throw new ArgumentNullException(nameof(pending)));
     internal bool BeforeSessionChange(PlayerStore owner, string method) => true;
-    public void CloseCollectionShop()
-    {
-        if (!CollectionShopOpen) return;
-        CollectionBusiness.CloseShop();
-    }
     public void BeginUiBuild() => uiBuildDepth++;
     public void EndUiBuild()
     {

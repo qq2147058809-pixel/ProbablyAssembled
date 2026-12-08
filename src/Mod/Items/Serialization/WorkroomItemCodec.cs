@@ -85,10 +85,9 @@ internal static partial class WorkroomItemCodec
     }
     internal static bool IsUnassembledSingle(Snapshot item) => item != null && item.Count == 1 && item.Nodes?.Count == 1 &&
         item.Nodes[0] is { } node && node.Composition == null && node.Machine == null && node.SlotItems?.Count == 0;
-    internal static bool HasDisplayGroupShape(Snapshot item) => IsUnassembledSingle(item) &&
-        (ComponentCatalog.Find(item.Identifier) != null || WorkroomComponentTemplates.TryPart(item.Identifier, out _, out _, out _) || IsRepairMaterial(item.Identifier) ||
-         ProductionCatalog.IsDieSupply(item.Identifier));
-    internal static bool CanDisplayGroup(Snapshot item) => HasDisplayGroupShape(item);
+    internal static bool HasDisplayGroupShape(Snapshot item) => item.Count == 1 && item.Nodes is { Count: > 0 } &&
+        item.Identifier != ProductionMaterialCrate.Id && !GalleryCatalog.IsItem(item.Identifier);
+    internal static bool CanDisplayGroup(Snapshot item) => ItemSnapshotFacts.Get(item).Groupable;
     internal static Snapshot ComparisonSnapshot(Snapshot item) => ItemSnapshotData.ProjectNames(item, NativeItemInteraction.NormalizeName);
     internal static bool Equivalent(Snapshot a, Snapshot b) => EquivalentData(ComparisonSnapshot(a), ComparisonSnapshot(b));
     internal sealed partial class Snapshot
@@ -98,6 +97,30 @@ internal static partial class WorkroomItemCodec
         {
             get
             {
+                if (Identifier.StartsWith("pcrepair.", StringComparison.Ordinal))
+                {
+                    var root = Nodes.Count == 0 ? null : Nodes[0];
+                    string? title;
+                    if (GalleryCatalog.IsItem(Identifier))
+                        title = GalleryItemDefinitions.Name(GalleryCatalog.Find(Identifier));
+                    else if (ComponentCatalog.Find(Identifier) is { } whole)
+                    {
+                        var claim = ComponentItemText.SnapshotTag(root, WorkroomComponentParts.ClaimTag, true);
+                        title = ComponentItemText.ManualTitle(claim) ?? ComponentItemText.WholeTitle(whole,
+                            ComponentItemText.HasCapacityTitle(whole) ? ComponentItemText.InstalledCapacity(root?.Composition) : 0,
+                            root?.Machine != null);
+                    }
+                    else if (WorkroomComponentTemplates.TryPart(Identifier, out _, out _, out _))
+                        title = WorkroomComponentParts.PartName(WorkroomComponentTemplates.Definition(Identifier),
+                            Identifier.EndsWith("_broken", StringComparison.Ordinal));
+                    else
+                        title = NativeItemInteraction.SpecialTitle(Identifier);
+                    if (title != null)
+                    {
+                        var custom = ComponentItemText.SnapshotTag(root, "CUSTOM_NAME_TAG");
+                        return custom == null ? title : custom + " (" + title + ")";
+                    }
+                }
                 if (!LanguageText.IsChinese && Identifier != ProductionCycleMachine.ScannerId) return Name;
                 if (Name != sourceName || Identifier != nameIdentifier || displayName == null)
                 { displayName = NativeItemInteraction.NormalizeName(Identifier, Name); sourceName = Name; nameIdentifier = Identifier; }

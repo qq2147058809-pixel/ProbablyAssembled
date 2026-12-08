@@ -298,6 +298,7 @@ internal sealed class BatchServiceOperation
                 var observed = proof == null ? CashRepairOutcome.NotCommitted : driver.Storage.InspectForwardPublication(proof);
                 outcome = observed == CashRepairOutcome.Committed ? BatchServiceOutcome.Committed :
                     enteredNative || observed == CashRepairOutcome.Unknown ? BatchServiceOutcome.Unknown : BatchServiceOutcome.Failed;
+                if (outcome == BatchServiceOutcome.Committed) selected.Clear();
                 retired = true;
                 Core.Log?.Error("拆修机本次操作失败，不自动重复扣发：" + error);
             }
@@ -305,21 +306,21 @@ internal sealed class BatchServiceOperation
             {
                 try
                 {
-                    foreach (var input in natives)
+                    void CleanLoose(WorkroomItemCodec.Candidate candidate)
                     {
-                        try
-                        {
-                            // Accepted native returns and still-owned sources are never destroyed.
-                            if (input.Returned != null && !input.Delivered && input.Returned.Root.parentInventory == null)
-                                WorkroomItemCodec.Destroy(input.Returned);
-                            if (input.Detached && !input.Original.Cleaned && input.Original.Root.parentInventory == null)
-                                WorkroomItemCodec.Destroy(input.Original);
-                        }
+                        if (candidate.Cleaned || candidate.Root.parentInventory != null) return;
+                        try { WorkroomItemCodec.Destroy(candidate); }
                         catch (Exception cleanup)
                         {
-                            retired = true; outcome = BatchServiceOutcome.Unknown; LastReason = "failed";
-                            Core.Log?.Error("拆修机候选清理失败，已保留清理凭据：" + cleanup);
+                            retired = true; LastReason = "failed";
+                            if (outcome != BatchServiceOutcome.Committed) outcome = BatchServiceOutcome.Unknown;
+                            Core.Log?.Error("拆修机游离物品清理失败：" + cleanup);
                         }
+                    }
+                    foreach (var input in natives)
+                    {
+                        if (!input.Delivered && input.Returned != null) CleanLoose(input.Returned);
+                        if (input.Detached) CleanLoose(input.Original);
                     }
                 }
                 finally { activity.Running = false; }
@@ -327,7 +328,22 @@ internal sealed class BatchServiceOperation
             }
         });
         if (!ran) LastReason = "unavailable";
-        else if (BatchServiceWorkroomHost.IsHosted(machine)) BatchServiceWorkroomHost.FlushAll(driver);
+        else if (BatchServiceWorkroomHost.IsHosted(machine))
+        {
+            try
+            {
+                if (!BatchServiceWorkroomHost.FlushAll(driver) && outcome == BatchServiceOutcome.Committed)
+                {
+                    LastReason = "failed";
+                    Core.Log?.Warning("拆修已提交，工作间设备状态未能全部归存。");
+                }
+            }
+            catch (Exception error) when (outcome == BatchServiceOutcome.Committed)
+            {
+                LastReason = "failed";
+                Core.Log?.Error("拆修已提交，归存工作间设备快照失败：" + error);
+            }
+        }
         return outcome;
     }
 }

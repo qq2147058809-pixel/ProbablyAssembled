@@ -27,7 +27,8 @@ internal sealed partial class PlacementAdapter
         driver.Storage.SessionMatches(owner) && State.Ready && State.Epoch == epoch && driver.Placement.OperationValid;
     private bool Available(long expected) => driver.SessionValid && State.Epoch == expected &&
         !driver.Storage.CandidateCleanupPending && State.PendingRecords.Count == 0;
-    internal static string Text(string key, params object[] args) => LanguageText.Get("workroom.convenience." + key, args);
+    internal static string Text(string key, params object[] args) => key == "platform_mismatch"
+        ? LanguageText.Get("workroom.mat.platform_mismatch") : LanguageText.Get("workroom.convenience." + key, args);
     internal void Feedback(string key, object[] args)
     { driver.Storage.NotifyText(Text(key, args)); driver.RoomAudio.Notice(key); }
     internal bool BeginQuery()
@@ -126,17 +127,27 @@ internal sealed partial class PlacementAdapter
     private static HashSet<string> Replaced(string slot, WorkroomItemCodec.Snapshot item) => slot == WorkroomComponentAssembly.EntryBoard ?
         StagingRules.ComponentModeSlots() : Expanded(new[] { Target(slot, item) });
     internal bool Suitable(string slot, WorkroomItemCodec.Snapshot item, bool replacing = false, bool repair = false)
+        => SuitabilityReason(slot, item, replacing, repair).Length == 0;
+    private static string SlotRefusal(string target, WorkroomItemCodec.Snapshot item, Func<string, WorkroomStorageState.Record?> find) =>
+        target == WorkroomMachineAssembly.CpuSlot ? WorkroomMachineAssembly.CpuSlotRefusal(item, find) :
+        WorkroomComponentAssembly.Accepts(target, item, find) ? "" : "incompatible";
+
+    internal string SuitabilityReason(string slot, WorkroomItemCodec.Snapshot item, bool replacing, bool repair)
     {
-        if (!State.Ready || !WorkroomItemCodec.CanUseOne(item)) return false;
-        var repairBody = (repair || replacing) && (slot == MachineLayout.MainSlot("motherboard") || slot == MachineLayout.MainSlot("case"));
-        if (slot != WorkroomComponentAssembly.Disassembly && !repairBody && !WorkroomComponentAssembly.Intact(item)) return false;
+        if (!State.Ready || !WorkroomItemCodec.CanUseOne(item)) return "incompatible";
+        var repairBody = repair && (slot == MachineLayout.MainSlot("motherboard") || slot == MachineLayout.MainSlot("case"));
+        if (slot != WorkroomComponentAssembly.Disassembly && !repairBody && !WorkroomComponentAssembly.Intact(item)) return "incompatible";
         var target = Target(slot, item);
-        var excluded = replacing ? Replaced(slot, item) : new HashSet<string>();
-        WorkroomStorageState.Record? Find(string value) => excluded.Contains(value) ? null : State.FindSlot(value);
-        if (!WorkroomComponentAssembly.Accepts(target, item, Find)) return false;
-        if (!WorkroomMachineAssembly.ValidSlot(target)) return true;
+        var excluded = replacing ? Replaced(slot, item) : null;
+        WorkroomStorageState.Record? Find(string value) => excluded?.Contains(value) == true ? null : State.FindSlot(value);
+        var refusal = SlotRefusal(target, item, Find);
+        if (refusal.Length != 0 || !WorkroomMachineAssembly.ValidSlot(target)) return refusal;
+        return FitsStagedTiers(target, item, Find) ? "" : "incompatible";
+    }
+    private static bool FitsStagedTiers(string target, WorkroomItemCodec.Snapshot item, Func<string, WorkroomStorageState.Record?> find)
+    {
         var family = target.StartsWith("machine.motherboard.", StringComparison.Ordinal) ? "motherboard" : "case";
-        var items = WorkroomMachineAssembly.Slots(family).Select(Find).Where(record => record != null).Select(record => record!.Item).Append(item);
+        var items = WorkroomMachineAssembly.Slots(family).Select(find).Where(record => record != null).Select(record => record!.Item).Append(item);
         var parts = new List<(string Kind, int Tier)>();
         foreach (var snapshot in items)
         {
@@ -146,14 +157,15 @@ internal sealed partial class PlacementAdapter
             else if (ComponentCatalog.Find(snapshot.Identifier) is { } spec && !(family == "case" && spec.Owner.Tag == ComponentCatalog.CaseTag))
                 parts.Add((WorkroomMachineAssembly.KindForTag(spec.Owner.Tag), WorkroomComponentAssembly.Configuration(snapshot)));
         }
-        return StagingRules.CompatibleTiers(parts);
+        return StagingRules.CompatibleTiers(parts, ComponentCatalog.AmdEnabled);
     }
     internal string Reason(string slot, PlacementCandidate candidate, bool repair)
     {
         try
         {
             if (!Current(candidate, false)) return Text("changed");
-            if (!Suitable(slot, candidate.Item, true, repair)) return Text("incompatible");
+            var refusal = SuitabilityReason(slot, candidate.Item, true, repair);
+            if (refusal.Length != 0) return Text(refusal);
             var selected = State.Items.Where(record => record.Place == "slot" && Replaced(slot, candidate.Item).Contains(record.Slot)).ToArray();
             return ReturnPlanner.CanReturn(selected, candidate.Origin == PlacementSource.Shop ? null : candidate.Id) ? "" : Text("return_full");
         }
@@ -162,7 +174,9 @@ internal sealed partial class PlacementAdapter
     internal bool CanReturn(IReadOnlyList<WorkroomStorageState.Record> selected, string? incoming) => ReturnPlanner.CanReturn(selected, incoming);
     internal bool Select(PlacementRuntime runtime, PlacementCandidate candidate, string slot, long expected, bool repair, int? orientation)
     {
-        if (!Available(expected) || !Current(candidate, true) || !Suitable(slot, candidate.Item, true, repair)) return false;
+        if (!Available(expected) || !Current(candidate, true)) return false;
+        var refusal = SuitabilityReason(slot, candidate.Item, true, repair);
+        if (refusal.Length != 0) { runtime.Feedback(refusal); return false; }
         var selected = State.Items.Where(record => record.Place == "slot" && Replaced(slot, candidate.Item).Contains(record.Slot)).ToArray();
         using var prepared = ReturnPlanner.Build(selected, candidate.Origin == PlacementSource.Shop ? null : candidate.Id, current: () => SessionCurrent);
         if (prepared == null) { runtime.Feedback("return_full"); return false; }
@@ -173,23 +187,32 @@ internal sealed partial class PlacementAdapter
             if (!driver.Storage.AcquirePlacement(runtime, candidate.Native!, out id)) return false;
         }
         var record = State.Find(id);
-        if (!SessionCurrent || record == null || record.Place is not ("room" or "box") || !Suitable(slot, record.Item, true, repair)) return false;
+        if (!SessionCurrent || record == null || record.Place is not ("room" or "box")) return false;
+        refusal = SuitabilityReason(slot, record.Item, true, repair);
+        if (refusal.Length != 0) { runtime.Feedback(refusal); return false; }
         var result = StageWithReturns(runtime, record, Target(slot, record.Item), selected, expected, orientation,
             candidate.Origin == PlacementSource.Shop ? record.ReturnTo! : PlacementRecords.Remember(record), out var failure, prepared);
         runtime.Feedback(result ? "selected" : failure);
         return result;
     }
-    internal bool ReturnSlots(PlacementRuntime runtime, IEnumerable<string> slots, long expected)
+    internal bool ReturnSlots(PlacementRuntime runtime, IEnumerable<string> slots, long expected,
+        out bool full, string? repairedId = null)
     {
+        full = false;
         if (!Available(expected)) return false;
         var requested = Expanded(slots);
         var selected = State.Items.Where(record => record.Place == "slot" && requested.Contains(record.Slot)).ToArray();
+        if (repairedId != null && (selected.Length != 1 || selected[0].Id != repairedId)) return false;
         if (selected.Length == 0) return true;
-        using var plan = ReturnPlanner.Build(selected, current: () => SessionCurrent);
-        if (plan == null) { runtime.Feedback("return_full"); return false; }
+        using var plan = ReturnPlanner.BuildForReturn(selected, out full, current: () => SessionCurrent);
+        if (plan == null)
+        {
+            if (repairedId == null) runtime.Feedback(full ? "return_full" : "unavailable");
+            return false;
+        }
         if (!SessionCurrent) return false;
         var result = ReturnPlanner.Commit(runtime, plan, expected);
-        runtime.Feedback(result ? "returned" : "unavailable");
+        if (repairedId == null) runtime.Feedback(result ? "returned" : "unavailable");
         return result;
     }
     internal bool StageWithReturns(PlacementRuntime runtime, WorkroomStorageState.Record record, string target,
@@ -207,9 +230,13 @@ internal sealed partial class PlacementAdapter
         if (plan == null) { failure = "return_full"; return false; }
         if (!Fresh()) return false;
         var returning = selected.Select(part => part.Id).ToHashSet(StringComparer.Ordinal);
-        if (!WorkroomComponentAssembly.Accepts(target, record.Item,
-            value => State.Items.FirstOrDefault(part => part.Place == "slot" && part.Slot == value && !returning.Contains(part.Id))))
-        { failure = "incompatible"; return false; }
+        WorkroomStorageState.Record? FindRetainedSlot(string slot)
+        {
+            var found = State.FindSlot(slot);
+            return found != null && !returning.Contains(found.Id) ? found : null;
+        }
+        var refusal = SlotRefusal(target, record.Item, FindRetainedSlot);
+        if (refusal.Length != 0) { failure = refusal; return false; }
         if (plan.Native.Count == 0)
         {
             var next = State.Items.Where(part => !returning.Contains(part.Id)).ToList();
@@ -225,8 +252,9 @@ internal sealed partial class PlacementAdapter
         if (held == null || held.Place != "box") return false;
         failure = "unavailable";
         if (!ReturnPlanner.Commit(runtime, plan, expected)) return false;
-        if (!SessionCurrent || !ReferenceEquals(State.Find(record.Id), held) ||
-            !WorkroomComponentAssembly.Accepts(target, held.Item, State.FindSlot)) return false;
+        if (!SessionCurrent || !ReferenceEquals(State.Find(record.Id), held)) return false;
+        refusal = SlotRefusal(target, held.Item, State.FindSlot);
+        if (refusal.Length != 0) { failure = refusal; return false; }
         var final = State.Items.ToList(); var slots = final.Where(part => part.Place == "slot").ToDictionary(part => part.Slot, StringComparer.Ordinal);
         PlacementRecords.FillSlot(final, slots, held, target, stagedItem, held.ReturnTo);
         if (!runtime.Publish(final)) return false;

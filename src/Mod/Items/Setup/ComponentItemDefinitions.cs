@@ -24,8 +24,11 @@ internal static class ComponentItemDefinitions
                     if (!ItemSetup.Restoring && spec.Broken && WorkroomComponentTemplates.TryWhole(spec.Id, out _, out _, out _))
                     {
                         item.EnableTag(SplitBudgetTag, false);
-                        item.state.GetTag(SplitBudgetTag).SetString(HardwareEconomyPrices.Component(spec.Owner.Stem, spec.Tier)
+                        var intactBudget = spec.Model.Value(false);
+                        item.state.GetTag(SplitBudgetTag).SetString(intactBudget
                             .ToString(CultureInfo.InvariantCulture));
+                        if (spec.Model.Gpu != null && !spec.Model.IsLegacy)
+                            WorkroomComponentParts.SaveFactorySplit(item, spec, intactBudget);
                     }
                 }, wholeBehavior,
                 spec.Owner.IsCase && spec.Broken ? item => CaseUnboxing.EnsureLootAndLock(item, spec.Tier) : null);
@@ -80,8 +83,10 @@ internal static class ComponentItemDefinitions
             item.modifiedState?.dict?.Remove(ProductionOutput.CaseValueTag);
         }
         item.identifier = spec.Id;
-        item.identifierName = ComponentItemText.Name(spec); item.SetName(ComponentItemText.Name(spec));
-        item.shortDescription = ComponentItemText.Description(spec); item.longDescription = ComponentItemText.Description(spec); item.flavorText = ComponentItemText.Flavor(spec);
+        item.identifierName = ComponentItemText.Name(spec);
+        item.SetName(item.identifierName);
+        item.shortDescription = item.longDescription = ComponentItemText.WithDetails(ComponentItemText.Description(spec), spec, null);
+        item.flavorText = ComponentItemText.Flavor(spec);
         var value = spec.Value;
         if (spec.Owner.IsCase && spec.Broken)
             value = item.IsTag(CaseUnboxing.SpawnedTagName) && !item.IsTag(CaseUnboxing.LockedTagName)

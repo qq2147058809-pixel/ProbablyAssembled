@@ -49,7 +49,7 @@ internal sealed partial class MarketQuoteRuntime
         else
         {
             basis = ProcurementPricing.WholeBase(spec!.Owner.Stem, spec.Tier,
-                HardwareEconomyPrices.Component(spec.Owner.Stem, spec.Tier), spec.Broken);
+                spec.Model.Value(false), spec.Broken);
         }
         // Contraband status belongs to the root tags. Its native price feature
         // may not yet exist (or may be skipped by a permit); never use that

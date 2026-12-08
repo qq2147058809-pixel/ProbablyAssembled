@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.Reflection.Emit;
@@ -52,9 +53,11 @@ internal static class LuoxiPurchasePricing
         internal static Call Create(Plan plan, bool root, bool single) => new(plan, root, single);
     }
     private static Plan? active;
+    private static bool singlePricing = true, wholesalePricing = true;
 
     private static Call? Begin(PlayerStore store, List<GameItem> items, bool wholesale, bool single)
     {
+        if (!(wholesale ? wholesalePricing : singlePricing)) return null;
         if (active != null)
         {
             // BuyMultipleItem synchronously enters BuyItem once per original.
@@ -108,7 +111,7 @@ internal static class LuoxiPurchasePricing
     }
 
     private static long Price(GameItem item) => active == null ? item.GetNegociatedValue() : active.Prices[item.ReferenceKey()];
-    private static int WholesaleTotal(PlayerStore store) => active?.Wholesale == true ? active.Total : store.GetWholesalePrice();
+    internal static int WholesaleTotal(PlayerStore store) => active?.Wholesale == true ? active.Total : store.GetWholesalePrice();
     private static int WholesaleDiscount(StoreClient client) => active?.Wholesale == true ? active.Discount : client.wholesaleDiscount;
     private static List<GameItem> WholesaleItems(EmporiumEntry entry) => active?.Wholesale == true ? new List<GameItem>(active.Items) : entry.GetAllNonOwnedItem();
 
@@ -120,15 +123,19 @@ internal static class LuoxiPurchasePricing
         { __state = __runOriginal ? Begin(__instance, new List<GameItem> { item }, false, true) : null; }
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
-            var source = AccessTools.Method(typeof(GameItem), nameof(GameItem.GetNegociatedValue), Type.EmptyTypes);
+            var source = instructions.ToList();
+            var result = new List<CodeInstruction>();
+            var negotiatedPrice = AccessTools.Method(typeof(GameItem), nameof(GameItem.GetNegociatedValue), Type.EmptyTypes);
             var count = 0;
-            foreach (var instruction in instructions)
+            foreach (var instruction in source.Select(op => new CodeInstruction(op)))
             {
-                if (instruction.Calls(source))
+                if (instruction.Calls(negotiatedPrice))
                 { instruction.opcode = OpCodes.Call; instruction.operand = AccessTools.Method(typeof(LuoxiPurchasePricing), nameof(Price)); count++; }
-                yield return instruction;
+                result.Add(instruction);
             }
-            if (count != 1) throw new InvalidOperationException("洛夕单买原生计价调用位置变化。");
+            singlePricing = count == 1;
+            if (!singlePricing) return PatchCompatibility.Keep(source, "Luoxi single quote");
+            return result;
         }
         [HarmonyPriority(Priority.Last)]
         private static Exception? Finalizer(Call? __state, Exception? __exception)
@@ -177,12 +184,14 @@ internal static class LuoxiPurchasePricing
         }
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
+            var source = instructions.ToList();
+            var result = new List<CodeInstruction>();
             var quote = AccessTools.Method(typeof(GameItem), nameof(GameItem.GetNegociatedValue), Type.EmptyTypes);
             var total = AccessTools.Method(typeof(PlayerStore), nameof(PlayerStore.GetWholesalePrice), Type.EmptyTypes);
             var items = AccessTools.Method(typeof(EmporiumEntry), nameof(EmporiumEntry.GetAllNonOwnedItem), Type.EmptyTypes);
             var discount = AccessTools.Field(typeof(StoreClient), nameof(StoreClient.wholesaleDiscount));
             var quotes = 0; var totals = 0; var lists = 0; var discounts = 0;
-            foreach (var instruction in instructions)
+            foreach (var instruction in source.Select(op => new CodeInstruction(op)))
             {
                 string? replacement = null;
                 if (instruction.Calls(quote)) { replacement = nameof(Price); quotes++; }
@@ -192,10 +201,12 @@ internal static class LuoxiPurchasePricing
                 { replacement = nameof(WholesaleDiscount); discounts++; }
                 if (replacement != null)
                 { instruction.opcode = OpCodes.Call; instruction.operand = AccessTools.Method(typeof(LuoxiPurchasePricing), replacement); }
-                yield return instruction;
+                result.Add(instruction);
             }
-            if (quotes != 1 || totals != 1 || lists != 1 || discounts != 1)
-                throw new InvalidOperationException("洛夕批发原生计价调用位置变化。");
+            wholesalePricing = quotes == 1 && totals == 1 && lists == 1 && discounts == 1;
+            if (!wholesalePricing)
+                return PatchCompatibility.Keep(source, "Luoxi wholesale quote");
+            return result;
         }
         [HarmonyPriority(Priority.Last)]
         private static Exception? Finalizer(Call? __state, Exception? __exception)

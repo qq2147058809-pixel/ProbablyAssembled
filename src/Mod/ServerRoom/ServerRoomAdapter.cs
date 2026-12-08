@@ -109,7 +109,7 @@ internal sealed class ServerRoomAdapter
                 throw new InvalidOperationException("机房维护记录的真实型号不一致。");
         }
     }
-    internal void Apply(FormalStoragePublication proof) => driver.Storage.ApplyExternalPublication(proof);
+    internal void CommitStorage(FormalStoragePublication proof) => driver.Storage.CommitExternalPublication(proof);
     internal void Refresh() => Storage.RefreshExternalPublication();
     internal bool RecordNight(int day, ServerRoomEconomy.DayResult result, IReadOnlyList<ServerRoomEconomy.MachineFact> machines,
         ServerRoomRuntime.NightTicket original) => driver.CollectionBusiness.RecordNight(day, result, machines, original);

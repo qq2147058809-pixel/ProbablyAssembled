@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.Reflection.Emit;
@@ -7,6 +8,13 @@ namespace PCExpansion;
 
 internal static class ProductionNightHooks
 {
+    internal static void ReportMachineFailure(WorkroomDriver? driver, string stage, int identity, Exception error, bool advanced = false)
+    {
+        Core.Log?.Error("[生产设备] " + stage + "失败，设备 " + identity + "：" + error);
+        if (driver != null && ReferenceEquals(driver, WorkroomDriver.Current))
+            driver.Storage.NotifyText(advanced ? LanguageText.Get("production.cycle.committed_with_warning") : ProductionCycleMachine.ReasonText("failed"));
+    }
+
     // EndDay calculates the service price. EndNight can also be entered from a
     // saved closed shop, so restore the same room machines at either boundary.
     private static void Prepare(PlayerStore store)
@@ -53,32 +61,44 @@ internal static class ProductionNightHooks
     {
         private static List<GameItem> IncludeRoomConverters(List<GameItem> storeItems)
         {
-            try
+            var driver = WorkroomDriver.Current;
+            try { BatchServiceWorkroomHost.AppendHostedItems(storeItems); }
+            catch (Exception error) { ReportMachineFailure(driver, "枚举工作间转换器", 0, error); }
+
+            var production = driver?.Production;
+            foreach (var item in storeItems)
             {
-                foreach (var item in storeItems)
-                    if (ProductionCycleMachine.IsMachine(item.identifier)) ProductionCycleMachine.RefreshPower(item);
-                return BatchServiceWorkroomHost.AppendHostedItems(storeItems);
+                if (!ProductionCycleMachine.IsMachine(item.identifier)) continue;
+                try
+                {
+                    var powered = ProductionCycleMachine.PowerOn(item) && production?.PausedForMissingRecipe(item.uniqueId) != true;
+                    ProductionCycleMachine.SetOperatingLoad(item, powered);
+                }
+                catch (Exception error) { ReportMachineFailure(driver, "读取计费用电", item.uniqueId, error); }
             }
-            catch (Exception error) { Core.Log?.Error("[生产设备] 工作间转换器读取失败：" + error); return storeItems; }
+            return storeItems;
         }
 
         // Add only to this local billing enumeration, before the game's single
         // ceiling over all converters. Inventory, trade and insurance stay native.
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
+            var source = instructions.ToList();
+            var result = new List<CodeInstruction>();
             var enumerate = AccessTools.Method(typeof(PlayerStore), nameof(PlayerStore.FindAllItem), new[] { typeof(bool) });
             var include = AccessTools.Method(typeof(ConverterBill), nameof(IncludeRoomConverters));
             var matches = 0;
-            foreach (var instruction in instructions)
+            foreach (var instruction in source.Select(op => new CodeInstruction(op)))
             {
-                yield return instruction;
+                result.Add(instruction);
                 if (instruction.Calls(enumerate))
                 {
                     matches++;
-                    yield return new CodeInstruction(OpCodes.Call, include);
+                    result.Add(new CodeInstruction(OpCodes.Call, include));
                 }
             }
-            if (matches != 1) throw new InvalidOperationException("转换器计费中的物品枚举与当前游戏版本不符。");
+            if (matches != 1) return PatchCompatibility.Keep(source, "converter billing");
+            return result;
         }
     }
 }

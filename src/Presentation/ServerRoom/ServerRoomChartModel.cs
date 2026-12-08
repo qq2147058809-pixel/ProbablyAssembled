@@ -49,15 +49,17 @@ internal static class ServerRoomChartModel
     internal static Position TipPosition(Point point) => new(
         Math.Clamp(point.X - TipWidth / 2f, 4, 678 - TipWidth - 4),
         Math.Clamp(point.Y < 113 ? point.Y + 25 : point.Y - TipHeight - 25, 4, 263 - TipHeight - 4));
+    internal static long CalendarDays(int firstDay, int lastDay) => (long)lastDay - firstDay + 1;
     internal static List<Point> Points(IReadOnlyList<DayPrice> history)
     {
         var result = new List<Point>();
         if (history.Count == 0) return result;
         var prices = history.Select(day => day.Price).ToArray();
         var low = prices.Min(); var high = prices.Max(); var span = high - low;
+        var elapsedDays = CalendarDays(history[0].Day, history[^1].Day) - 1;
         for (var i = 0; i < prices.Length; i++)
             result.Add(new Point(history[i].Day, prices[i],
-                prices.Length == 1 ? 624 : 82 + i * 542f / (prices.Length - 1),
+                elapsedDays == 0 ? 624 : 82 + (history[i].Day - history[0].Day) * 542f / elapsedDays,
                 span == 0 ? 113 : 38 + (float)((high - prices[i]) / span) * 150,
                 i == 0 ? 0 : prices[i].CompareTo(prices[i - 1])));
         return result;

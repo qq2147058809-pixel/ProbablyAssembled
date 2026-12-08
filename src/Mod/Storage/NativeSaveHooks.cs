@@ -56,21 +56,19 @@ internal static class NativeSaveHooks
             throw new InvalidOperationException("原生保存/加载调用尚未退出，不能借用另一Driver。");
         return new Call(runtime);
     }
-    private static bool Capture(out Call? call, bool saving = false, bool loading = false)
+    private static Call? Capture(bool saving = false, bool loading = false)
     {
-        call = null;
         var runtime = Active;
         if (currentCall != null && !ReferenceEquals(currentCall.Runtime, runtime))
         {
             currentCall.Runtime.Report("忽略已退役Driver的迟到模组回调；原版流程继续。");
-            return true;
+            return null;
         }
         // An explicit same-Driver load may open a new call domain. Other late
         // callbacks retain their old identity and cannot borrow the new session.
-        if (!loading && currentCall != null && !currentCall.IsCurrent) return true;
-        if (runtime?.Enabled != true) return true;
-        call = new Call(runtime, saving, loading);
-        return true;
+        if (!loading && currentCall != null && !currentCall.IsCurrent) return null;
+        if (runtime?.Enabled != true) return null;
+        return new Call(runtime, saving, loading);
     }
     private static MethodInfo Native(string name) => AccessTools.DeclaredMethod(typeof(PlayerStore), name, Type.EmptyTypes)
         ?? throw new MissingMethodException(typeof(PlayerStore).FullName, name);
@@ -120,7 +118,7 @@ internal static class NativeSaveHooks
         [HarmonyPriority(Priority.First)]
         private static bool Prefix(MethodBase __originalMethod, out Call? __state)
         {
-            if (!Capture(out __state)) return false;
+            __state = Capture();
             return __state == null || __state.Runtime.BeginTransition(__originalMethod, out __state.Transition);
         }
         private static Exception? Finalizer(Exception? __exception, Call? __state)
@@ -138,7 +136,7 @@ internal static class NativeSaveHooks
         [HarmonyPriority(Priority.First)]
         private static bool Prefix(PlayerStore __instance, MethodBase __originalMethod, out Call? __state)
         {
-            if (!Capture(out __state, loading: true)) return false;
+            __state = Capture(loading: true);
             return __state == null || __state.Runtime.BeginSession(__instance, __originalMethod, out __state.Load);
         }
         private static Exception? Finalizer(Exception? __exception, Call? __state, MethodBase __originalMethod)
@@ -156,7 +154,7 @@ internal static class NativeSaveHooks
         [HarmonyPriority(Priority.First)]
         private static bool Prefix(PlayerStore __instance, out Call? __state)
         {
-            if (!Capture(out __state)) return false;
+            __state = Capture();
             if (__state != null) __state.Runtime.BeginMenuReset(__instance, out __state.Flag);
             return true;
         }
@@ -174,7 +172,7 @@ internal static class NativeSaveHooks
         [HarmonyPriority(Priority.First)]
         private static bool Prefix(PlayerStore __instance, out Call? __state)
         {
-            if (!Capture(out __state)) return false;
+            __state = Capture();
             if (__state == null) return true;
             var allowed = __state.Runtime.BeginInitialSave(__instance, out __state.Flag);
             if (__state.Flag) __state.InitialOperation = __state.Runtime.InitialOperation;
@@ -193,7 +191,7 @@ internal static class NativeSaveHooks
         [HarmonyPriority(Priority.First)]
         private static bool Prefix(out Call? __state)
         {
-            if (!Capture(out __state)) return false;
+            __state = Capture();
             __state?.Runtime.LoadEarly(); return true;
         }
         private static Exception? Finalizer(Exception? __exception, Call? __state)
@@ -205,7 +203,7 @@ internal static class NativeSaveHooks
         [HarmonyPriority(Priority.First)]
         private static bool Prefix(out Call? __state)
         {
-            if (!Capture(out __state)) return false;
+            __state = Capture();
             __state?.Runtime.LoadLate(); return true;
         }
         private static Exception? Finalizer(Exception? __exception, Call? __state)
@@ -217,7 +215,7 @@ internal static class NativeSaveHooks
         [HarmonyPriority(Priority.First)]
         private static bool Prefix(PlayerStore __instance, out Call? __state, ref string __0)
         {
-            if (!Capture(out __state)) return false;
+            __state = Capture();
             if (__state != null) __state.Runtime.BeginDecode(__instance, out __state.Decode, ref __0);
             return true;
         }
@@ -235,7 +233,7 @@ internal static class NativeSaveHooks
         [HarmonyPriority(Priority.First + 100)]
         private static bool Prefix(PlayerStore __instance, out Call? __state)
         {
-            if (!Capture(out __state, saving: true)) return false;
+            __state = Capture(saving: true);
             return __state == null || __state.Runtime.BeginSave(__instance, out __state.Save);
         }
 
@@ -253,7 +251,7 @@ internal static class NativeSaveHooks
         [HarmonyPriority(Priority.First + 100)]
         private static bool Prefix(PlayerStore __instance, out Call? __state)
         {
-            if (!Capture(out __state)) return false;
+            __state = Capture();
             return __state == null || __state.Runtime.BeginWrite(__instance, out __state.Flag);
         }
         private static void Postfix(Call? __state, bool __runOriginal)

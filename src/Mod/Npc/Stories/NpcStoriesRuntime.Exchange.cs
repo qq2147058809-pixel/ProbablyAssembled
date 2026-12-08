@@ -104,7 +104,12 @@ internal sealed partial class NpcStoriesRuntime
             if (state.CompletedDay >= 0) return Repeat("L4");
             if (state.Status == "new") Grant(session, "L4");
             session.Require();
-            return Data.Nodes["L4"].Status == "done" ? "L4-102" : "";
+            return Data.Nodes["L4"].Status switch
+            {
+                "done" => "L4-102",
+                "new" when Data.Nodes["L4"].Gifts.Count == 2 => "L4-003",
+                _ => ""
+            };
         }
         catch (Exception ex) { WarnExchange(ex); return ""; }
         finally { exchangeExecuting = false; BusinessRuntime.Wake(); }
@@ -231,7 +236,7 @@ internal sealed partial class NpcStoriesRuntime
         var batch = Data.Nodes[node].Gifts;
         if (batch.Count != 2 || batch[0].Identifier != "common_electronic" || batch[1].Identifier != "wire")
             throw new InvalidOperationException("剧情材料奖励凭据不完整，禁止重建。");
-        driver.StoryTransfers.TryGrantStoryBatch(batch, () =>
+        void Committed()
         {
             session.Require();
             var current = Data.Nodes[node];
@@ -242,7 +247,22 @@ internal sealed partial class NpcStoriesRuntime
             if (current.Status != "gift_pending") throw new InvalidOperationException("剧情奖励发放阶段变化。");
             Change(d => d.Nodes[node].Status = "done");
             session.Require();
-        }, out _);
+        }
+
+        if (node != "L4")
+        {
+            driver.StoryTransfers.TryGrantStoryBatch(batch, Committed, out _);
+            return;
+        }
+
+        driver.StoryTransfers.GrantBatch(batch, Committed, out var reason, out var waitingForSpace);
+        if (waitingForSpace)
+        {
+            session.Require();
+            // The offer is still open. Reuse its saved pair on the next explicit claim.
+            Change(d => d.Nodes[node].Status = "new");
+            OperationNotices.Feedback(() => driver.Storage.NotifyText(reason));
+        }
     }
 
     internal void RetryRecovery()

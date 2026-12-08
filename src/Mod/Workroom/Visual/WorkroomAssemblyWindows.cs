@@ -18,6 +18,7 @@ internal sealed class WorkroomAssemblyWindow
     internal readonly WorkroomUiState UiState;
     private WorkroomUiState uiState => UiState;
     private readonly GameObject header, close;
+    private readonly List<WorkroomAssemblyWindow>? visibleStack;
     private Vector2 pressed, start;
     internal bool Dragging { get; private set; }
     internal bool Open => OwnedUiCleanup.IsAlive(Root) && Root.activeSelf;
@@ -28,9 +29,10 @@ internal sealed class WorkroomAssemblyWindow
     }
 
     internal WorkroomAssemblyWindow(WorkroomUiState uiState, PlacementRuntime placement, Canvas canvas, Transform parent, TMP_FontAsset font, string name,
-        string title, float x, float y, float width, float height, Action onClose)
+        string title, float x, float y, float width, float height, Action onClose, List<WorkroomAssemblyWindow>? visibleStack = null)
     {
         UiState = uiState; Placement = placement;
+        this.visibleStack = visibleStack;
         Root = UiElements.Image(parent, name, new Color(.08f,.12f,.13f,1), true).gameObject;
         UiElements.Place(Root, x, y, width, height);
         var theme = name.Contains("motherboard") ? "motherboard" : name.Contains("case") ? "case" : "component";
@@ -64,12 +66,29 @@ internal sealed class WorkroomAssemblyWindow
     {
         if (!OwnedUiCleanup.IsAlive(Root)) return;
         uiState.InteractionVersion++; Focus(uiState, Root);
-        Root.SetActive(true); Root.transform.SetAsLastSibling();
+        if (!Open)
+        {
+            uiState.Pickers.Add(Picker);
+            uiState.SlotLayoutVersion++;
+        }
+        Root.SetActive(true);
+        BringToFront();
     }
+    internal void BringToFront()
+    {
+        Root.transform.SetAsLastSibling();
+        if (visibleStack == null) return;
+        visibleStack.Remove(this);
+        visibleStack.Add(this);
+    }
+
     internal void Hide()
     {
         var wasOpen = Open;
         if (wasOpen) uiState.InteractionVersion++;
+        visibleStack?.Remove(this);
+        if (uiState.Pickers.Remove(Picker)) uiState.SlotLayoutVersion++;
+        if (ReferenceEquals(uiState.DraggedWindow, this)) uiState.DraggedWindow = null;
         WorkroomAutoFillUi.CloseFor(uiState, this);
         WorkroomPickerUi.CloseFor(uiState, this);
         Dragging = false; uiState.PreviewSlot = null;
@@ -103,13 +122,17 @@ internal sealed class WorkroomAssemblyWindow
         if (allowPress && !WorkroomAutoFillUi.OwnsInput(uiState) && !WorkroomPickerUi.OwnsInput(uiState) && Input.GetMouseButtonDown(0) && Hit(Input.mousePosition))
         {
             Focus(uiState, Root);
-            Root.transform.SetAsLastSibling();
+            BringToFront();
             if (RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(header), Input.mousePosition, null) &&
                 !HeaderButtonAt(Input.mousePosition))
-            { Dragging = true; pressed = point; start = rect.anchoredPosition; uiState.InteractionVersion++; }
+            { Dragging = true; uiState.DraggedWindow = this; pressed = point; start = rect.anchoredPosition; uiState.InteractionVersion++; }
         }
         if (Dragging && Input.GetMouseButton(0)) rect.anchoredPosition = start + point-pressed;
-        if (!Input.GetMouseButton(0)) Dragging = false;
+        if (Dragging && !Input.GetMouseButton(0))
+        {
+            Dragging = false;
+            if (ReferenceEquals(uiState.DraggedWindow, this)) uiState.DraggedWindow = null;
+        }
         var position = rect.anchoredPosition;
         var clamped = WorkroomViewLayout.ClampWindow(position.x, position.y, rect.rect.width, rect.rect.height);
         position.x = clamped.X; position.y = clamped.Y;
@@ -125,6 +148,7 @@ internal sealed class WorkroomAssemblySlotUi
     internal string EmptyName => empty;
     internal bool IsBody => bodyPreview || Slot == WorkroomComponentAssembly.EntryBoard || Slot.EndsWith(".body", StringComparison.Ordinal) || Slot.Contains(".body.");
     internal readonly GameObject Root;
+    private readonly Button button;
     private readonly Image icon;
     private readonly TextMeshProUGUI label, condition;
     private readonly TextMeshProUGUI emptyMark;
@@ -135,7 +159,7 @@ internal sealed class WorkroomAssemblySlotUi
     private readonly WorkroomUiState uiState;
     private readonly WorkroomAssemblyWindow window;
     private WorkroomItemCodec.Snapshot? displayed;
-    private bool displayedChinese;
+    private string? displayedLocale;
     private static void ResetClicks(WorkroomUiState uiState) { uiState.ClickedSlot = null; uiState.ClickedId = null; }
     private static void SamplePress(WorkroomUiState uiState)
     {
@@ -211,6 +235,7 @@ internal sealed class WorkroomAssemblySlotUi
         this.window = window; uiState = window.UiState; placement = window.Placement;
         Slot = slot; this.empty = empty; this.bodyPreview = bodyPreview;
         Root = WorkroomPanelSkin.Button(canvas, parent, slot, "", font, 10, Click, true);
+        button = Root.GetComponent<Button>();
         UiElements.Place(Root, x, y, width, height);
         picture = UiElements.New("Picture", Root.transform);
         icon = UiElements.Image(picture.transform, "Icon", Color.white, false); icon.preserveAspect = true;
@@ -234,13 +259,13 @@ internal sealed class WorkroomAssemblySlotUi
     }
     internal bool Hit(Vector2 point) => Root.activeInHierarchy &&
         RectTransformUtility.RectangleContainsScreenPoint(UiElements.Rect(Root), point, null);
-    internal void Refresh()
+    internal bool Refresh(bool ready)
     {
         Epoch = placement.Storage.State.Epoch;
         var record = uiState.At(Slot);
-        if (!ReferenceEquals(displayed, record?.Item) || displayedChinese != LanguageText.IsChinese || record != null && !UiElements.Alive(icon.sprite))
+        if (!ReferenceEquals(displayed, record?.Item) || displayedLocale != LanguageText.LocaleCode || record != null && !UiElements.Alive(icon.sprite))
         {
-            displayed = record?.Item; displayedChinese = LanguageText.IsChinese;
+            displayed = record?.Item; displayedLocale = LanguageText.LocaleCode;
             icon.sprite = record == null ? null : WorkroomInventoryUi.Icon(record.Item);
             icon.gameObject.SetActive(record != null && UiElements.Alive(icon.sprite));
             if (record != null)
@@ -258,10 +283,11 @@ internal sealed class WorkroomAssemblySlotUi
             condition.color = record?.Item.Broken == true ? WorkroomPanelSkin.Rust : WorkroomPanelSkin.Teal;
         }
         emptyMark.gameObject.SetActive(record == null);
-        Root.GetComponent<Button>().interactable = Enabled && uiState.Ready(Epoch);
-        WorkroomPanelSkin.Opacity(Root, Root.GetComponent<Button>().interactable ? 1 : .4f);
+        button.interactable = Enabled && ready;
+        WorkroomPanelSkin.Opacity(Root, button.interactable ? 1 : .4f);
         emptyMark.color = new Color(.933f,.918f,.867f,.35f);
         WorkroomPanelSkin.Selected(Root, uiState.PreviewSlot == Target);
+        return record == null || UiElements.Alive(icon.sprite);
     }
 }
 

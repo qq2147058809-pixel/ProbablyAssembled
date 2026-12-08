@@ -37,6 +37,8 @@ internal sealed partial class WorkroomPickerUi
     internal PlacementRuntime Placement => owner.Placement;
     private readonly TMP_FontAsset font;
     private readonly List<WorkroomAssemblySlotUi> slots = new();
+    private readonly List<WorkroomAssemblySlotUi> waitingForIcon = new();
+    private float retryIconsAt;
     private readonly List<GameObject> sourceButtons = new();
     private readonly List<GameObject> popupSources = new();
     private readonly List<Row> rows = new();
@@ -80,7 +82,6 @@ internal sealed partial class WorkroomPickerUi
     {
         context = canvas.GetComponent<WorkroomUiOwner>().Context;
         this.canvas = canvas; this.owner = owner; this.font = font; uiState = owner.UiState;
-        uiState.Pickers.Add(this);
         AddSources(owner.Root.transform, sourceButtons);
     }
     private void AddSources(Transform parent, List<GameObject> destination)
@@ -109,6 +110,34 @@ internal sealed partial class WorkroomPickerUi
             }
     }
     internal void Register(WorkroomAssemblySlotUi slot) => slots.Add(slot);
+
+    private (long Epoch, long Revision, long Layout, string Locale, string? Preview, bool Ready) paintedSlots;
+    internal void RefreshSlots(bool ready)
+    {
+        var state = owner.Placement.Storage.State;
+        var next = (state.Epoch, state.Revision, uiState.SlotLayoutVersion, LanguageText.LocaleCode, uiState.PreviewSlot, ready);
+        if (paintedSlots != next)
+        {
+            waitingForIcon.Clear();
+            foreach (var slot in slots)
+                if (slot.Root.activeInHierarchy && !slot.Refresh(ready)) waitingForIcon.Add(slot);
+            paintedSlots = next;
+        }
+        else
+        {
+            if (waitingForIcon.Count == 0 || Time.unscaledTime < retryIconsAt) return;
+            for (var i = waitingForIcon.Count - 1; i >= 0; i--)
+            {
+                var slot = waitingForIcon[i];
+                if (!slot.Root.activeInHierarchy || slot.Refresh(ready)) waitingForIcon.RemoveAt(i);
+            }
+        }
+        if (waitingForIcon.Count != 0) retryIconsAt = Time.unscaledTime + .25f;
+    }
+    internal bool RepairSelection => repairSelection;
+    private bool AllowBrokenBodySelection => repairSelection ||
+        target == WorkroomMachineAssembly.MainSlot(WorkroomMachineAssembly.Case) ||
+        target == WorkroomMachineAssembly.MainSlot(WorkroomMachineAssembly.Motherboard);
     internal void EnableRepairSelection() => repairSelection = true;
     internal void EnableMissing(float x, float y, float width)
     {
@@ -153,7 +182,7 @@ internal sealed partial class WorkroomPickerUi
         if (!owner.Open || !slot.Enabled || (global::ItemMouseDragHandler.current?.Native().isDragging ?? false)) return;
         service = null;
         target = slot.Target; targetName = slot.EmptyName;
-        if (Recycling) { condition = 2; unrepairableOnly = false; }
+        if (Recycling) { condition = 2; unrepairableOnly = true; }
         missingMode = false; page = 0; OpenPopup();
     }
     private void ShowMissing()
@@ -167,7 +196,7 @@ internal sealed partial class WorkroomPickerUi
         CloseActive(uiState); WorkroomAutoFillUi.CloseActive(uiState); EnsurePopup();
         epoch = owner.Placement.Storage.State.Epoch; revision = -1;
         uiState.ActivePicker = this; uiState.PickerPointerOwned = true; uiState.PickerNeutralFrames = 0;
-        owner.Root.transform.SetAsLastSibling(); layer.SetActive(true); layer.transform.SetAsLastSibling();
+        owner.BringToFront(); layer.SetActive(true); layer.transform.SetAsLastSibling();
         uiState.PreviewSlot = null; Rebuild(true);
     }
     private void EnsurePopup()
@@ -301,7 +330,7 @@ internal sealed partial class WorkroomPickerUi
     private void ClearFilters()
     {
         category = type = tier = 0; condition = Recycling ? 2 : 0;
-        unrepairableOnly = false; availableOnly = service?.Scanning != true; query = ""; search.text = "";
+        unrepairableOnly = Recycling; availableOnly = service?.Scanning != true; query = ""; search.text = "";
         if (service?.BoxOnly != true && uiState.PickerSources == 0)
         {
             uiState.PickerSources = PlacementSource.All; uiState.SourceRevision++; PaintSources();
@@ -335,9 +364,9 @@ internal sealed partial class WorkroomPickerUi
             if (condition == 1 && !WorkroomComponentAssembly.Intact(item) || condition == 2 && WorkroomComponentAssembly.Intact(item)) continue;
             if (query.Length > 0 && item.DisplayName.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
                 item.Identifier.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 && Details(candidate).IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
-            if (Recycling && (!BatchRecyclingAdapter.Eligible(item) || unrepairableOnly && !ItemSnapshotFacts.PermanentlyUnrepairable(item))) continue;
-            var reason = service == null ? Placement.Reason(target, candidate, repairSelection) : service.Reason(candidate);
-            if (!availableOnly || reason.Length == 0) visible.Add((candidate, reason, service?.Priority(candidate) ?? 0));
+            if (Recycling && (!BatchRecyclingAdapter.Eligible(item) || !RecyclingFilter.MatchesRepairability(item, unrepairableOnly))) continue;
+            var reason = service == null ? Placement.Reason(target, candidate, AllowBrokenBodySelection) : service.Reason(candidate);
+            if (!availableOnly || reason.Length == 0) visible.Add((candidate, reason, service?.Priority(candidate, reason) ?? 0));
         }
         visible.Sort(CompareVisible);
         var occupied = slots.FirstOrDefault(s => s.Target == target);
@@ -471,9 +500,9 @@ internal sealed partial class WorkroomPickerUi
             Rebuild(false);
             return;
         }
-        var reason = Placement.Reason(target, row.Candidate, repairSelection);
+        var reason = Placement.Reason(target, row.Candidate, AllowBrokenBodySelection);
         if (reason.Length > 0) { owner.Placement.Storage.NotifyText(reason); Rebuild(true); return; }
-        if (Placement.Select(row.Candidate, target, epoch, repairSelection)) CloseActive(uiState); else Rebuild(true);
+        if (Placement.Select(row.Candidate, target, epoch, AllowBrokenBodySelection)) CloseActive(uiState); else Rebuild(true);
     }
     private IEnumerable<WorkroomAssemblySlotUi> EmptyInternalSlots => slots.Where(slot => slot.Root.activeInHierarchy && slot.Enabled &&
         slot.Slot != WorkroomComponentAssembly.Disassembly && !slot.IsBody &&
@@ -486,14 +515,13 @@ internal sealed partial class WorkroomPickerUi
         countedRevision = owner.Placement.Storage.State.Revision; countedSources = uiState.SourceRevision; countedLocale = LanguageText.LocaleCode;
         if (missingButton != null) Set(missingButton, WorkroomPanelSkin.Text("open_slots", missing.Count));
     }
-    internal static IEnumerable<string> HighlightSlots(WorkroomUiState uiState) => uiState.Pickers.Where(instance => instance.owner.Open && instance.slots.Any(slot =>
+    internal static IEnumerable<string> HighlightSlots(WorkroomUiState uiState) => uiState.Pickers.Where(instance => instance.slots.Any(slot =>
         slot.IsBody && slot.Slot != WorkroomComponentAssembly.Disassembly && uiState.At(slot.Slot) != null))
         .SelectMany(instance => instance.EmptyInternalSlots).Select(slot => slot.Target).Distinct(StringComparer.Ordinal);
     internal static void UpdateAll(WorkroomUiState uiState, bool allowPress)
     {
         foreach (var instance in uiState.Pickers)
         {
-            if (!instance.owner.Open) continue;
             instance.PaintAutoReturn();
             if (instance.countedRevision != uiState.Driver.Storage.State.Revision || instance.countedSources != uiState.SourceRevision || instance.countedLocale != LanguageText.LocaleCode)
             {
