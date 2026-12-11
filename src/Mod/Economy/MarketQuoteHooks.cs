@@ -38,22 +38,9 @@ internal static class MarketQuoteHooks
             (Func<long, long, long, double, int, int, long>)Delegate.CreateDelegate(
                 typeof(Func<long, long, long, double, int, int, long>),
                 AccessTools.Method(typeof(GameItem), "ComposeStagedValue"));
-        private static readonly MethodInfo? ItemComposer = typeof(GameItem).GetMethod("ComposeItemValue",
-            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null,
-            new[] { typeof(long), typeof(long), typeof(long), typeof(long), typeof(double), typeof(int) }, null);
+        private static MethodBase TargetMethod() => AccessTools.Method(typeof(GameItem), "ComposeItemValue",
+            new[] { typeof(long), typeof(long), typeof(long), typeof(long), typeof(double), typeof(int) });
 
-        private static IEnumerable<MethodBase> TargetMethods()
-        {
-            if (ItemComposer != null)
-            {
-                yield return ItemComposer;
-                yield break;
-            }
-            // COMPAT_REV13_QUOTE: REV13 composes each price in the outer method.
-            yield return AccessTools.Method(typeof(GameItem), nameof(GameItem.GetCurrentValue));
-            yield return AccessTools.Method(typeof(GameItem), nameof(GameItem.GetNegociatedValue));
-            yield return AccessTools.Method(typeof(GameItem), nameof(GameItem.GetRefreshedValue));
-        }
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
             var source = instructions.ToList();
@@ -61,18 +48,13 @@ internal static class MarketQuoteHooks
             var code = source.Select(op => new CodeInstruction(op)).ToList();
             // ComposeItemValue already has the current item, even for refreshed container children.
             // Its nonempty-liquid event path never calls ComposeStagedValue and stays native.
-            CodeInstruction? itemLoad = ItemComposer == null ? null : new CodeInstruction(OpCodes.Ldarg_0);
             var replaced = 0;
             for (var index = 0; index < code.Count; index++)
             {
                 var instruction = code[index];
-                // COMPAT_REV13_QUOTE: recover the receiver of the outer method's complex-value call.
-                if (ItemComposer == null && instruction.Calls(AccessTools.Method(typeof(GameItem), nameof(GameItem.GetComplexeItemValue))))
-                    itemLoad = index > 0 ? code[index - 1] : null;
                 if (instruction.Calls(AccessTools.Method(typeof(GameItem), "ComposeStagedValue")))
                 {
-                    if (itemLoad == null) return PatchCompatibility.Keep(source, "market configuration quote");
-                    var load = new CodeInstruction(itemLoad.opcode, itemLoad.operand);
+                    var load = new CodeInstruction(OpCodes.Ldarg_0);
                     load.labels.AddRange(instruction.labels); instruction.labels.Clear();
                     result.Add(load);
                     instruction = new CodeInstruction(System.Reflection.Emit.OpCodes.Call,

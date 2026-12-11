@@ -170,29 +170,11 @@ internal static class NativeGameAccess
         internal ItemMultiSelectHandlerAccess(ItemMultiSelectHandler value) { owner = value; }
         private static readonly FieldInfo stateField = RequiredField(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "state"), "state");
         internal int state => Convert.ToInt32(stateField.GetValue(owner));
-        private static readonly Func<ItemMultiSelectHandler, bool> bandReset = BindBandReset();
-        internal bool BandReset => bandReset(owner);
-        private static Func<ItemMultiSelectHandler, bool> BindBandReset()
-        {
-            var type = typeof(ItemMultiSelectHandler);
-            if (AccessTools.DeclaredField(type, "bandInventories") is FieldInfo inventoriesField)
-            {
-                var inventories = Field<ItemMultiSelectHandler, List<GameInventory>>(inventoriesField, "bandInventories");
-                var visibility = Field<ItemMultiSelectHandler, Dictionary<GameItemElement, (Vector2, bool)>>(
-                    AccessTools.DeclaredField(type, "bandVisibility"), "bandVisibility");
-                return handler => inventories(handler) is { Count: 0 } && visibility(handler) is { Count: 0 };
-            }
-
-            var inventory = Field<ItemMultiSelectHandler, GameInventory>(AccessTools.DeclaredField(type, "bandInventory"), "bandInventory");
-            if (AccessTools.DeclaredField(type, "bandLocksOnTouch") is FieldInfo touch)
-            {
-                var locked = Field<ItemMultiSelectHandler, bool>(touch, "bandLocksOnTouch");
-                return handler => !locked(handler) && inventory(handler) == null;
-            }
-            // REV13 resets a window reference instead of the touch lock.
-            var window = Field<ItemMultiSelectHandler, PixelWindow>(AccessTools.DeclaredField(type, "bandWindow"), "bandWindow");
-            return handler => window(handler) == null && inventory(handler) == null;
-        }
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, List<GameInventory>> bandInventories =
+            Field<ItemMultiSelectHandler, List<GameInventory>>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "bandInventories"), "bandInventories");
+        private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, Dictionary<GameItemElement, (Vector2, bool)>> bandVisibility =
+            Field<ItemMultiSelectHandler, Dictionary<GameItemElement, (Vector2, bool)>>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "bandVisibility"), "bandVisibility");
+        internal bool BandReset => bandInventories(owner) is { Count: 0 } && bandVisibility(owner) is { Count: 0 };
         private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.List<GameItemElement>> selectedItemsField = Field<ItemMultiSelectHandler, System.Collections.Generic.List<GameItemElement>>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "selectedItems"), "selectedItems");
         internal ref System.Collections.Generic.List<GameItemElement> selectedItems => ref selectedItemsField(owner);
         private static readonly AccessTools.FieldRef<ItemMultiSelectHandler, System.Collections.Generic.Dictionary<GameItemElement,UnityEngine.Vector2>> dragOffsetsField = Field<ItemMultiSelectHandler, System.Collections.Generic.Dictionary<GameItemElement,UnityEngine.Vector2>>(AccessTools.DeclaredField(typeof(ItemMultiSelectHandler), "dragOffsets"), "dragOffsets");

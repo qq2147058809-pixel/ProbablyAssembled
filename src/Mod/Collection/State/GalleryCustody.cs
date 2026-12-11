@@ -45,40 +45,21 @@ internal static class GalleryCustody
 
     internal enum TrashArea { Outside, Discard, Bay }
     internal const string SmugglerBay = "smuggler_bay_mod";
-    // COMPAT_REV13_154: REV16 ClearTrash keeps ordinary containers around a bay and
-    // supplies a passthrough predicate when looking for a bay ancestor. REV13 stops
-    // at the first intervening item. Inspect this policy once, at its native boundary.
-    internal static readonly bool NestedBay = ReadsThroughContainers();
-    private static bool ReadsThroughContainers()
-    {
-        var code = HarmonyLib.PatchProcessor.GetOriginalInstructions(
-            HarmonyLib.AccessTools.DeclaredMethod(typeof(PlayerStore), "IsKeptInTrash", new[] { typeof(GameItem) }));
-        for (var i = 1; i < code.Count; i++)
-            if (code[i].operand is System.Reflection.MethodInfo method && method.DeclaringType == typeof(GraphUtils) &&
-                method.Name == nameof(GraphUtils.FindParentType))
-                return code[i - 1].opcode != System.Reflection.Emit.OpCodes.Ldnull;
-        return false;
-    }
     internal static bool InTrash(GameInventory? target) => Area(target) == TrashArea.Discard;
 
     internal static TrashArea Area(GameInventory? target)
     {
         var scene = EmporiumEntry.Instance;
-        bool first = true, safe = true, previousBay = false, anyBay = false;
-        bool Kept() => NestedBay ? anyBay : safe && previousBay;
+        bool anyBay = false;
         for (var inventory = target; inventory != null;)
         {
             if (ReferenceEquals(inventory, scene?.trashcanInvElement) || ReferenceEquals(inventory, scene?.trashInvElement))
-                return Kept() ? TrashArea.Bay : TrashArea.Discard;
+                return anyBay ? TrashArea.Bay : TrashArea.Discard;
             var parent = Container(inventory);
             if (parent == null) break;
             if (ReferenceEquals(parent, scene?.trashcan))
-                return Kept() ? TrashArea.Bay : TrashArea.Discard;
-            var bay = parent.identifier == SmugglerBay;
-            anyBay |= bay;
-            safe &= bay || !first && previousBay;
-            first = false;
-            previousBay = bay;
+                return anyBay ? TrashArea.Bay : TrashArea.Discard;
+            anyBay |= parent.identifier == SmugglerBay;
             inventory = parent.parentInventory;
         }
         return TrashArea.Outside;

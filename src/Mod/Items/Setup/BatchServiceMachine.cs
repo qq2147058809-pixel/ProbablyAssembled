@@ -72,15 +72,14 @@ internal static class BatchServiceMachine
         !machine.IsTag("ITEM_BEHIND_LOCK_TAG") && MachineHelper.GetBatterySlot(machine) != null && MachineHelper.GetModuleInv(machine) != null;
     internal static bool HasDeepModule(GameItem machine) => machine != null && machine.identifier == Id &&
         MachineHelper.GetModuleInv(machine).childItems.Any(module => module.identifier == DeepModuleId);
-    // REV16 bills only the load left after reactor supply. REV13 bills the full load.
-    private static readonly Func<int, int>? BilledEnergy = typeof(CurrentConverterHelper)
+    private static readonly Func<int, int> BilledEnergy = (Func<int, int>)typeof(CurrentConverterHelper)
         .GetMethod("GetBilledEnergy", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
-            null, new[] { typeof(int) }, null)?.CreateDelegate(typeof(Func<int, int>)) as Func<int, int>;
+            null, new[] { typeof(int) }, null)!.CreateDelegate(typeof(Func<int, int>));
     internal static int PowerCost(GameItem machine) => ConverterCost(MachineHelper.GetBatterySlot(machine)?.childItem, 2);
 
     internal static int ConverterCost(GameItem? source, int energy) =>
         source != null && !CurrentConverterHelper.isNightCycle && CurrentConverterHelper.IsCurrentConverter(source)
-            ? CurrentConverterHelper.ToCredits(BilledEnergy?.Invoke(energy) ?? energy, CurrentConverterHelper.GetRate(source)) : 0;
+            ? CurrentConverterHelper.ToCredits(BilledEnergy(energy), CurrentConverterHelper.GetRate(source)) : 0;
     internal static bool CanPower(GameItem machine) => CanOperate(machine) &&
         PowerHelper.CanDrawPowerSource(MachineHelper.GetBatterySlot(machine).childItem, 2);
     internal static bool UsePower(GameItem machine)

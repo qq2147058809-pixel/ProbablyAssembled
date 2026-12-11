@@ -135,17 +135,8 @@ internal static class CollectionProtectionHooks
     private static GalleryCustody.TrashArea Area(GameInventory? inventory) =>
         NativeSaveHooks.Active?.Enabled == true ? GalleryCustody.Area(inventory) : GalleryCustody.TrashArea.Outside;
 
-    private static bool BayContentsProtected(GameItem item)
-    {
-        if (GalleryCustody.NestedBay) return false;
-        var children = GraphUtils.FindChildrenType<GameItem>(item);
-        return item.identifier == GalleryCustody.SmugglerBay ? children.Any(BayContentsProtected) :
-            children.Any(CollectionProtection.ProtectedDisposition);
-    }
-
     private static bool Refuses(GalleryCustody.TrashArea area, GameItem item, bool preview = false) =>
-        area == GalleryCustody.TrashArea.Discard && CollectionProtection.ProtectedTrash(item, preview: preview) ||
-        area == GalleryCustody.TrashArea.Bay && BayContentsProtected(item);
+        area == GalleryCustody.TrashArea.Discard && CollectionProtection.ProtectedTrash(item, preview: preview);
     // Only the two native save-graph insertions can replay a saved position.
     // Consume the exact pair at entry so nested admission callbacks still use normal policy.
     [ThreadStatic] private static GameInventory? replayInventory;
@@ -343,10 +334,9 @@ internal static class CollectionProtectionHooks
     internal static bool CanPlaceTrashGroup(GameInventory? target, IEnumerable<GameItemElement> selection, bool preview = true)
     {
         var area = Area(target);
-        if (area == GalleryCustody.TrashArea.Outside) return true;
+        if (area != GalleryCustody.TrashArea.Discard) return true;
         var group = selection.Where(item => item != null && !item.IsDestroyed());
-        return area == GalleryCustody.TrashArea.Bay ? !group.Any(BayContentsProtected) :
-            CollectionProtection.CanDiscardGroup(group.ToArray(), preview);
+        return CollectionProtection.CanDiscardGroup(group.ToArray(), preview);
     }
 
     // Drag, container-hover and rotation refresh read the native transfer count

@@ -53,7 +53,7 @@ internal static class CollectionItemDefinitions
         // The caller restores a private candidate and commits its capture with material debit and ledger history.
         // Do not replace the item, shape, price, native identity, count, or unrelated saved tags.
         item.identifier = definition.IntactId;
-        // COMPAT_REV13_154: inspect the saved tag dictionaries without creating missing tags.
+        // Inspect the saved tag dictionaries without creating missing tags.
         if (item.state.dict.TryGetValue(BrokenTag, out var originalBrokenTag)) originalBrokenTag.Disable();
         item.modifiedState.dict[BrokenTag].Disable();
         RemoveMaterialClassification(item);

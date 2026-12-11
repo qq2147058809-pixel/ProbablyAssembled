@@ -227,7 +227,6 @@ internal sealed class StartingGiftsRuntime
             Core.Log?.Warning("赠品子槽回调异常，实际已接收原物：" + error.Message);
         }
         checkOwner();
-        // COMPAT_REV13_154: read the installed cell through the common REV13/REV16 tag API.
         if (!WorkroomStorage.Contains(target, child) || !GeneralHelper.IsItemOwned(child) ||
             mill && (!ReferenceEquals(MachineHelper.GetBatterySlot(root).childItem, child) ||
                 child.GetTagReadonly(PowerHelper.POWER_SOURCE_ITEM_ENERGY).GetInt() != 20))

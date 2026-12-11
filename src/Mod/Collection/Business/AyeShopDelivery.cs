@@ -8,8 +8,7 @@ namespace PCExpansion;
 
 internal sealed partial class CollectionBusinessAdapter
 {
-    // COMPAT_REV13_154: REV13 places offers on the counter. REV16 may move the
-    // same originals to stock pages. Track one submitted original per SKU for
+    // Track one submitted original per SKU across counter and stock pages for
     // the lifetime of its native client and check its actual custody on retry.
     private static readonly ConditionalWeakTable<StoreClient, Dictionary<string, GameItem>> SubmittedStock = new();
 

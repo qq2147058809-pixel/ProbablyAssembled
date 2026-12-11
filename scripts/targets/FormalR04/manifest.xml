@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Manifest>
   <ID>pcexpansion</ID>
-  <Name>深空装机v1.5.8</Name>
+  <Name>深空装机v1.6.0</Name>
   <Author>阿铭</Author>
-  <ModVersion>1.5.8</ModVersion>
-  <Description>电脑拆装维修、工作间、机房经营与收藏剧情扩展。支持深空装机 1.4.1.2 旧档续玩，兼容原版正式版 0.46D 与 Steam open_beta 1.0.0.16、1.0.1.2。内置中英俄，切换语言后请完全重启游戏。 Supports PC expansion 1.4.1.2 saves, Probably Stolen stable 0.46D and Steam open_beta 1.0.0.16 and 1.0.1.2. Chinese, English and Russian are built in. Restart the game after changing language. Поддерживаются сохранения «Расширения ПК» 1.4.1.2, стабильная версия Probably Stolen 0.46D и версии Steam open_beta 1.0.0.16 и 1.0.1.2. Встроены китайский, английский и русский языки. После смены языка перезапустите игру.</Description>
-  <GameVersions><Version>0.46D</Version><Version>1.0.0.16</Version><Version>1.0.1.2</Version></GameVersions>
+  <ModVersion>1.6.0</ModVersion>
+  <Description>电脑拆装维修、工作间、机房经营与收藏剧情扩展。支持深空装机 1.4.1.2 旧档续玩，兼容正式版和测试版 1.0.1.5。内置中英俄，切换语言后请完全重启游戏。 Supports PC expansion 1.4.1.2 saves, Probably Stolen 1.0.1.5 on both branches. Chinese, English and Russian are built in. Restart the game after changing language. Поддерживаются сохранения «Расширения ПК» 1.4.1.2, Probably Stolen 1.0.1.5 в обеих ветках. Встроены китайский, английский и русский языки. После смены языка перезапустите игру.</Description>
+  <GameVersions><Version>1.0.1.5</Version></GameVersions>
   <Prerequisites />
   <Assemblies><Assembly>PCExpansion.dll</Assembly></Assemblies>
   <Capabilities />
